@@ -1,0 +1,433 @@
+// What Fleet's apps share: the status a helper sends, the warnings it raises and the readings
+// both the Mac app and the iPhone app show. Foundation only, so the iPhone target builds it too.
+
+import Foundation
+
+// MARK: - What the helper sends
+
+struct Status: Decodable {
+    var host: String
+    var uptimeS: Double?
+    var disks: Disks
+    var memory: Memory
+    var files: Files
+    var power: Power
+    var containers: Containers
+    var jobs: Jobs
+    var busiest: Busiest
+    var awake: Awake
+    var thermal: Thermal
+    var timeMachine: TimeMachine
+    var brew: Brew
+    var downloads: Downloads?       // these three are newer than the rest; a helper without them still decodes
+    var schedules: Schedules?
+    var hardware: Hardware?
+    var cpu: CPU?
+    var network: Network?
+    var tailnet: Tailnet?
+    var cooling: Cooling?
+    var history: History?
+    var time: Date?                 // the helper's clock when it answered
+
+    /// Drives short of space. Time Machine's are left out: a backup drive fills up by design.
+    var lowDisks: [Disk] { (disks.items ?? []).filter { $0.low && timeMachine.destinations?.contains($0.name) != true } }
+
+    struct Disks: Decodable { var state: String; var error: String?; var items: [Disk]? }
+    struct Disk: Decodable {
+        var name: String; var freeGb: Double; var totalGb: Double
+        var low: Bool { freeGb < 25 || freeGb < totalGb * 0.1 }       // worth a warning
+    }
+    /// `freePct` is the kernel's measure of how close the Mac is to running short, not the rest of `usedPct`.
+    struct Memory: Decodable { var state: String; var error: String?; var usedPct: Double?; var freePct: Double?; var swapUsedMb: Double? }
+    struct Files: Decodable {
+        var state: String; var error: String?
+        var open: Double?; var limit: Double?; var vnodesFree: Double?; var vnodesLimit: Double?
+    }
+    struct Power: Decodable {
+        var state: String; var error: String?
+        var batteryPct: Double?; var charging: Bool?; var onAdapter: Bool?; var wattsIn: Double?; var wattsLoad: Double?
+    }
+    struct Containers: Decodable { var state: String; var error: String?; var items: [Container]? }
+    struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]? }
+    struct Jobs: Decodable { var state: String; var error: String?; var failed: [Job]? }
+    struct Job: Decodable { var label: String; var lastExit: Int; var running: Bool }
+    struct Busiest: Decodable {
+        var state: String; var error: String?; var cpu: CPU?; var memory: Mem?
+        struct CPU: Decodable { var name: String; var pct: Double }
+        struct Mem: Decodable { var name: String; var mb: Double }
+    }
+    struct Awake: Decodable {
+        var state: String; var error: String?; var heldBy: [Holder]?
+        var fleet: Kept?            // nil from a helper that cannot be told to keep its Mac awake
+        var sleepAfterMin: Int?     // the Mac's own idle-sleep setting; 0 is never
+    }
+    struct Kept: Decodable { var on: Bool; var until: Date? }
+    struct Holder: Decodable { var process: String }
+    struct Thermal: Decodable { var state: String; var error: String?; var cpuC: Double?; var gpuC: Double?; var palmC: Double?; var fansRpm: [Double]? }
+    struct TimeMachine: Decodable { var state: String; var error: String?; var latest: Date?; var automatic: Bool?; var destinations: [String]? }
+    struct Brew: Decodable { var state: String; var error: String?; var outdated: Int?; var names: [String]? }
+    struct Downloads: Decodable { var state: String; var error: String?; var items: [Download]? }
+    struct Download: Decodable { var name: String; var pct: Int; var bytesPerS: Double; var etaS: Double? }
+    struct Schedules: Decodable { var state: String; var error: String?; var items: [Schedule]? }
+    struct Schedule: Decodable { var app: String; var name: String; var schedule: String?; var lastRun: Date?; var nextRun: Date? }
+    struct Hardware: Decodable { var model: String?; var color: Int?; var os: String? }
+    struct CPU: Decodable { var state: String; var error: String?; var usagePct: Int?; var coresPct: [Int]? }
+    struct Network: Decodable {
+        var state: String; var error: String?
+        var downBps: Double?; var upBps: Double?; var interface: String?; var kind: String?; var address: String?; var tailscale: String?
+        var subnet: String?         // the network it is on, as "10.0.0.0/24"
+    }
+    /// A point a minute: unix time, CPU %, memory used %, bytes a second down, bytes a second up.
+    struct History: Decodable { var points: [[Double]]? }
+    /// Cooler's fan control. `curve` and `palmCurve` are points of temperature and fan demand (0 to 1).
+    /// `custom` is the curve last applied from the editor, `fanLimits` each fan's slowest and fastest speed, and
+    /// `palm` whether the Mac has palm rest sensors for the second curve to follow.
+    struct Cooling: Decodable {
+        var state: String; var error: String?
+        var running: Bool?; var switchable: Bool?; var baselineRpm: Double?; var curve: [[Double]]?; var palmCurve: [[Double]]?; var reason: String?
+        var custom: Curves?; var fanLimits: [[Double]]?; var palm: Bool?
+        var install: String?        // the installer in that Mac's Fleet.app, when the controller is missing or another version
+    }
+    struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
+    struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
+    struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
+}
+
+struct Machine {
+    var name: String
+    var url: URL
+    var ssh: String?        // the ssh name actions use to reach it; nil for the Mac this runs on
+    var lan: String?        // an ssh name that reaches it over its own network, for when its Tailscale is off
+    var sleeps = false      // a Mac that is often asleep or away: being offline is normal, so it raises no warning
+    var server = false      // always on and plugged in: running on battery is worth a warning
+}
+
+// MARK: - Actions
+
+/// What clicking a row does. Only keeping a Mac awake changes one by itself: a prompt waits in
+/// Claude for Return, and a command runs in a Terminal window where it can be watched and stopped.
+enum Action {
+    case awake(Machine, minutes: Int?)      // nil lets it sleep again; 0 keeps it awake until told otherwise
+    case open(URL)
+    case claude(prompt: String)
+    case terminal(command: String)          // in a Terminal window: a session, or output worth reading
+    case run(String, command: String)       // by the app itself, with no window; the name is for the alert when it fails
+    case curves(Machine)                    // the window, on that Mac's fan curve editor
+    case wake(String, command: String)      // sends the named Mac its wake packet, then asks after it as it wakes
+    case window
+    case login
+    case quit
+}
+
+/// One of Cooler's fan profiles: the speed the fans idle at, then fan demand (0 to 1 of the range
+/// above that) against the chip's temperature and the palm rest's.
+struct FanProfile: Equatable {
+    var name: String; var baseline: Int; var chip: [[Double]]; var palm: [[Double]]
+
+    /// What Cooler's `apply-profile curve` reads.
+    var edit: String {
+        func points(_ curve: [[Double]]) -> String {
+            "[" + curve.map { "{\"temperature\":\($0[0].formatted(.number.grouping(.never))),\"fraction\":\($0[1])}" }.joined(separator: ",") + "]"
+        }
+        return "{\"baselineRPM\":\(baseline),\"curve\":\(points(chip)),\"palmCurve\":\(points(palm))}"
+    }
+}
+
+extension Status.Cooling {
+    /// The curve in force, or the one last set while macOS runs the fans.
+    var installed: FanProfile? {
+        guard let baselineRpm, let curve, let palmCurve else { return nil }
+        return FanProfile(name: "Installed", baseline: Int(baselineRpm), chip: curve, palm: palmCurve)
+    }
+    var saved: FanProfile? {
+        custom.map { FanProfile(name: "Custom", baseline: Int($0.baselineRpm), chip: $0.curve, palm: $0.palmCurve) }
+    }
+}
+
+let fanProfiles = [
+    FanProfile(name: "Quiet", baseline: 1200, chip: [[50, 0], [60, 0.05], [70, 0.2], [80, 0.5], [90, 1]], palm: [[32, 0], [35, 0.1], [38, 0.35], [40, 1]]),
+    FanProfile(name: "Balanced", baseline: 1500, chip: [[45, 0], [55, 0.05], [65, 0.2], [75, 0.5], [85, 0.8], [90, 1]], palm: [[31, 0], [34, 0.15], [37, 0.4], [40, 1]]),
+    FanProfile(name: "Cooler", baseline: 1800, chip: [[45, 0], [55, 0.1], [65, 0.3], [75, 0.65], [85, 1]], palm: [[30, 0], [33, 0.2], [36, 0.5], [40, 1]]),
+    FanProfile(name: "Max Cooling", baseline: 1800, chip: [[10, 1], [90, 1]], palm: [[10, 1], [90, 1]]),
+]
+
+/// The name of the profile a Mac's fans are on: Automatic while Cooler's controller is off and
+/// macOS runs them, Custom for a curve that is none of the profiles above.
+func fanProfile(_ cooling: Status.Cooling) -> String {
+    guard cooling.running == true else { return "Automatic" }
+    func same(_ a: [[Double]]?, _ b: [[Double]]) -> Bool {
+        a?.count == b.count && zip(a ?? [], b).allSatisfy { $0.count == 2 && abs($0[0] - $1[0]) < 0.001 && abs($0[1] - $1[1]) < 0.001 }
+    }
+    return fanProfiles.first { Double($0.baseline) == cooling.baselineRpm && same(cooling.curve, $0.chip) && same(cooling.palmCurve, $0.palm) }?.name ?? "Custom"
+}
+
+enum Fetched {
+    case waiting                // asked, or about to be, and not heard from since launch
+    case status(Status)
+    case failed(String)
+}
+
+func fetch(_ machine: Machine) async -> Fetched {
+    var request = URLRequest(url: machine.url)
+    request.timeoutInterval = 6
+    do {
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601
+        return .status(try decoder.decode(Status.self, from: data))
+    } catch let error as DecodingError {
+        return .failed("unexpected answer: \(error)")
+    } catch {
+        return .failed(error.localizedDescription)
+    }
+}
+
+/// The one command a helper takes: keep its Mac awake (`minutes` 0 is until told otherwise) or, with nil,
+/// let it sleep again. Says whether the helper took it; the next status shows the hold.
+func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
+    let path = minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off"
+    guard let url = URL(string: path, relativeTo: machine.url) else { return false }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("1", forHTTPHeaderField: "X-Fleet")
+    request.timeoutInterval = 6
+    let answer = try? await URLSession.shared.data(for: request)
+    return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
+}
+
+// MARK: - Turning statuses into rows
+
+/// How a dot or a value is coloured. `off` is a Mac that has not answered.
+enum Level: String { case ok, warn, bad, off }
+
+/// One line of a menu. A row with `children` opens a submenu.
+struct Row {
+    var title: String
+    var value: String = ""
+    var level: Level?            // colours the value: warn or bad
+    var dot: Level?              // a status dot before the title
+    var note: String?            // tooltip: why a reading could not be taken, or more about the row
+    var symbol: String?          // an icon of the row's own, in place of its action's
+    var extras: [Row] = []       // further actions on the same thing, offered on a right-click in the window
+    var isHeader = false
+    var isSeparator = false
+    var action: Action?
+    var children: [Row] = []
+    var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
+
+    static let separator = Row(title: "", isSeparator: true)
+    static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }
+}
+
+func gigabytes(_ gb: Double) -> String {
+    gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
+}
+
+func rate(_ bytesPerSecond: Double) -> String {
+    bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
+}
+
+func megabytes(_ mb: Double) -> String {
+    mb >= 1000 ? String(format: "%.1f GB", mb / 1024) : String(format: "%.0f MB", mb)
+}
+
+/// A length of time in its largest unit: "6 days", "12 min".
+func span(_ seconds: Double) -> String {
+    let formatter = DateComponentsFormatter()
+    formatter.unitsStyle = .short
+    formatter.maximumUnitCount = 1
+    return formatter.string(from: seconds) ?? ""
+}
+
+/// "daily 07:15" or "daily 9, 14, 19" for a schedule that runs every day at set times, from Claude's
+/// cron line or Codex's rule. Anything else is shown as the app wrote it.
+func readable(_ schedule: String) -> String {
+    var hours = "", minute = ""
+    let cron = schedule.split(separator: " ")
+    if cron.count == 5, cron[2...].allSatisfy({ $0 == "*" }) {
+        (minute, hours) = (String(cron[0]), String(cron[1]))
+    } else if schedule.hasPrefix("FREQ=DAILY;") {
+        for part in schedule.split(separator: ";") {
+            if part.hasPrefix("BYHOUR=") { hours = String(part.dropFirst(7)) }
+            if part.hasPrefix("BYMINUTE=") { minute = String(part.dropFirst(9)) }
+        }
+    }
+    let each = hours.split(separator: ",").map { Int($0) }
+    guard let minute = Int(minute), !each.isEmpty, !each.contains(nil) else { return schedule }
+    // Several times on the hour read better as "daily 6, 8, 10".
+    if each.count > 1, minute == 0 { return "daily " + each.compactMap { $0.map(String.init) }.joined(separator: ", ") }
+    return "daily " + each.compactMap { $0.map { String(format: "%02d:%02d", $0, minute) } }.joined(separator: ", ")
+}
+
+/// One download: "43% · 12 min". The speed of all downloads together is on the Downloads row.
+func progress(_ download: Status.Download) -> String {
+    guard let seconds = download.etaS, download.bytesPerS > 0 else { return "\(download.pct)%" }
+    return "\(download.pct)% · \(span(seconds))"
+}
+
+func unread(_ title: String, _ error: String?) -> Row {
+    Row(title: title, value: "not read", note: error)
+}
+
+/// Something that needs attention: a row at the top of the menu and a count beside the icon.
+struct Problem { var subject: String; var detail: String; var level: Level }
+
+func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
+    var found: [Problem] = []
+    for container in status.containers.items ?? [] where container.state != "running" {
+        found.append(Problem(subject: container.name, detail: container.state, level: .bad))
+    }
+    if status.containers.state == "unknown" {
+        found.append(Problem(subject: machine.name, detail: "Docker not answering", level: .bad))
+    }
+    if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
+        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
+    }
+    if let open = status.files.open, let limit = status.files.limit, open > limit * 0.8 {
+        found.append(Problem(subject: machine.name, detail: "open files at \(Int(open / limit * 100))%", level: .warn))
+    }
+    for disk in status.lowDisks {
+        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(gigabytes(disk.freeGb)) free", level: .warn))
+    }
+    if machine.server, status.power.onAdapter == false {
+        found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
+    }
+    // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
+    if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
+        found.append(Problem(subject: machine.name, detail: "last backup \(RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now))", level: .warn))
+    }
+    return found
+}
+
+/// A Mac's own dot follows its own problems; a stopped container shows under Services.
+func ownLevel(_ found: [Problem], on machine: Machine) -> Level {
+    let own = found.filter { $0.subject == machine.name }
+    return own.contains { $0.level == .bad } ? .bad : own.isEmpty ? .ok : .warn
+}
+
+func summary(_ status: Status) -> String {
+    var parts: [String] = []
+    if let battery = status.power.batteryPct { parts.append("\(Int(battery))%") }
+    if let watts = status.power.onAdapter == false ? status.power.wattsLoad : status.power.wattsIn {
+        parts.append("\(Int(watts.rounded())) W")
+    }
+    return parts.joined(separator: " · ")
+}
+
+/// One Mac's readings in the groups the window lays out. The menu's flyout shows them as one list.
+struct Details {
+    var now: [Row] = []         // what to look at first: battery, power, CPU, memory
+    var more: [Row] = []        // background: swap, the busiest process, what keeps it awake, uptime
+    var storage: [Row] = []     // drives and the last backup
+    var quick: [Row] = []       // what is done to a Mac most, drawn as icons in the window: share its screen, open a terminal, keep it awake, back it up
+    var actions: [Row] = []     // the rest of what can be done to this Mac
+    var fan: Row?               // the Mac's fan profile and the choices: beside the buttons in the window; in the menu, on the first screen for this Mac and in the flyout for another
+    /// In the menu a choice is spread out, each option a row of its own.
+    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + actions }
+}
+
+/// One Mac's readings, in the groups the window lays out: everything in `Details` but what can be done to it.
+func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
+    var groups = Details()
+
+    let power = status.power
+    if power.state == "unknown" { groups.now.append(unread("Power", power.error)) }
+    if let battery = power.batteryPct {
+        let how = power.charging == true ? ", charging" : power.onAdapter == true ? ", plugged in" : ""
+        groups.now.append(Row(title: "Battery", value: "\(Int(battery))%\(how)"))
+    }
+    if let watts = power.onAdapter == false ? power.wattsLoad : power.wattsIn {
+        groups.now.append(Row(title: "Power", value: String(format: "%.1f W", watts)))
+    }
+
+    // A hot CPU and nearly full memory are coloured where they stand; they pass by themselves and raise no warning.
+    let thermal = status.thermal
+    let fastest = thermal.fansRpm?.max() ?? 0
+    let hot = (thermal.cpuC ?? 0) >= 90
+    let load = status.cpu?.usagePct.map { "\($0)%" }, heat = thermal.cpuC.map { "\(Int($0.rounded()))°" }
+    // The colour is about the temperature, so a hot CPU leads with it: the window sets the first figure large.
+    let cpu = ((hot ? [heat, load] : [load, heat]) + [fastest > 0 ? "fans \(Int(fastest)) rpm" : nil]).compactMap { $0 }
+    if !cpu.isEmpty {
+        groups.now.append(Row(title: "CPU", value: cpu.joined(separator: " · "), level: hot ? .warn : nil))
+    } else if thermal.state == "unknown" {
+        groups.now.append(unread("CPU", thermal.error))
+    }
+
+    let memory = status.memory
+    if memory.state == "ok" {
+        // A helper older than 0.2.1 sends no memory in use, and its Mac goes without the row.
+        if let used = memory.usedPct {
+            groups.now.append(Row(title: "Memory", value: "\(Int(used))% used", level: (memory.freePct ?? 100) < 10 ? .warn : nil))
+        }
+        if let swap = memory.swapUsedMb, swap >= 100 { groups.more.append(Row(title: "Swap", value: megabytes(swap))) }
+    } else if memory.state == "unknown" {
+        groups.now.append(unread("Memory", memory.error))
+    }
+
+    if let network = status.network, let down = network.downBps, let up = network.upBps {
+        groups.more.append(Row(title: "Network", value: "↓ \(rate(down)) · ↑ \(rate(up))",
+                               note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
+    }
+    if let top = status.busiest.cpu {
+        groups.more.append(Row(title: "Busiest", value: "\(top.name), \(Int(top.pct.rounded()))% CPU"))
+    } else if status.busiest.state == "unknown" {
+        groups.more.append(unread("Busiest", status.busiest.error))
+    }
+
+    // Fleet's own hold comes first, under its name and with its end; the helper's process is not listed again.
+    let kept = status.awake.fleet
+    var holders: [String] = kept?.on == true ? ["Fleet" + (kept?.until.map { " until " + $0.formatted(date: .omitted, time: .shortened) } ?? "")] : []
+    for holder in status.awake.heldBy ?? [] where !["powerd", "runningboardd", "fleetd"].contains(holder.process) && !holders.contains(holder.process) {
+        holders.append(holder.process)
+    }
+    if !holders.isEmpty {
+        groups.more.append(Row(title: "Kept awake by", value: holders.joined(separator: ", "), note: holders.joined(separator: ", ")))
+    } else if let minutes = status.awake.sleepAfterMin {
+        groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
+    }
+    if let up = status.uptimeS { groups.more.append(Row(title: "Up", value: span(up))) }
+
+    if status.disks.state == "unknown" { groups.storage.append(unread("Drives", status.disks.error)) }
+    for disk in status.disks.items ?? [] {
+        groups.storage.append(Row(title: disk.name, value: "\(gigabytes(disk.freeGb)) free"))
+    }
+    let backup = status.timeMachine
+    if let latest = backup.latest {
+        groups.storage.append(Row(title: "Last backup", value: RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now)))
+    } else if backup.state == "unknown" {
+        groups.storage.append(unread("Last backup", backup.error))
+    }
+
+    // A fan profile that can be switched is an action, which each app adds; one that cannot is a reading.
+    if let cooling = status.cooling, cooling.state == "ok", cooling.switchable != true {
+        groups.more.append(Row(title: "Fan profile", value: fanProfile(cooling), note: cooling.reason))
+    } else if status.cooling?.state == "unknown" {
+        groups.more.append(unread("Fan profile", status.cooling?.error))
+    }
+    return groups
+}
+
+/// One Mac's scheduled jobs under a heading per app, then its background jobs that exited badly.
+func jobRows(_ status: Status, on machine: Machine, now: Date) -> (rows: [Row], jobs: Int, failures: Int) {
+    var rows: [Row] = [], jobs = 0
+    // Claude's jobs show when they last ran; Codex records no last run, so its jobs show their schedule.
+    for app in ["Claude", "Codex"] {
+        let ofApp = (status.schedules?.items ?? []).filter { $0.app == app }
+        if ofApp.isEmpty { continue }
+        jobs += ofApp.count
+        rows.append(.header("\(app) on \(machine.name)"))
+        rows += ofApp.map { job in
+            let plan = job.schedule.map(readable) ?? job.nextRun.map { "once, \($0.formatted(date: .abbreviated, time: .shortened))" }
+            let ran = job.lastRun.map { RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: now) }
+            return Row(title: job.name, value: ran ?? plan ?? "", note: ran == nil ? nil : plan)
+        }
+    }
+    // A background job that exited badly once and is running again is not a failure worth a row.
+    let failed = (status.jobs.failed ?? []).filter { !$0.running }
+    if !failed.isEmpty {
+        rows.append(.header("Background jobs on \(machine.name)"))
+        rows += failed.map { Row(title: $0.label, value: "exit \($0.lastExit)", level: .warn) }
+    }
+    return (rows, jobs, failed.count)
+}

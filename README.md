@@ -1,9 +1,10 @@
 # Fleet
 
-Two programs:
+Two programs, and an iPhone app:
 
 - **fleetd**, a small background program that answers one question about the Mac it runs on: how is this machine doing?
 - **Fleet.app**, a menu bar item that asks fleetd and shows the answer.
+- **Fleet for iPhone**, which asks the same helpers over the tailnet. See *iPhone app*.
 
 The helper is inside the app (`Fleet.app/Contents/Helpers/fleetd`), so one Homebrew cask installs both on every Mac.
 
@@ -105,6 +106,34 @@ $B --window m1-server --height 1100 > /tmp/n &     # a window that tall, to capt
 ```
 
 `--window` prints the window's number, which `screencapture -l` uses to capture that window alone. The two captures in `screenshots/` are the page and the overview a saved status with warnings gives (`samples/server-on-battery.json`, whose history has a 35-minute gap and whose backup drive is nearly full, to show the broken line and that the drive raises no warning). The samples are real statuses with the private names replaced. The time and value shown under the pointer have not been seen on screen: the one attempt, with the window behind others, showed nothing, and the check cannot bring the window to the front without taking over the Mac. A window narrowed to 640 points was checked too, with the graphs in it: the tiles go two across, the buttons wrap and the graphs stack one to a row with their scales intact. Opening, closing and reopening was checked three times in a row with `open build/Fleet.app` and the window's close button.
+
+## iPhone app
+
+Started 2026-11-21. It asks each helper directly, the way the menu asks the other Macs: `http://<name>:4791/status`, through Tailscale's forward (see *Reaching the other Macs*). Nothing new runs on the Macs, and it works only while Tailscale is on on the phone.
+
+- **Macs** are added on the phone by their names on the tailnet (`m1-server`, not an address: the helper answers only to its own name), in the Macs sheet, which also orders and removes them. None are built in, so it works for anyone with the helper installed. **Always on** is the menu's server setting: such a Mac gets a warning when it stops answering or runs on battery, and one that is not goes grey when it is off.
+- **First screen:** what needs attention, then a card per Mac with its battery and power, CPU and memory rings and the drive closest to full, then every container (a running one shows its address and opens in Safari at `http://<mac>:<port>`) and the downloads. A card's CPU ring turns orange, with the temperature beside its label, from 90°.
+- **A Mac's page:** the Keep Awake button (for 2 hours or until stopped, or Stop while Fleet holds it), the Mac's warnings, rings for CPU, memory and its fullest drive, the last 3 hours of CPU and memory from `history`, then every reading as a row, as in the flyout, and its containers and scheduled jobs.
+- **Pictures** are SF Symbols, chosen from the model code the helper sends through the system's list of Apple devices (`com.apple.mac.laptop`, `com.apple.macmini` and so on), since iPhone has no Mac pictures.
+- **No timers.** Every Mac is asked when the app opens, when it comes back to the front (unless it asked in the last 5 seconds) and on a pull to refresh. After Keep Awake only that Mac is asked again, so a Mac that is off cannot hold the button up while it times out.
+- The status, the warnings and the readings are `Shared/FleetStatus.swift`, which the Mac app builds too, so the phone and the menu cannot disagree about what is wrong. What can be done to a Mac stays in each app.
+- `NSAllowsLocalNetworking` lets the app use plain http to a bare name. Whether a full MagicDNS name (`m1-server.tail….ts.net`) is also allowed has not been tried.
+
+Build it in Xcode (`xcodegen generate`, then the FleetPhone scheme) and run it on the phone with your own team; it is in `project.yml` as `FleetPhone`, for iOS 26 and iPhone only. The test goes through the real screens against the real helpers, from a Mac on the tailnet (the simulator uses the Mac's network):
+
+```sh
+xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
+xcrun xcresulttool export attachments --path build/phone-e2e.xcresult --output-path build/phone-e2e     # its screenshots
+```
+
+It starts with no Macs, adds m1-server (always on), m5-macbook, mini and `fleet-test-nowhere` (always on, and no Mac at all) in the sheet, waits for the cards and for `fleet-test-nowhere` under Needs attention as not answering, taps m1-server's audiobookshelf container and waits for Safari to come to the front, opens m1-server's page and scrolls it, then on m5-macbook's page presses Keep Awake for 2 Hours and Stop, each confirmed by the helper's next status. m5-macbook must not be held by Fleet when it starts, and is let go at the end whatever happens. It passed on 2026-11-21 in the iPhone 17 simulator on m5-macbook, with mini offline, in 54 seconds. **Not checked:** the app on a real phone (Tailscale's names there, signing), dark mode, pull to refresh, deleting and reordering Macs in the sheet, and the Mac app's own Keep Awake button since it moved to the shared `keepAwake`. The app has no icon yet.
+
+**Next, as chosen on 2026-11-21**, each on top of the one before:
+
+1. Share Screen and Open Terminal, handed to an app such as Screens or Termius as `vnc://` and `ssh://` links, and the Claude prompts (whether the iPhone Claude app takes `claude://` links is not known).
+2. The fan profile, Back Up Now, Start for a container, Restart Helper and Wake. Each needs a new helper command, since today only keep-awake can be sent to a helper and the rest run over ssh from a Mac. Every tailnet device could send them, as it can keep-awake, so they need a key first: one the phone gets once from a Mac and keeps in its Keychain (agreed on 2026-11-21). Wake can be sent by an awake Mac's helper or by the Raspberry Pi beside m1-server.
+3. Small and medium widgets: the count of what needs attention, and the three Macs.
+4. Notifications: a job on m1-server or the Pi asks the helpers every few minutes and sends one when a warning appears.
 
 # fleetd
 
@@ -219,7 +248,7 @@ That night also found a crash: the first time a tool ran past its deadline, the 
 python3 cooler/e2e.py       # the fan controller's 36 replay checks, on build/cooler; no hardware touched
 ```
 
-- `project.yml` describes the three targets (the app, the helper and Cooler's controller, each built into the app); `xcodegen` makes `Fleet.xcodeproj` from it, which is not kept in git. Xcode is needed because the Developer ID certificate is Apple's cloud-managed one, which only `xcodebuild` can sign with.
+- `project.yml` describes the Mac targets (the app, the helper and Cooler's controller, each built into the app) and the iPhone app with its test; `xcodegen` makes `Fleet.xcodeproj` from it, which is not kept in git. Xcode is needed because the Developer ID certificate is Apple's cloud-managed one, which only `xcodebuild` can sign with.
 - The version is `MARKETING_VERSION` in `project.yml`. To release: raise it, commit, run `./release.sh`, then `brew upgrade --cask fleet` on each Mac and `./check.sh`.
 - `fleet.rb` is the cask. `release.sh` copies it into `chetangoel01/homebrew-tap` with the release's version and checksum filled in.
 - `build` in the status output is that version, read from the helper's own binary, so `./check.sh` can show the three Macs run the same release.

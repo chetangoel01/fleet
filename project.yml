@@ -3,6 +3,7 @@ name: Fleet
 options:
   deploymentTarget:
     macOS: "15.0"
+    iOS: "26.0"
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
@@ -22,6 +23,7 @@ targets:
       - path: FleetMenu.swift
       - path: FleetWindow.swift
       - path: FleetCurves.swift
+      - path: Shared
       # What install.sh puts in place for the fan controller, as Contents/Resources/Cooler.
       - path: cooler/Cooler
         type: folder
@@ -48,6 +50,48 @@ targets:
         ENABLE_APP_SANDBOX: NO
         SWIFT_VERSION: "6.0"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+  # The iPhone app: asks the helpers over the tailnet, as the menu does for the other Macs.
+  FleetPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: iOS
+        excludes: ["Info.plist"]
+      - path: Shared
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Fleet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # The helpers answer plain http on the tailnet, by a bare name such as m1-server.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_NAME: Fleet
+        PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleet.ios
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    scheme:
+      testTargets: [FleetPhoneUITests]
+  # The iPhone app's end-to-end test, against the real helpers.
+  FleetPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [iOSUITests]
+    dependencies:
+      - target: FleetPhone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleet.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_VERSION: "6.0"
   # The helper that answers for the Mac it runs on.
   fleetd:
     type: tool
