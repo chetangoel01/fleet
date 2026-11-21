@@ -119,14 +119,23 @@ Started 2026-11-21. It asks each helper directly, the way the menu asks the othe
 - The status, the warnings and the readings are `Shared/FleetStatus.swift`, which the Mac app builds too, so the phone and the menu cannot disagree about what is wrong. What can be done to a Mac stays in each app.
 - `NSAllowsLocalNetworking` lets the app use plain http to a bare name. Whether a full MagicDNS name (`m1-server.tail….ts.net`) is also allowed has not been tried.
 
-Build it in Xcode (`xcodegen generate`, then the FleetPhone scheme) and run it on the phone with your own team; it is in `project.yml` as `FleetPhone`, for iOS 26 and iPhone only. The test goes through the real screens against the real helpers, from a Mac on the tailnet (the simulator uses the Mac's network):
+It is in `project.yml` as `FleetPhone`, for iOS 26 and iPhone only, signed like the Mac app by the team in `DEVELOPMENT_TEAM` (put your own there), whose profile Xcode makes from the account it is signed in to. Run it from Xcode (`xcodegen generate`, then the FleetPhone scheme), or build and install it from the command line with the phone unlocked and connected:
+
+```
+xcodebuild build -project Fleet.xcodeproj -scheme FleetPhone -destination 'generic/platform=iOS' -derivedDataPath build/phone-device -allowProvisioningUpdates
+xcrun devicectl device install app --device <UDID from xcrun devicectl list devices> build/phone-device/Build/Products/Debug-iphoneos/Fleet.app
+```
+
+Built this way, it was installed and opened on an iPhone 17 Pro (iOS 27.2) over Wi-Fi on 2026-11-21. Not checked yet: the phone reading the Macs over its own Tailscale.
+
+The test goes through the real screens against the real helpers, from a Mac on the tailnet (the simulator uses the Mac's network):
 
 ```sh
 xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
 xcrun xcresulttool export attachments --path build/phone-e2e.xcresult --output-path build/phone-e2e     # its screenshots
 ```
 
-It starts with no Macs, adds m1-server (always on), m5-macbook, mini and `fleet-test-nowhere` (always on, and no Mac at all) in the sheet, waits for the cards and for `fleet-test-nowhere` under Needs attention as not answering, taps m1-server's audiobookshelf container and waits for Safari to come to the front, opens m1-server's page and scrolls it, then on m5-macbook's page presses Keep Awake for 2 Hours and Stop, each confirmed by the helper's next status. m5-macbook must not be held by Fleet when it starts, and is let go at the end whatever happens. It passed on 2026-11-21 in the iPhone 17 simulator on m5-macbook, with mini offline, in 54 seconds. **Not checked:** the app on a real phone (Tailscale's names there, signing), dark mode, pull to refresh, deleting and reordering Macs in the sheet, and the Mac app's own Keep Awake button since it moved to the shared `keepAwake`. The app has no icon yet.
+It starts with no Macs, adds m1-server (always on), m5-macbook, mini and `fleet-test-nowhere` (always on, and no Mac at all) in the sheet, waits for the cards and for `fleet-test-nowhere` under Needs attention as not answering, taps m1-server's audiobookshelf container and waits for Safari to come to the front, opens m1-server's page and scrolls it, then on m5-macbook's page presses Keep Awake for 2 Hours and Stop, each confirmed by the helper's next status. m5-macbook must not be held by Fleet when it starts, and is let go at the end whatever happens. It passed on 2026-11-21 in the iPhone 17 simulator on m5-macbook, with mini offline, in 54 seconds. **Not checked:** the app reading the Macs from a real phone (Tailscale's names there), dark mode, pull to refresh, deleting and reordering Macs in the sheet, and the Mac app's own Keep Awake button since it moved to the shared `keepAwake`. The app has no icon yet.
 
 **Next, as chosen on 2026-11-21**, each on top of the one before:
 
