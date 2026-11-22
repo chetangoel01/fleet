@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Fleet for iPhone, tinted appearance: grayscale glyph on black. Three arcs for the Macs around one status dot. Full bleed: iOS masks the corners. -->
+<defs><linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="180" y1="180" x2="844" y2="844"><stop offset="0" stop-color="#F2F2F2"/><stop offset="1" stop-color="#9A9A9A"/></linearGradient></defs>
+<rect width="1024" height="1024" fill="#000000"/>
+<path d="M780.9 449.9 A276 276 0 0 1 592.7 775.9" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<path d="M431.3 775.9 A276 276 0 0 1 243.1 449.9" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<path d="M323.8 310.1 A276 276 0 0 1 700.2 310.1" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<circle cx="512" cy="512" r="92" fill="#FFFFFF"/>
+</svg>

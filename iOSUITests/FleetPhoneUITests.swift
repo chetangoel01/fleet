@@ -2,7 +2,10 @@
 // open a Mac's page, and keep m5-macbook awake for two hours and let it go again, which leaves it as
 // it was. Run from a Mac on the tailnet (the simulator uses the Mac's network):
 //
-//   xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
+//   TEST_RUNNER_FLEET_TAILNET=tail1234.ts.net xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
+//
+// With FLEET_TAILNET (your tailnet's MagicDNS suffix) m1-server is added by its full name, as on a phone,
+// which also goes through the app's exception for plain http to ts.net; without it, by its bare name.
 //
 // Each step keeps a screenshot in the result bundle; `xcrun xcresulttool export attachments --path
 // build/phone-e2e.xcresult --output-path DIR` writes them out.
@@ -23,8 +26,9 @@ final class FleetPhoneUITests: XCTestCase {
 
         app.buttons["Add a Mac"].tap()
         // fleet-test-nowhere is no Mac at all: marked always on, it has to be reported as not answering.
-        for name in ["m1-server", "m5-macbook", "mini", "fleet-test-nowhere"] { add(name) }
-        for name in ["m1-server", "fleet-test-nowhere"] {
+        let server = ProcessInfo.processInfo.environment["FLEET_TAILNET"].map { "m1-server.\($0)" } ?? "m1-server"
+        for name in [server, "m5-macbook", "mini", "fleet-test-nowhere"] { add(name) }
+        for name in [server, "fleet-test-nowhere"] {
             // A tap on the row's name does nothing; the switch is at its right end.
             let always = app.switches[name]
             always.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
@@ -33,14 +37,23 @@ final class FleetPhoneUITests: XCTestCase {
         keep("editor")
         app.navigationBars.buttons["Done"].tap()        // the keyboard has a Done key too
 
-        // Both awake Macs answer with a CPU ring; mini, offline, says so once its 6-second wait is up.
-        let m1 = app.buttons.containing(.staticText, identifier: "m1-server").firstMatch
+        // Both awake Macs answer with a CPU meter; mini, offline, says so once its 6-second wait is up.
+        // Cards by their identifier: a row for a stopped container names its Mac too, and comes first.
+        let m1 = app.buttons["m1-server"]
         XCTAssertTrue(m1.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'CPU'")).firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["fleet-test-nowhere"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["not answering"].waitForExistence(timeout: 10))      // its row under Needs attention
+        // Said once, on its own card, which folds to its name.
+        let nowhere = app.buttons["fleet-test-nowhere"]
+        XCTAssertTrue(nowhere.staticTexts["Not answering"].waitForExistence(timeout: 10))
         _ = app.staticTexts["Not answering"].waitForExistence(timeout: 10)
         keep("overview")
+
+        // A long press on a card offers its actions.
+        m1.press(forDuration: 1)
+        let copy = app.buttons["Copy Address"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        keep("card menu")
+        copy.tap()
 
         // A running container opens in Safari at its address on the tailnet.
         let service = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'audiobookshelf'")).firstMatch
@@ -58,7 +71,15 @@ final class FleetPhoneUITests: XCTestCase {
         keep("m1-server, further down")
         app.navigationBars.buttons.firstMatch.tap()
 
-        app.buttons.containing(.staticText, identifier: "m5-macbook").firstMatch.tap()
+        // A Mac that does not answer opens to why, with Try Again.
+        for _ in 0..<4 where !nowhere.isHittable { app.swipeUp() }
+        nowhere.tap()
+        XCTAssertTrue(app.buttons["Try Again"].waitForExistence(timeout: 5))
+        keep("not answering")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.swipeDown()
+
+        app.buttons["m5-macbook"].tap()
         let keepAwake = app.buttons["Keep awake"]
         XCTAssertTrue(keepAwake.waitForExistence(timeout: 5), "m5-macbook must not be held awake by Fleet when the test starts")
         // Whatever happens next, m5-macbook is let go at the end, as the window's Stop would.
@@ -70,16 +91,22 @@ final class FleetPhoneUITests: XCTestCase {
         }
         keepAwake.tap()
         app.buttons["Keep Awake for 2 Hours"].tap()
-        let stop = app.buttons["Stop keeping awake"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        let kept = app.buttons["Kept awake"]
+        XCTAssertTrue(kept.waitForExistence(timeout: 10))
+        // It turns at once, and can be pressed again once the helper has answered.
+        XCTAssertTrue(kept.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        kept.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Until'")).firstMatch.waitForExistence(timeout: 5))
         keep("m5-macbook held")
-        stop.tap()
+        app.buttons["Stop Keeping Awake"].tap()
         XCTAssertTrue(keepAwake.waitForExistence(timeout: 10))
+        XCTAssertTrue(keepAwake.wait(for: \.isEnabled, toEqual: true, timeout: 10))
         keep("m5-macbook let go")
+
     }
 
     private func add(_ name: String) {
-        let field = app.textFields["m1-server"]
+        let field = app.textFields["Tailscale address or name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(name)

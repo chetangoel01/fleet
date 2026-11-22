@@ -56,7 +56,7 @@ targets:
     platform: iOS
     sources:
       - path: iOS
-        excludes: ["Info.plist"]
+        excludes: ["Info.plist", "icon/**"]      # icon/ holds the app icon's source SVGs
       - path: Shared
     info:
       path: iOS/Info.plist
@@ -66,13 +66,19 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        # The helpers answer plain http on the tailnet, by a bare name such as m1-server.
+        # The helpers answer plain http on the tailnet, by a bare name such as m1-server or a full one under
+        # ts.net. Tailscale already encrypts that traffic.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_NAME: Fleet
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleet.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_HARDENED_RUNTIME: NO
         SWIFT_VERSION: "6.0"

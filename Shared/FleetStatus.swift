@@ -370,7 +370,10 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
                                note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
     }
     if let top = status.busiest.cpu {
-        groups.more.append(Row(title: "Busiest", value: "\(top.name), \(Int(top.pct.rounded()))% CPU"))
+        // A reverse-DNS name such as com.apple.Virtualization.VirtualMachine by its last part; python3.12 and foo.1.2 stay whole.
+        let parts = top.name.split(separator: ".")
+        let name = parts.count >= 3 && !top.name.contains(" ") && parts.last!.first!.isLetter ? String(parts.last!) : top.name
+        groups.more.append(Row(title: "Busiest", value: "\(name), \(Int(top.pct.rounded()))% CPU"))
     } else if status.busiest.state == "unknown" {
         groups.more.append(unread("Busiest", status.busiest.error))
     }

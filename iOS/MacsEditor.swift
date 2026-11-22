@@ -1,4 +1,4 @@
-// The Macs the phone asks: added by their names on the tailnet, in the order the overview shows them.
+// The Macs the phone asks: added by their Tailscale addresses or full names, in the order the overview shows them.
 
 import SwiftUI
 
@@ -17,7 +17,20 @@ struct MacsEditor: View {
                 if !store.saved.isEmpty {
                     Section {
                         ForEach($store.saved) { $mac in
-                            Toggle(isOn: $mac.alwaysOn) { Text(mac.name) }
+                            // The dot shows at once whether a name just added answers, the likeliest mistake here.
+                            Toggle(isOn: $mac.alwaysOn) {
+                                HStack(spacing: 8) {
+                                    Dot(level: store.macs.first { $0.id == mac.name }?.level ?? .off)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(mac.machine.name)
+                                        if mac.name != mac.machine.name {
+                                            Text(mac.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                        }
+                                    }
+                                }
+                            }
+                            .accessibilityLabel("\(mac.machine.name), always on")
+                            .accessibilityIdentifier(mac.name)
                         }
                         .onDelete { store.saved.remove(atOffsets: $0) }
                         .onMove { store.saved.move(fromOffsets: $0, toOffset: $1) }
@@ -29,7 +42,7 @@ struct MacsEditor: View {
                 }
                 Section {
                     HStack {
-                        TextField("m1-server", text: $name)
+                        TextField("Tailscale address or name", text: $name)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
@@ -41,7 +54,7 @@ struct MacsEditor: View {
                 } header: {
                     Text("Add a Mac")
                 } footer: {
-                    Text("Its name on your tailnet. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                    Text("Its Tailscale address (100.…) or full name, as the Tailscale app shows it. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
                 }
             }
             .navigationTitle("Macs")

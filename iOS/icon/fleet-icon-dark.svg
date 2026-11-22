@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Fleet for iPhone, dark appearance. Three arcs for the Macs around one status dot. Full bleed: iOS masks the corners. -->
+<defs><linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024"><stop offset="0" stop-color="#2C2C2E"/><stop offset="1" stop-color="#121214"/></linearGradient><linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="180" y1="180" x2="844" y2="844"><stop offset="0" stop-color="#6DB8FF"/><stop offset="1" stop-color="#2A84FF"/></linearGradient><linearGradient id="dot" gradientUnits="userSpaceOnUse" x1="180" y1="180" x2="844" y2="844"><stop offset="0" stop-color="#4BE77A"/><stop offset="1" stop-color="#27C254"/></linearGradient></defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<path d="M780.9 449.9 A276 276 0 0 1 592.7 775.9" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<path d="M431.3 775.9 A276 276 0 0 1 243.1 449.9" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<path d="M323.8 310.1 A276 276 0 0 1 700.2 310.1" fill="none" stroke="url(#ring)" stroke-width="100" stroke-linecap="round"/>
+<circle cx="512" cy="512" r="92" fill="url(#dot)"/>
+</svg>

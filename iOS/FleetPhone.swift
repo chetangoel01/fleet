@@ -26,12 +26,20 @@ struct FleetPhone: App {
 struct Saved: Codable, Hashable, Identifiable {
     var name: String
     var alwaysOn = false
+    var title: String?          // the name it gave in its last answer, for a Mac added by its address
+    var seen: Date?             // when it last answered, for a Mac that has stopped
+    var model: String?          // its model code from that answer, so a Mac that has stopped keeps its picture
     var id: String { name }
 
-    /// Asked by name, where Tailscale forwards port 4791 to the helper. The helper answers only to its own name.
+    /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
+    /// ts.net) or its Tailscale address. An iPhone whose DNS does not go through Tailscale finds no Mac by name,
+    /// so there the address (100.x, as the Tailscale app shows it) is the one that works. Shown by its name.
     var machine: Machine {
-        Machine(name: name, url: URL(string: "http://\(name):4791/status")!, sleeps: !alwaysOn, server: alwaysOn)
+        let shown = title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." }))
+        return Machine(name: shown, url: URL(string: "http://\(name):4791/status")!, sleeps: !alwaysOn, server: alwaysOn)
     }
+
+    static func isAddress(_ name: String) -> Bool { name.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) != nil }
 
     /// A name that can go in that address: what Tailscale gives a Mac, such as m1-server.
     static func valid(_ name: String) -> Bool {
@@ -49,15 +57,22 @@ struct Mac: Identifiable {
     var machine: Machine { saved.machine }
     var status: Status? { if case .status(let status) = fetched { status } else { nil } }
     var failure: String? { if case .failed(let reason) = fetched { reason } else { nil } }
+    /// The model code, from this answer or the last one.
+    var model: String? { status?.hardware?.model ?? saved.model }
     var found: [Problem] { status.map { problems($0, on: machine, now: Date()) } ?? [] }
+    /// A battery down to 20% without its adapter is worth a look on any Mac, not only one that is always on.
     var level: Level {
-        if status != nil { return ownLevel(found, on: machine) }
+        if let status {
+            let own = ownLevel(found, on: machine)
+            return own == .ok && lowBattery(status) ? .warn : own
+        }
         return failure != nil && saved.alwaysOn ? .bad : .off
     }
-    /// The line under its name: battery and power, or why there is nothing to show.
-    var caption: String {
-        if let status { return summary(status) }
-        return failure == nil ? "Asking…" : "Not answering"
+    /// Why there is nothing to show, and when it last answered: "Not answering · seen 2 hours ago".
+    var absence: String {
+        let why = failure == nil ? "Asking…" : "Not answering"
+        guard failure != nil, let seen = saved.seen else { return why }
+        return "\(why) · seen \(seen.formatted(.relative(presentation: .named)))"
     }
 }
 
@@ -68,7 +83,7 @@ final class Store {
     }
     private(set) var answers: [String: Fetched] = [:]
     private(set) var pending: Set<String> = []          // asked and not yet heard from
-    private(set) var answeredAt: Date?
+    private(set) var answeredAt: Date?                  // when a Mac last answered; a failure is not an answer
     @ObservationIgnored private var askedAt = Date.distantPast
     @ObservationIgnored private var asked: [String: Int] = [:]
 
@@ -83,7 +98,7 @@ final class Store {
     /// Every Mac's warnings, then each always-on Mac that did not answer.
     var alerts: [Problem] {
         macs.flatMap(\.found) + macs.filter { $0.failure != nil && $0.saved.alwaysOn }.map {
-            Problem(subject: $0.id, detail: "not answering", level: .bad)
+            Problem(subject: $0.machine.name, detail: "not answering", level: .bad)
         }
     }
 
@@ -102,7 +117,14 @@ final class Store {
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
                 pending.remove(name)
-                answeredAt = Date()
+                if case .status(let status) = answer {
+                    answeredAt = Date()
+                    if let index = saved.firstIndex(where: { $0.name == name }) {
+                        saved[index].title = status.host
+                        saved[index].seen = status.time ?? Date()
+                        saved[index].model = status.hardware?.model
+                    }
+                }
             }
         }
         for ask in asks { await ask.value }
@@ -117,15 +139,29 @@ final class Store {
     }
 }
 
-/// The SF Symbol for a Mac, from the model code its helper sends, through the system's own list of Apple devices.
-func symbol(_ hardware: Status.Hardware?) -> String {
-    guard let model = hardware?.model,
-          let type = UTType(tag: model, tagClass: UTTagClass(rawValue: "com.apple.device-model-code"), conformingTo: nil)
-    else { return "desktopcomputer" }
+/// Running down: on battery, not charging, at 20% or less.
+func lowBattery(_ status: Status) -> Bool {
+    status.power.onAdapter == false && status.power.charging != true && (status.power.batteryPct ?? 100) <= 20
+}
+
+/// The model code's entry in the system's own list of Apple devices, which knows its kind and its name.
+private func device(_ model: String?) -> UTType? {
+    model.flatMap { UTType(tag: $0, tagClass: UTTagClass(rawValue: "com.apple.device-model-code"), conformingTo: nil) }
+}
+
+/// The SF Symbol for a Mac, from its model code.
+func symbol(_ model: String?) -> String {
+    guard let type = device(model) else { return "desktopcomputer" }
     let kinds = Set(type.supertypes.map(\.identifier) + [type.identifier])
     if kinds.contains("com.apple.mac.laptop") { return "macbook" }
     if kinds.contains("com.apple.macmini") { return "macmini" }
     if kinds.contains("com.apple.macstudio") { return "macstudio" }
     if kinds.contains("com.apple.macpro") { return "macpro.gen3" }
     return "desktopcomputer"
+}
+
+/// What the Mac is, as Apple names it: "MacBook Pro (14-inch, 2024)".
+func modelName(_ model: String?) -> String? {
+    guard let type = device(model), let name = type.localizedDescription, name != model else { return nil }
+    return name
 }

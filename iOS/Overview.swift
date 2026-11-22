@@ -1,19 +1,20 @@
-// The first screen: what needs attention, a card per Mac, then every container and the downloads.
+// The first screen: what needs attention, a card per Mac, the downloads, then the services that open.
 
 import SwiftUI
 
 struct Overview: View {
     @Environment(Store.self) private var store
     @State private var editing = false
+    @State private var refreshed = 0
+    @Namespace private var cards
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.saved.isEmpty {
+                    // The sheet's footer says what a Mac needs, where it can be acted on.
                     ContentUnavailableView {
-                        Label("No Macs", systemImage: "desktopcomputer")
-                    } description: {
-                        Text("Add a Mac by its name on your tailnet. It needs Fleet's helper running and port 4791 forwarded.")
+                        Label("No Macs", systemImage: "macbook.and.iphone")
                     } actions: {
                         Button("Add a Mac") { editing = true }.buttonStyle(.borderedProminent)
                     }
@@ -23,138 +24,254 @@ struct Overview: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Fleet")
+            .navigationSubtitle(subtitle)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Macs", systemImage: "list.bullet") { editing = true }
+                if !store.saved.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Macs", systemImage: "list.bullet") { editing = true }
+                    }
                 }
             }
-            .navigationDestination(for: String.self) { name in MacPage(name: name) }
+            // A card opens into its page, and closes back into it: the system's zoom, which a drag can interrupt.
+            .navigationDestination(for: String.self) { name in
+                MacPage(name: name).navigationTransition(.zoom(sourceID: name, in: cards))
+            }
             .sheet(isPresented: $editing) { MacsEditor() }
         }
     }
 
+    /// The whole fleet in a few words, and when it last answered: "All well · 6:40 PM" or "Needs a look · 6:40 PM".
+    /// The dots and the panel say which and how many.
+    private var subtitle: String {
+        guard let at = store.answeredAt else { return "" }
+        let look = store.macs.contains { !$0.found.isEmpty || $0.level == .bad || $0.level == .warn }
+        return "\(look ? "Needs a look" : "All well") · \(at.formatted(date: .omitted, time: .shortened))"
+    }
+
     private var content: some View {
         let macs = store.macs
-        let alerts = store.alerts
+        // Each problem is said once, where its subject is: a Mac's own on its card, the rest (stopped
+        // containers) here, each leading to its Mac. The store's full list is still what counts.
+        let alerts = macs.flatMap { mac in
+            mac.found.filter { $0.subject != mac.machine.name }.map { (mac: mac.id, name: mac.machine.name, problem: $0) }
+        }
         return ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if let at = store.answeredAt {
-                    Text("As of \(at.formatted(date: .omitted, time: .shortened))")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .padding(.top, -12)
-                }
                 if !alerts.isEmpty {
-                    Panel(title: "Needs attention") {
-                        ForEach(Array(alerts.enumerated()), id: \.offset) { _, problem in
-                            Line(title: problem.subject, value: problem.detail, level: problem.level, dot: problem.level)
+                    Panel(title: "Needs attention", symbol: "exclamationmark.triangle.fill") {
+                        ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
+                            NavigationLink(value: alert.mac) {
+                                Line(title: alert.problem.subject, value: alert.problem.detail, level: alert.problem.level, dot: alert.problem.level,
+                                     note: macs.count > 1 ? alert.name : nil, service: alert.problem.subject)
+                            }
+                            .buttonStyle(RowPress())
                         }
                     }
                     .transition(.opacity)
                 }
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     ForEach(macs) { mac in
-                        NavigationLink(value: mac.id) { Card(mac: mac) }.buttonStyle(Pressable())
+                        NavigationLink(value: mac.id) {
+                            Card(mac: mac).matchedTransitionSource(id: mac.id, in: cards)
+                        }
+                        .buttonStyle(Pressable(scale: 0.98))
+                        .contextMenu { CardMenu(mac: mac) }
+                        .accessibilityIdentifier(mac.machine.name)
                     }
                 }
-                Services(macs: macs)
+                .animation(.snappy(duration: 0.25), value: macs.map(\.id))
                 Downloads(macs: macs)
+                Launcher(macs: macs)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
             // The cards move down for a warning that arrives, in place of a jump.
             .animation(.snappy(duration: 0.25), value: alerts.count)
         }
-        .refreshable { await store.refresh() }
+        // A pull ends with a tap once every Mac has answered or given up.
+        .refreshable { await store.refresh(); refreshed += 1 }
+        .sensoryFeedback(.success, trigger: refreshed)
     }
 }
 
-/// What tells one Mac's state at a glance: power, CPU, memory and the drive closest to full.
+/// What tells one Mac's state at a glance, in one short card so the fleet fits a screen: its name and power,
+/// then CPU, memory and the drive closest to full as meters. One that does not answer folds to its name and
+/// why, and recedes, so the ones that answer lead.
 struct Card: View {
     var mac: Mac
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let waiting = mac.status == nil && mac.failure == nil
+        let folded = mac.status == nil && !waiting
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image(systemName: symbol(mac.status?.hardware))
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44)
+                MacPicture(model: mac.model, level: mac.level, faint: folded)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Dot(level: mac.level)
-                        Text(mac.id).font(.headline)
+                    Text(mac.machine.name)
+                        .font(folded ? .headline.weight(.regular) : .headline)
+                        .foregroundStyle(folded ? .secondary : .primary)
+                        .lineLimit(1)
+                    if let status = mac.status {
+                        PowerCaption(status: status)
+                    } else {
+                        Text(mac.absence).font(.subheadline).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(1)
                     }
-                    Text(mac.caption).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             if let status = mac.status {
-                HStack(spacing: 18) {
+                HStack(alignment: .top, spacing: 16) {
                     if let cpu = status.cpu?.usagePct {
-                        // Orange is for the temperature, so a hot CPU says it under the ring.
                         let heat = status.thermal.cpuC.flatMap { $0 >= 90 ? $0 : nil }
-                        Gauge(title: heat.map { "CPU \(Int($0.rounded()))°" } ?? "CPU", percent: Double(cpu), tint: heat == nil ? .accentColor : .orange)
+                        Meter(value: "\(cpu)%", title: heat.map { "CPU \(Int($0.rounded()))°" } ?? "CPU", symbol: heat == nil ? "cpu" : "thermometer.high", share: Double(cpu) / 100, hot: heat != nil)
                     }
                     if let used = status.memory.usedPct {
-                        Gauge(title: "Memory", percent: used, tint: (status.memory.freePct ?? 100) < 10 ? .orange : .accentColor)
+                        Meter(value: "\(Int(used.rounded()))%", title: "Memory", symbol: "memorychip", share: used / 100, hot: (status.memory.freePct ?? 100) < 10)
                     }
                     if let disk = tightest(status) {
-                        DriveBar(disk: disk, low: status.lowDisks.contains { $0.name == disk.name })
-                            .padding(.bottom, 18)
+                        Meter(value: "\(gigabytes(disk.freeGb)) free", title: disk.name, symbol: "internaldrive", share: 1 - disk.freeGb / max(disk.totalGb, 1),
+                              hot: status.lowDisks.contains { $0.name == disk.name })
                     }
                 }
-                ForEach(Array(mac.found.filter { $0.subject == mac.id }.enumerated()), id: \.offset) { _, problem in
-                    Label(problem.detail.prefix(1).uppercased() + problem.detail.dropFirst(), systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(problem.level.color)
+                .transition(.unblur)
+                // The Mac's own warnings, but not the one the drive meter already shows in orange.
+                let own = mac.found.filter { $0.subject == mac.machine.name && !shows(status, $0) }
+                if !own.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(own.enumerated()), id: \.offset) { _, problem in ProblemLabel(problem: problem) }
+                    }
                 }
+            } else if waiting {
+                // Holds the card's height until the first answer, so the list does not jump as each lands.
+                HStack(spacing: 16) {
+                    Meter(value: "00%", title: "CPU", symbol: "cpu", share: 0)
+                    Meter(value: "00%", title: "Memory", symbol: "memorychip", share: 0)
+                    Meter(value: "000 GB free", title: "Drive", symbol: "internaldrive", share: 0)
+                }
+                .redacted(reason: .placeholder)
+                .transition(.unblur)
             }
         }
+        .animation(.easeOut(duration: 0.25), value: mac.status == nil)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        // Asked again: dimmed only if the answer is slow, so a quick one never flashes.
         .opacity(mac.pending && mac.status != nil ? 0.55 : 1)
-        .animation(.easeOut(duration: 0.2), value: mac.pending)
+        .animation(mac.pending ? .easeOut(duration: 0.3).delay(0.5) : .easeOut(duration: 0.15), value: mac.pending)
         .contentShape(Rectangle())
         .foregroundStyle(.primary)
     }
 }
 
-/// Every container on every Mac. A running one with a port opens in Safari, over the tailnet.
-struct Services: View {
+/// What a long press on a card offers: the Mac's one action, and its address.
+struct CardMenu: View {
+    var mac: Mac
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if let kept = mac.status?.awake.fleet {
+            if kept.on {
+                Button("Stop Keeping Awake", systemImage: "cup.and.saucer") { Task { _ = await store.hold(mac, minutes: nil) } }
+            } else {
+                Button("Keep Awake for 2 Hours", systemImage: "cup.and.saucer.fill") { Task { _ = await store.hold(mac, minutes: 120) } }
+            }
+        }
+        Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id }
+    }
+}
+
+/// Battery and power under a Mac's name, with a glyph that says which number is the battery.
+struct PowerCaption: View {
+    var status: Status
+
+    var body: some View {
+        let text = summary(status)
+        if !text.isEmpty {
+            Label {
+                Text(text)
+            } icon: {
+                // Orange as the Mac's dot is, which a battery running down turns.
+                Image(systemName: glyph(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+    }
+
+    private func glyph(_ power: Status.Power) -> String {
+        guard let battery = power.batteryPct else { return "powerplug" }
+        if power.charging == true { return "battery.100percent.bolt" }
+        switch battery {
+        case 88...: return "battery.100percent"
+        case 63...: return "battery.75percent"
+        case 38...: return "battery.50percent"
+        case 13...: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+}
+
+/// The running containers that open in a browser, as a row of chips per Mac that scrolls sideways, so a Mac
+/// with many takes one line. Each opens Safari over the tailnet. The full list, stopped ones too, is on each Mac's page.
+struct Launcher: View {
     var macs: [Mac]
 
     var body: some View {
-        let hosts = macs.compactMap { mac in mac.status?.containers.items.flatMap { $0.isEmpty ? nil : (mac.id, $0) } }
-        let stopped = hosts.flatMap(\.1).filter { $0.state != "running" }.count
-        if !hosts.isEmpty {
-            Panel(title: "Services", value: stopped > 0 ? "\(stopped) stopped" : "\(hosts.flatMap(\.1).count)") {
-                ForEach(hosts, id: \.0) { host, items in
-                    ForEach(items, id: \.name) { item in ContainerLine(item: item, host: host, named: hosts.count > 1) }
+        let groups = macs.filter { !links($0).isEmpty }
+        if !groups.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                PanelTitle(title: "Services", symbol: "square.grid.2x2.fill")
+                ForEach(groups) { mac in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if groups.count > 1 {
+                            Text(mac.machine.name).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16)
+                        }
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(links(mac), id: \.url) { Chip(name: $0.name, url: $0.url) }
+                            }
+                        }
+                        .scrollIndicators(.hidden)
+                        .scrollClipDisabled()
+                    }
                 }
             }
         }
     }
 }
 
-struct ContainerLine: View {
-    var item: Status.Container
-    var host: String
-    var named = false
+/// A running container that opens in a browser, or `nil`: 6881 is the torrent port, which no browser can open.
+func link(_ item: Status.Container, on host: String) -> URL? {
+    guard item.state == "running", let port = item.ports?.first(where: { $0 != 6881 }) else { return nil }
+    return URL(string: "http://\(host):\(port)")
+}
+
+private func links(_ mac: Mac) -> [(name: String, url: URL)] {
+    (mac.status?.containers.items ?? []).compactMap { item in link(item, on: mac.id).map { (item.name, $0) } }
+}
+
+private struct Chip: View {
+    var name: String
+    var url: URL
 
     var body: some View {
-        let up = item.state == "running"
-        // 6881 is the torrent port, which no browser can open.
-        let port = up ? item.ports?.first { $0 != 6881 } : nil
-        let link = port.flatMap { URL(string: "http://\(host):\($0)") }
-        let value = up ? port.map { "\(host):\($0)" } ?? (named ? host : "") : item.state
-        let line = Line(title: item.name, value: value, level: up ? nil : .bad, dot: up ? .ok : .bad)
-        if let link {
-            Link(destination: link) { line.contentShape(Rectangle()) }.foregroundStyle(.primary)
-        } else {
-            line
+        Link(destination: url) {
+            HStack(spacing: 8) {
+                ServiceIcon(name: name, url: url, size: 22)
+                Text(name).font(.subheadline.weight(.medium))
+            }
+                .padding(.leading, 8)
+                .padding(.trailing, 14)
+                .frame(height: 40)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .foregroundStyle(.primary)
         }
+        .buttonStyle(Pressable())
+        .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString } }
     }
 }
 
@@ -165,19 +282,32 @@ struct Downloads: View {
     var body: some View {
         let items = macs.flatMap { $0.status?.downloads?.items ?? [] }
         if !items.isEmpty {
-            Panel(title: "Downloads", value: rate(items.reduce(0) { $0 + $1.bytesPerS })) {
+            Panel(title: "Downloads", symbol: "arrow.down.circle.fill", value: rate(items.reduce(0) { $0 + $1.bytesPerS })) {
                 ForEach(items, id: \.name) { item in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                        HStack(spacing: 10) {
+                            Image(systemName: fileSymbol(item.name)).foregroundStyle(.secondary).frame(width: 22)
                             Text(item.name).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 12)
                             Text(progress(item)).foregroundStyle(.secondary).monospacedDigit()
                         }
-                        ProgressView(value: Double(item.pct), total: 100)
+                        ProgressView(value: Double(item.pct), total: 100).padding(.leading, 32)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 12)
                 }
             }
         }
+    }
+}
+
+/// A symbol for a download by what kind of file it is.
+private func fileSymbol(_ name: String) -> String {
+    switch (name as NSString).pathExtension.lowercased() {
+    case "pkg": "shippingbox.fill"
+    case "dmg", "iso", "img": "externaldrive.fill"
+    case "zip", "xip", "gz", "7z", "rar", "tar": "doc.zipper"
+    case "mkv", "mp4", "mov", "avi": "film.fill"
+    case "mp3", "m4a", "m4b", "flac": "music.note"
+    default: "doc.fill"
     }
 }
