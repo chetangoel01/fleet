@@ -967,15 +967,23 @@ func snapshot() -> Data {
 
 // MARK: Server
 
+/// Whether `host` is an IPv4 address in Tailscale's range, 100.64.0.0/10.
+func tailscaleAddress(_ host: String) -> Bool {
+    let parts = host.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+    return parts.count == 4 && host.split(separator: ".").count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+}
+
 func handle(_ connection: NWConnection) {
     connection.start(queue: work)
     work.asyncAfter(deadline: .now() + 20) { connection.cancel() }  // no connection outlives 20 s
     connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
         let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
-        // Only a request addressed to this Mac is answered: the loopback address, or this
-        // Mac's own name, which is how another Mac reaches it through Tailscale's forward
-        // (on another port, since Tailscale holds its own). A web page that points some
-        // other name at this helper gets nothing.
+        // Only a request addressed to this Mac is answered: the loopback address, this Mac's
+        // own name, which is how another Mac reaches it through Tailscale's forward (on
+        // another port, since Tailscale holds its own), or a Tailscale address (100.64.0.0/10),
+        // which is how an iPhone whose DNS does not go through Tailscale reaches it. A web
+        // page that points some other name at this helper gets nothing; an address cannot be
+        // pointed anywhere, so it does not open that door.
         let name = hostName().lowercased()
         let addressedHere = lines.contains { line in
             let line = line.lowercased()
@@ -983,6 +991,7 @@ func handle(_ connection: NWConnection) {
             let host = line.dropFirst(6).prefix { $0 != ":" }
             return ["127.0.0.1", "localhost", name].contains(String(host))
                 || (host.hasPrefix("\(name).") && host.hasSuffix(".ts.net"))
+                || tailscaleAddress(String(host))
         }
         var code = "404 Not Found"
         var body = Data("{}".utf8)
