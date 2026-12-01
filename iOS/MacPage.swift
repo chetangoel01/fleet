@@ -41,7 +41,7 @@ struct MacPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemGroupedBackground))
+        .background(Backdrop())
         .navigationTitle(mac?.machine.name ?? name)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -131,7 +131,7 @@ private struct Readings: View {
 
         // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime.
         HStack(spacing: 14) {
-            MacPicture(model: mac.model, level: mac.level, size: 60)
+            MacArt(model: mac.model, history: status.history?.points?.filter { $0.count == 5 } ?? [])
             VStack(alignment: .leading, spacing: 2) {
                 Text(modelName(mac.model) ?? "Mac").font(.headline).lineLimit(2)
                 Text([status.hardware?.os.map { "macOS \($0)" }, status.uptimeS.map { "up \(span($0))" }]
@@ -217,7 +217,7 @@ private struct Instrument: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .surface()
     }
 
     private func ring(_ title: String, _ percent: Double, hot: Bool, under: String?) -> some View {

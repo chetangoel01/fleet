@@ -14,8 +14,10 @@ struct FleetPhone: App {
 
     var body: some Scene {
         WindowGroup {
+            // Dark only: the graphite shelf, the lit card edges and the drawn aluminium Macs are made for a dark screen.
             Overview()
                 .environment(store)
+                .preferredColorScheme(.dark)
                 .task(id: phase) { if phase == .active { await store.refresh(unlessWithin: 5) } }
         }
     }

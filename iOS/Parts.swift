@@ -1,13 +1,43 @@
 // The pieces the screens are built from: pictures, icons, dots, rings, grouped panels and rows.
 //
-// Colour has one meaning each: the accent for a reading, orange for worth a look, red for wrong, green
-// for a Mac that is well. The icon tiles beside rows, as in Settings, take their colours from the rest
-// (blue, indigo, purple, teal, cyan, pink, brown, grey) so they never read as a state.
+// The screens are dark only: graphite, with opaque cards lit along their top edge and the Macs drawn as
+// hardware on them (Art.swift). Colour has one meaning each: the accent (a cool blue) for a reading, orange
+// for worth a look, red for wrong, green for a Mac that is well. The service tiles take theirs from blues,
+// violets and slate, and the row tiles in Settings' colours, so neither reads as a state.
 
 import SwiftUI
 
-/// The corner of every card and panel, close to the system's grouped lists on iOS 26.
-let cardRadius: CGFloat = 24
+/// The corner of every card and panel.
+let cardRadius: CGFloat = 22
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+extension View {
+    /// What every card and panel sits on: an opaque slab a shade lighter than the shelf, lit along its top
+    /// edge from above and casting a soft shadow below, so it stands off the screen.
+    func surface() -> some View {
+        background {
+            let shape = RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+            shape.fill(LinearGradient(colors: [Color(hex: 0x20232A), Color(hex: 0x181A20)], startPoint: .top, endPoint: .bottom))
+                .overlay {
+                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.12), .white.opacity(0)], startPoint: .top, endPoint: .center), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.55), radius: 12, y: 10)
+        }
+    }
+}
+
+/// Behind every screen: graphite, a little lighter towards the bottom, with no hue of its own.
+struct Backdrop: View {
+    var body: some View {
+        LinearGradient(colors: [Color(hex: 0x0A0B0E), Color(hex: 0x15171C)], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+    }
+}
 
 extension Level {
     var color: Color {
@@ -49,7 +79,7 @@ struct Pressable: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .opacity(configuration.isPressed && reduceMotion ? 0.7 : 1)
-            .animation(.spring(duration: 0.2, bounce: 0), value: configuration.isPressed)
+            .animation(.spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }
 
@@ -105,32 +135,37 @@ struct Gauge: View {
     }
 }
 
-/// A share as a number over a thin bar, with what it is under them: the card's compact ring. It fills from
-/// empty the first time it is shown and moves to each new value; a hot one is orange, title and all.
+/// A share as a number over a ladder of lit segments, with what it is under them: the card's compact ring.
+/// The segments light once from the left the first time it is shown and follow each new value; a hot one is
+/// orange, title and all. `unit` follows the number, smaller, as "free" does after "702 GB".
 struct Meter: View {
     var value: String
+    var unit = ""
     var title: String
     var symbol: String
     var share: Double
     var hot = false
     @State private var shown: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let segments = 12
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(value)
-                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+        let lit = Int((min(max(shown ?? 0, 0), 1) * Double(segments)).rounded(.up))
+        VStack(alignment: .leading, spacing: 7) {
+            (Text(value) + Text(unit).font(.system(size: 13, weight: .medium, design: .rounded)).foregroundStyle(.secondary))
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            GeometryReader { geometry in
-                Capsule().fill(.quaternary)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(hot ? Color.orange : .accentColor)
-                            .frame(width: geometry.size.width * min(max(shown ?? 0, 0), 1))
-                    }
+                .minimumScaleFactor(0.7)
+            HStack(spacing: 2) {
+                ForEach(0..<segments, id: \.self) { index in
+                    let on = index < lit
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(on ? (hot ? Color.orange : Color.accentColor) : Color.white.opacity(0.08))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.08).delay(Double(index) * 0.014), value: on)
+                }
             }
-            .frame(height: 4)
+            .frame(height: 6)
             Label(title, systemImage: symbol)
                 .font(.caption)
                 .labelStyle(Tight())
@@ -138,14 +173,11 @@ struct Meter: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear {
-            guard shown == nil else { return }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { shown = share }
-        }
-        .onChange(of: share) { _, new in withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { shown = new } }
+        .onAppear { if shown == nil { shown = share } }
+        .onChange(of: share) { _, new in shown = new }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(value)
+        .accessibilityValue(value + unit)
     }
 }
 
@@ -226,8 +258,8 @@ struct Panel<Content: View>: View {
                     }
                 }
             }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+            .surface()
         }
     }
 }
@@ -314,6 +346,7 @@ struct Icon {
         case "Sleeps when idle": (symbol, color) = ("moon.fill", .indigo)
         case "Fan profile": (symbol, color) = ("wind", .teal)
         case "Last backup": (symbol, color) = ("clock.arrow.trianglehead.counterclockwise.rotate.90", .gray)
+        case "Syncthing": (symbol, color) = ("arrow.triangle.2.circlepath", .teal)
         default: return nil
         }
     }
@@ -335,57 +368,50 @@ struct IconTile: View {
     }
 }
 
-/// A Mac's picture on a tile, with its status dot on the corner. One that does not answer is drawn faint.
-struct MacPicture: View {
-    var model: String?
-    var level: Level
-    var size: CGFloat = 44
-    var faint = false
-
-    var body: some View {
-        Image(systemName: symbol(model))
-            .font(.system(size: size * 0.46, weight: .regular))
-            .foregroundStyle(faint ? .secondary : .primary)
-            .frame(width: size, height: size)
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-            .overlay(alignment: .bottomTrailing) {
-                Circle().fill(level.color)
-                    .frame(width: size * 0.26, height: size * 0.26)
-                    .padding(2)
-                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
-                    .offset(x: 3, y: 3)
-                    .animation(.easeOut(duration: 0.2), value: level)
-            }
-            .accessibilityHidden(true)
-    }
-}
-
 /// A service's own icon, as its web page declares it, or a symbol for what it is until then and when it has none.
+/// A logo big enough fills its tile, as an app's icon does; a small one (a 32-pixel favicon) sits on a white tile
+/// at a size it stays sharp at. The symbol's tile takes a colour from the name, the same one every launch.
 struct ServiceIcon: View {
     var name: String
     var url: URL?
     var size: CGFloat = 22
     @State private var image: UIImage?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
         Group {
             if let image {
-                Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-                    .transition(.opacity)
+                if image.size.width * image.scale >= size * displayScale * 0.75 {
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFill()
+                } else {
+                    Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+                        .frame(width: size * 0.62, height: size * 0.62)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.white)
+                }
             } else {
                 Image(systemName: serviceSymbol(name))
-                    .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: size, height: size)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+                    .font(.system(size: size * 0.46, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(tileColor(name).gradient)
             }
         }
         .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.5) }
         .animation(.easeOut(duration: 0.2), value: image != nil)
         .task(id: url) { if let url { image = await Favicons.shared.icon(for: url) } }
         .accessibilityHidden(true)
     }
+}
+
+/// One of the tile colours for a name, by the sum of its letters: the same every launch, unlike `hashValue`.
+/// Blues, violets and slate only: orange, red and green stay for what is wrong or well.
+func tileColor(_ name: String) -> Color {
+    let palette: [Color] = [Color(hex: 0x3A7BFF), Color(hex: 0x5E5CE6), Color(hex: 0x8E5CF6), Color(hex: 0x5B6270)]
+    return palette[name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % palette.count]
 }
 
 /// A symbol for a service by its name, for the ones commonly run on a home server; a globe for the rest.

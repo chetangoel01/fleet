@@ -1,4 +1,4 @@
-// The first screen: what needs attention, a card per Mac, the downloads, then the services that open.
+// The first screen: what needs attention, a card per Mac, the downloads, then the services that open, as icons.
 
 import SwiftUI
 
@@ -22,7 +22,7 @@ struct Overview: View {
                     content
                 }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Backdrop())
             .navigationTitle("Fleet")
             .navigationSubtitle(subtitle)
             .toolbar {
@@ -56,7 +56,7 @@ struct Overview: View {
             mac.found.filter { $0.subject != mac.machine.name }.map { (mac: mac.id, name: mac.machine.name, problem: $0) }
         }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 28) {
                 if !alerts.isEmpty {
                     Panel(title: "Needs attention", symbol: "exclamationmark.triangle.fill") {
                         ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
@@ -69,7 +69,7 @@ struct Overview: View {
                     }
                     .transition(.opacity)
                 }
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     ForEach(macs) { mac in
                         NavigationLink(value: mac.id) {
                             Card(mac: mac).matchedTransitionSource(id: mac.id, in: cards)
@@ -104,17 +104,20 @@ struct Card: View {
         let waiting = mac.status == nil && mac.failure == nil
         let folded = mac.status == nil && !waiting
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                MacPicture(model: mac.model, level: mac.level, faint: folded)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mac.machine.name)
-                        .font(folded ? .headline.weight(.regular) : .headline)
-                        .foregroundStyle(folded ? .secondary : .primary)
-                        .lineLimit(1)
+            HStack(spacing: 14) {
+                MacArt(model: mac.model, history: mac.status?.history?.points?.filter { $0.count == 5 } ?? [], off: folded)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(mac.machine.name)
+                            .font(.system(size: 20, weight: folded ? .regular : .semibold))
+                            .foregroundStyle(folded ? .secondary : .primary)
+                            .lineLimit(1)
+                        Dot(level: mac.level)
+                    }
                     if let status = mac.status {
                         PowerCaption(status: status)
                     } else {
-                        Text(mac.absence).font(.subheadline).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(1)
+                        Text(mac.absence).font(.footnote).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
@@ -130,7 +133,7 @@ struct Card: View {
                         Meter(value: "\(Int(used.rounded()))%", title: "Memory", symbol: "memorychip", share: used / 100, hot: (status.memory.freePct ?? 100) < 10)
                     }
                     if let disk = tightest(status) {
-                        Meter(value: "\(gigabytes(disk.freeGb)) free", title: disk.name, symbol: "internaldrive", share: 1 - disk.freeGb / max(disk.totalGb, 1),
+                        Meter(value: gigabytes(disk.freeGb), unit: " free", title: disk.name, symbol: "internaldrive", share: 1 - disk.freeGb / max(disk.totalGb, 1),
                               hot: status.lowDisks.contains { $0.name == disk.name })
                     }
                 }
@@ -147,7 +150,7 @@ struct Card: View {
                 HStack(spacing: 16) {
                     Meter(value: "00%", title: "CPU", symbol: "cpu", share: 0)
                     Meter(value: "00%", title: "Memory", symbol: "memorychip", share: 0)
-                    Meter(value: "000 GB free", title: "Drive", symbol: "internaldrive", share: 0)
+                    Meter(value: "000 GB", unit: " free", title: "Drive", symbol: "internaldrive", share: 0)
                 }
                 .redacted(reason: .placeholder)
                 .transition(.unblur)
@@ -156,7 +159,7 @@ struct Card: View {
         .animation(.easeOut(duration: 0.25), value: mac.status == nil)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .surface()
         // Asked again: dimmed only if the answer is slow, so a quick one never flashes.
         .opacity(mac.pending && mac.status != nil ? 0.55 : 1)
         .animation(mac.pending ? .easeOut(duration: 0.3).delay(0.5) : .easeOut(duration: 0.15), value: mac.pending)
@@ -196,7 +199,7 @@ struct PowerCaption: View {
                 Image(systemName: glyph(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
             }
             .labelStyle(.titleAndIcon)
-            .font(.subheadline)
+            .font(.footnote)
             .foregroundStyle(.secondary)
             .monospacedDigit()
         }
@@ -215,8 +218,9 @@ struct PowerCaption: View {
     }
 }
 
-/// The running containers that open in a browser, as a row of chips per Mac that scrolls sideways, so a Mac
-/// with many takes one line. Each opens Safari over the tailnet. The full list, stopped ones too, is on each Mac's page.
+/// The running containers that open in a browser, as a grid of their icons straight on the shelf the way the
+/// Home Screen shows apps, under each Mac's name when there are several. Each opens Safari over the tailnet. The full list, stopped
+/// ones too, is on each Mac's page.
 struct Launcher: View {
     var macs: [Mac]
 
@@ -225,20 +229,19 @@ struct Launcher: View {
         if !groups.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 PanelTitle(title: "Services", symbol: "square.grid.2x2.fill")
-                ForEach(groups) { mac in
-                    VStack(alignment: .leading, spacing: 6) {
-                        if groups.count > 1 {
-                            Text(mac.machine.name).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16)
-                        }
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 8) {
-                                ForEach(links(mac), id: \.url) { Chip(name: $0.name, url: $0.url) }
+                VStack(alignment: .leading, spacing: 22) {
+                    ForEach(groups) { mac in
+                        VStack(alignment: .leading, spacing: 12) {
+                            if groups.count > 1 {
+                                Text(mac.machine.name).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                            }
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4), spacing: 16) {
+                                ForEach(links(mac), id: \.url) { App(name: $0.name, url: $0.url) }
                             }
                         }
-                        .scrollIndicators(.hidden)
-                        .scrollClipDisabled()
                     }
                 }
+                .padding(.top, 6)
             }
         }
     }
@@ -254,24 +257,31 @@ private func links(_ mac: Mac) -> [(name: String, url: URL)] {
     (mac.status?.containers.items ?? []).compactMap { item in link(item, on: mac.id).map { (item.name, $0) } }
 }
 
-private struct Chip: View {
+/// One service in the grid: its icon, large, and its name under it.
+private struct App: View {
     var name: String
     var url: URL
 
     var body: some View {
         Link(destination: url) {
-            HStack(spacing: 8) {
-                ServiceIcon(name: name, url: url, size: 22)
-                Text(name).font(.subheadline.weight(.medium))
+            VStack(spacing: 6) {
+                ServiceIcon(name: name, url: url, size: 60)
+                    .shadow(color: .black.opacity(0.5), radius: 5, y: 5)
+                Text(shortName).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
             }
-                .padding(.leading, 8)
-                .padding(.trailing, 14)
-                .frame(height: 40)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-                .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(Pressable())
+        .buttonStyle(Pressable(scale: 0.92))
         .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString } }
+        .accessibilityLabel(name)
+    }
+
+    /// The name as an app's would read: its first word, capitalised, so immich_server reads Immich.
+    private var shortName: String {
+        let word = name.split(whereSeparator: { "_-".contains($0) }).first.map(String.init) ?? name
+        return word.prefix(1).uppercased() + word.dropFirst()
     }
 }
 
