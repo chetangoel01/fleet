@@ -188,7 +188,7 @@ func disks() -> [String: Any] {
     return ["state": "ok", "items": found]
 }
 
-// MARK: Containers, read from Docker's own socket
+// MARK: Containers, read from the socket Docker Desktop or OrbStack answers on
 
 func dockerSocketPath() -> String? {
     if let dockerSocketOverride { return dockerSocketOverride }
@@ -199,6 +199,11 @@ func dockerSocketPath() -> String? {
     return nil
 }
 
+/// Whose engine answers on a socket. OrbStack links Docker's usual path to a socket of its own.
+func engineName(_ socketPath: String) -> String {
+    URL(fileURLWithPath: socketPath).resolvingSymlinksInPath().path.contains("/.orbstack/") ? "OrbStack" : "Docker"
+}
+
 func waitFor(_ descriptor: Int32, _ events: Int32, until deadline: Date) -> Bool {
     var entry = pollfd(fd: descriptor, events: Int16(events), revents: 0)
     return poll(&entry, 1, Int32(max(0, deadline.timeIntervalSinceNow * 1000))) > 0
@@ -206,6 +211,7 @@ func waitFor(_ descriptor: Int32, _ events: Int32, until deadline: Date) -> Bool
 
 /// One HTTP request over a Unix socket: a GET, or a POST when there is a JSON body. Every
 /// step shares one deadline, because a hung Docker engine accepts the connection and then never answers.
+/// The reply ends when the engine closes the connection, which OrbStack does only when asked to.
 func unixRequest(socketPath: String, path: String, body: Data? = nil, timeout: Double) throws -> Data {
     let deadline = Date().addingTimeInterval(timeout)
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -226,7 +232,7 @@ func unixRequest(socketPath: String, path: String, body: Data? = nil, timeout: D
         guard waitFor(descriptor, POLLOUT, until: deadline) else { throw Failure(message: "no answer within \(Int(timeout)) s") }
     }
 
-    var request = Array("\(body == nil ? "GET" : "POST") \(path) HTTP/1.0\r\nHost: docker\r\n".utf8)
+    var request = Array("\(body == nil ? "GET" : "POST") \(path) HTTP/1.0\r\nHost: docker\r\nConnection: close\r\n".utf8)
     if let body { request += Array("Content-Type: application/json\r\nContent-Length: \(body.count)\r\n".utf8) }
     request += Array("\r\n".utf8) + Array(body ?? Data())
     guard send(descriptor, request, request.count, 0) == request.count else {
@@ -273,6 +279,7 @@ func dechunk(_ data: Data) throws -> Data {
 
 func containers() -> [String: Any] {
     guard let socketPath = dockerSocketPath() else { return ["state": "none"] }
+    let engine = engineName(socketPath)
     do {
         let body = try unixRequest(socketPath: socketPath, path: "/containers/json?all=1", timeout: 3)
         guard let list = try JSONSerialization.jsonObject(with: body) as? [[String: Any]] else {
@@ -284,11 +291,11 @@ func containers() -> [String: Any] {
             return ["name": String(name), "state": container["State"] as? String ?? "?",
                     "status": container["Status"] as? String ?? "", "ports": ports]
         }
-        return ["state": "ok", "items": items.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
+        return ["state": "ok", "engine": engine, "items": items.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
     } catch let failure as Failure {
-        return unknown(failure.message)
+        return unknown(failure.message).merging(["engine": engine]) { $1 }
     } catch {
-        return unknown(error.localizedDescription)
+        return unknown(error.localizedDescription).merging(["engine": engine]) { $1 }
     }
 }
 
@@ -328,6 +335,95 @@ func downloads(_ containers: [String: Any]) -> [String: Any] {
         return unknown(failure.message)
     } catch {
         return unknown(error.localizedDescription)
+    }
+}
+
+// MARK: Syncthing, asked through its own interface on this Mac
+
+/// Trusts one certificate only: the one Syncthing made for itself and keeps beside its settings.
+final class OnlyTrusts: NSObject, URLSessionDelegate {
+    let certificate: Data?
+
+    init(pem: String?) {
+        let lines = (pem ?? "").split(separator: "\n").drop { !$0.hasPrefix("-----BEGIN") }.dropFirst().prefix { !$0.hasPrefix("-----END") }
+        certificate = Data(base64Encoded: lines.joined(), options: .ignoreUnknownCharacters)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        if let trust = challenge.protectionSpace.serverTrust, let certificate,
+           let sent = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first, SecCertificateCopyData(sent) as Data == certificate {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}
+
+/// Each shared folder's state on this Mac, and which of the other devices are connected. The key that
+/// Syncthing wants is read from its settings for each status and only ever sent to 127.0.0.1. Device IDs,
+/// paths and Syncthing's own error texts, which hold paths, stay out of the status.
+func syncthing() -> [String: Any] {
+    let home = NSHomeDirectory() + "/Library/Application Support/Syncthing/"
+    guard FileManager.default.fileExists(atPath: home + "config.xml") else { return ["state": "none"] }
+    let deadline = Date().addingTimeInterval(3)
+    let settings = URLSessionConfiguration.ephemeral
+    settings.connectionProxyDictionary = [:]    // never through a proxy
+    let session = URLSession(configuration: settings, delegate: OnlyTrusts(pem: try? String(contentsOfFile: home + "https-cert.pem", encoding: .utf8)), delegateQueue: nil)
+    defer { session.invalidateAndCancel() }
+    do {
+        let config = try XMLDocument(contentsOf: URL(fileURLWithPath: home + "config.xml"))
+        func elements(_ name: String) throws -> [XMLElement] { try config.nodes(forXPath: "/configuration/" + name).compactMap { $0 as? XMLElement } }
+        guard let gui = try elements("gui").first,
+              let port = gui.elements(forName: "address").first?.stringValue?.split(separator: ":").last.flatMap({ UInt16($0) }),
+              let key = gui.elements(forName: "apikey").first?.stringValue else { throw Failure(message: "settings unreadable") }
+        let base = "\(gui.attribute(forName: "tls")?.stringValue == "true" ? "https" : "http")://127.0.0.1:\(port)/rest/"
+
+        func ask(_ path: String) throws -> [String: Any] {
+            guard let url = URL(string: base + path) else { throw Failure(message: "settings unreadable") }
+            var request = URLRequest(url: url)
+            request.setValue(key, forHTTPHeaderField: "X-API-Key")
+            let box = Box<Result<Data, Failure>>()
+            let done = DispatchSemaphore(value: 0)
+            session.dataTask(with: request) { data, response, error in
+                let code = (response as? HTTPURLResponse)?.statusCode
+                if let data, code == 200 {
+                    box.value = .success(data)
+                } else if (error as? URLError)?.code == .cannotConnectToHost {
+                    box.value = .failure(Failure(message: "not running"))
+                } else {
+                    box.value = .failure(Failure(message: code.map { "answered HTTP \($0)" } ?? error?.localizedDescription ?? "no answer"))
+                }
+                done.signal()
+            }.resume()
+            guard done.wait(timeout: .now() + max(0, deadline.timeIntervalSinceNow)) == .success, let result = box.value else {
+                throw Failure(message: "no answer within 3 s")
+            }
+            guard let reply = try JSONSerialization.jsonObject(with: result.get()) as? [String: Any] else { throw Failure(message: "reply unreadable") }
+            return reply
+        }
+
+        // This Mac is among the devices in the settings but not among the connections.
+        let connections = try ask("system/connections")["connections"] as? [String: [String: Any]] ?? [:]
+        let devices = try elements("device").compactMap { device -> [String: Any]? in
+            guard let id = device.attribute(forName: "id")?.stringValue, let connection = connections[id] else { return nil }
+            return ["name": device.attribute(forName: "name")?.stringValue ?? "?", "connected": connection["connected"] as? Bool ?? false]
+        }
+        let folders = try elements("folder").compactMap { folder -> [String: Any]? in
+            guard let id = folder.attribute(forName: "id")?.stringValue,
+                  let query = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+            let label = folder.attribute(forName: "label")?.stringValue ?? ""
+            let name = label.isEmpty ? id : label
+            if folder.elements(forName: "paused").first?.stringValue == "true" { return ["name": name, "state": "paused"] }
+            let status = try ask("db/status?folder=" + query)
+            return ["name": name, "state": status["state"] as? String ?? "?", "need_items": status["needTotalItems"] as? Int ?? 0,
+                    "need_bytes": status["needBytes"] as? Int ?? 0, "errors": status["errors"] as? Int ?? 0]
+        }
+        return ["state": "ok", "folders": folders, "devices": devices]
+    } catch let failure as Failure {
+        return unknown(failure.message)
+    } catch {
+        return unknown("settings or reply unreadable")
     }
 }
 
@@ -943,6 +1039,7 @@ func status() -> [String: Any] {
         "awake": timed("awake", awake), "thermal": timed("thermal", thermal), "cooling": timed("cooling", cooling),
         "time_machine": timeMachine(), "brew": slowBrew.current(), "schedules": timed("schedules", schedules),
         "cpu": measured.cpu, "network": measured.network, "tailnet": timed("tailnet", tailnet),
+        "syncthing": timed("syncthing", syncthing),
         "history": ["every_s": 60, "points": history],
     ]
     result["slow_ms"] = slow

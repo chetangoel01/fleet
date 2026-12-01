@@ -26,6 +26,7 @@ struct Status: Decodable {
     var network: Network?
     var tailnet: Tailnet?
     var cooling: Cooling?
+    var syncthing: Syncthing?
     var history: History?
     var time: Date?                 // the helper's clock when it answered
 
@@ -47,7 +48,7 @@ struct Status: Decodable {
         var state: String; var error: String?
         var batteryPct: Double?; var charging: Bool?; var onAdapter: Bool?; var wattsIn: Double?; var wattsLoad: Double?
     }
-    struct Containers: Decodable { var state: String; var error: String?; var items: [Container]? }
+    struct Containers: Decodable { var state: String; var error: String?; var engine: String?; var items: [Container]? }
     struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]? }
     struct Jobs: Decodable { var state: String; var error: String?; var failed: [Job]? }
     struct Job: Decodable { var label: String; var lastExit: Int; var running: Bool }
@@ -91,6 +92,13 @@ struct Status: Decodable {
     struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
     struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
+    struct Syncthing: Decodable { var state: String; var error: String?; var folders: [Folder]?; var devices: [Device]? }
+    struct Folder: Decodable {
+        var name: String; var state: String
+        var needItems: Int?; var needBytes: Double?; var errors: Int?      // a paused folder has none of these
+        var failing: Bool { state == "error" || (errors ?? 0) > 0 }
+    }
+    struct Device: Decodable { var name: String; var connected: Bool }
 }
 
 struct Machine {
@@ -279,7 +287,10 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
         found.append(Problem(subject: container.name, detail: container.state, level: .bad))
     }
     if status.containers.state == "unknown" {
-        found.append(Problem(subject: machine.name, detail: "Docker not answering", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") not answering", level: .bad))
+    }
+    for folder in status.syncthing?.folders ?? [] where folder.failing {
+        found.append(Problem(subject: machine.name, detail: "Syncthing has errors in \(folder.name)", level: .warn))
     }
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
         found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
@@ -313,6 +324,21 @@ func summary(_ status: Status) -> String {
         parts.append("\(Int(watts.rounded())) W")
     }
     return parts.joined(separator: " · ")
+}
+
+/// Syncthing in a few words: what is wrong, else what is left to fetch, else whether it can hear from the
+/// other devices. One of them being offline is normal, so that is only counted.
+func syncing(_ syncthing: Status.Syncthing) -> Row {
+    let folders = syncthing.folders ?? [], devices = syncthing.devices ?? []
+    let failing = folders.filter(\.failing), paused = folders.filter { $0.state == "paused" }
+    let items = folders.reduce(0) { $0 + ($1.needItems ?? 0) }, bytes = folders.reduce(0) { $0 + ($1.needBytes ?? 0) }
+    let connected = devices.filter(\.connected)
+    let state = !failing.isEmpty ? "errors in " + failing.map(\.name).joined(separator: ", ")
+        : items > 0 ? "\(items) to sync" + (bytes >= 1_000_000 ? ", " + megabytes(bytes / 1_048_576) : "")
+        : !paused.isEmpty ? "paused: " + paused.map(\.name).joined(separator: ", ")
+        : connected.isEmpty ? nil : "up to date"
+    return Row(title: "Syncthing", value: [state, "\(connected.count) of \(devices.count) connected"].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
+               note: devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }.joined(separator: "\n"))
 }
 
 /// One Mac's readings in the groups the window lays out. The menu's flyout shows them as one list.
@@ -400,6 +426,11 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
         groups.storage.append(Row(title: "Last backup", value: RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now)))
     } else if backup.state == "unknown" {
         groups.storage.append(unread("Last backup", backup.error))
+    }
+    if let syncthing = status.syncthing, syncthing.state == "ok" {
+        groups.storage.append(syncing(syncthing))
+    } else if let syncthing = status.syncthing, syncthing.state == "unknown" {
+        groups.storage.append(Row(title: "Syncthing", value: syncthing.error == "not running" ? "not running" : "not read", level: .warn, note: syncthing.error))
     }
 
     // A fan profile that can be switched is an action, which each app adds; one that cannot is a reading.

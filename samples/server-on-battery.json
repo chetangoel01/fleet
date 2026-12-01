@@ -1198,6 +1198,35 @@
   "state": "ok"
  },
  "slow_ms": {},
+ "syncthing": {
+  "devices": [
+   {
+    "connected": false,
+    "name": "laptop"
+   },
+   {
+    "connected": true,
+    "name": "desktop"
+   }
+  ],
+  "folders": [
+   {
+    "errors": 4,
+    "name": "Documents",
+    "need_bytes": 5200000,
+    "need_items": 4,
+    "state": "idle"
+   },
+   {
+    "errors": 0,
+    "name": "Desktop",
+    "need_bytes": 0,
+    "need_items": 0,
+    "state": "idle"
+   }
+  ],
+  "state": "ok"
+ },
  "tailnet": {
   "peers": [
    {

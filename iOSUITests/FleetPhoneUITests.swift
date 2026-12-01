@@ -4,8 +4,8 @@
 //
 //   TEST_RUNNER_FLEET_TAILNET=tail1234.ts.net xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
 //
-// With FLEET_TAILNET (your tailnet's MagicDNS suffix) m1-server is added by its full name, as on a phone,
-// which also goes through the app's exception for plain http to ts.net; without it, by its bare name.
+// With FLEET_TAILNET (your tailnet's MagicDNS suffix) m1-server is added by its full name, as on a phone
+// whose DNS goes through Tailscale; without it, by its bare name.
 //
 // Each step keeps a screenshot in the result bundle; `xcrun xcresulttool export attachments --path
 // build/phone-e2e.xcresult --output-path DIR` writes them out.
@@ -67,7 +67,9 @@ final class FleetPhoneUITests: XCTestCase {
         m1.tap()
         XCTAssertTrue(app.staticTexts["Battery"].waitForExistence(timeout: 5))
         keep("m1-server")
-        app.swipeUp()
+        let syncthing = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Syncthing'")).firstMatch
+        for _ in 0..<6 where !syncthing.isHittable { app.swipeUp() }
+        XCTAssertTrue(syncthing.isHittable, "m1-server must run Syncthing and a helper that reports it")
         keep("m1-server, further down")
         app.navigationBars.buttons.firstMatch.tap()
 
