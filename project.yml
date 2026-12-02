@@ -7,7 +7,7 @@ options:
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
-    MARKETING_VERSION: 0.3.4
+    MARKETING_VERSION: 0.3.5
     CURRENT_PROJECT_VERSION: 1
     ARCHS: arm64
     DEVELOPMENT_TEAM: P48VDW72LU
@@ -104,6 +104,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleetd
+        # What macOS shows when the helper first asks System Events for a restart.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: Fleet restarts this Mac when you ask it to from your iPhone.
         SWIFT_VERSION: "5.0"
         # A tool has no bundle, so its version goes into the binary itself.
         GENERATE_INFOPLIST_FILE: YES

@@ -12,6 +12,10 @@
 # profile, or a curve of the caller's own, reaching Cooler; a name given another profile's curve; Automatic sent
 # as a curve; Cooler refusing and the helper saying it switched.
 #
+# The restart command runs a stand-in that only writes down that it was asked: this Mac is not restarted. How it
+# could fail, each checked below: taken without the key; System Events refusing (the permission not given) and
+# the helper saying the Mac is restarting.
+#
 #   ./check-commands.sh                  the copy from ./build.sh
 #   ./check-commands.sh /path/to/fleetd  another copy
 set -uo pipefail
@@ -43,8 +47,9 @@ PY
 engine=$!
 key=$(head -c 32 /dev/urandom | xxd -p -c 64)       # made here, for the scratch helper alone
 other=$(head -c 32 /dev/urandom | xxd -p -c 64)
+print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\necho asked >> "$0.given"' > $dir/restart; chmod +x $dir/restart
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
-$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply 2>/dev/null &
+$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --restart-tool $dir/restart 2>/dev/null &
 helper=$!
 trap 'kill $helper $engine 2>/dev/null; rm -rf $dir' EXIT
 sleep 2
@@ -93,6 +98,11 @@ check "fans: Cooler refusing is not reported as done" "$(send $url/fans/cooler) 
 print -n $other > $dir/key
 check "a new key saved: the old one is refused and the new one taken, with no restart" "$(send $url/containers/web/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/restart) $(asked)" "404 200 /containers/aa11/start /containers/bb22/restart /containers/aa11/restart"
 print -n $key > $dir/key
-check "sleep: without the key, without the header, with Origin, as a GET and under another name, refused" "$(code -X POST -H 'X-Fleet: 1' $url/power/sleep) $(code -X POST -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Origin: http://example.com' $url/power/sleep) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Host: example.com' $url/power/sleep) $(send $url/power/restart)" "404 404 404 404 404 404"
+check "sleep: without the key, without the header, with Origin, as a GET and under another name, refused" "$(code -X POST -H 'X-Fleet: 1' $url/power/sleep) $(code -X POST -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Origin: http://example.com' $url/power/sleep) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Host: example.com' $url/power/sleep) $(send $url/power/off)" "404 404 404 404 404 404"
+restarts() { [[ -e $dir/restart.given ]] && wc -l < $dir/restart.given | tr -d ' ' || print 0; }
+check "restart: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/power/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/power/restart) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/restart) $(send -H 'Origin: http://example.com' $url/power/restart) $(restarts)" "404 404 404 404 0"
+check "restart: with the key, asked for once" "$(send $url/power/restart) $(restarts)" "200 1"
+touch $dir/restart.refuses
+check "restart: System Events refusing is not reported as restarting" "$(send $url/power/restart) $(restarts)" "502 1"
 check "the status is still answered" "$(code $url/status)" "200"
 exit $failed

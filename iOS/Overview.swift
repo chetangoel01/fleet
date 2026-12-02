@@ -302,6 +302,15 @@ struct SleepButton: View {
     @State private var busy = false
     @State private var outcome: Bool?
 
+    private func power(restart: Bool) {
+        busy = true
+        outcome = nil
+        Task {
+            outcome = await store.power(mac, restart: restart)
+            busy = false
+        }
+    }
+
     var body: some View {
         if store.commands(mac) {
             Button { asking = true } label: {
@@ -313,20 +322,15 @@ struct SleepButton: View {
             }
             .buttonStyle(Pressable(scale: 0.88))
             .disabled(busy)
-            .confirmationDialog("Sleep \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
-                Button("Sleep") {
-                    busy = true
-                    outcome = nil
-                    Task {
-                        outcome = await store.sleep(mac)
-                        busy = false
-                    }
-                }
+            .confirmationDialog(mac.status?.helper(atLeast: "0.3.5") == true ? mac.machine.name : "Sleep \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Sleep") { power(restart: false) }
+                // From a helper that can: the Apple menu's Restart, which an app with unsaved changes can stop.
+                if mac.status?.helper(atLeast: "0.3.5") == true { Button("Restart") { power(restart: true) } }
             } message: {
-                Text("It stops answering until it is woken, which this iPhone cannot do.")
+                Text("Asleep, it stops answering until it is woken, which this iPhone cannot do.")
             }
             .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
-            .accessibilityLabel("Sleep")
+            .accessibilityLabel("Sleep or Restart")
             .accessibilityIdentifier("sleep \(mac.machine.name)")
         }
     }

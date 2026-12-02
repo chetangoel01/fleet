@@ -16,6 +16,7 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 /// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
 var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
+var restartTool = ["/usr/bin/osascript", "-e", "tell application \"System Events\" to restart"]   // --restart-tool names a stand-in, for the check
 var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
 var once = false
 var waking: String?
@@ -30,6 +31,7 @@ while let argument = arguments.next() {
     case "--docker-socket": dockerSocketOverride = arguments.next()
     case "--key-file": keyFile = arguments.next() ?? keyFile
     case "--apply-profile": applyProfile = [arguments.next() ?? ""]
+    case "--restart-tool": restartTool = [arguments.next() ?? ""]
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -671,6 +673,14 @@ func sleepCommand(_ target: String) -> Bool {
     return true
 }
 
+/// "/power/restart" as the work to do, or nil when the command is not that. System Events is asked for a restart, as
+/// the Apple menu's Restart asks: apps are told to quit, and one with unsaved changes can stop it. macOS asks on this
+/// Mac's screen, once, whether the helper may control System Events; until that is allowed the work fails.
+func restartCommand(_ target: String) -> (() -> Bool)? {
+    guard target == "/power/restart" else { return nil }
+    return { (try? run(restartTool[0], Array(restartTool.dropFirst()), mustSucceed: true, timeout: 15)) != nil }
+}
+
 /// The installer of the fan controller Fleet.app carries, when running it would change something:
 /// Cooler is not installed and could run this Mac's fans, or the installed copy is another version.
 func carriedInstaller(beside folder: String) -> String? {
@@ -1206,7 +1216,7 @@ func handle(_ connection: NWConnection) {
             answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
         } else if let command, awakeCommand(command) || (keyed(lines) && sleepCommand(command)) {
             answer("200 OK")
-        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) {
+        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
             DispatchQueue.global(qos: .utility).async {
                 let did = job()
