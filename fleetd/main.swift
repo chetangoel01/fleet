@@ -3,6 +3,7 @@
 // the last three hours' graphs. See README.md.
 
 import AppKit
+import CryptoKit
 import Foundation
 import IOKit
 import IOKit.pwr_mgt
@@ -13,6 +14,8 @@ import SystemConfiguration
 
 var port: UInt16 = 4790
 var dockerSocketOverride: String?
+/// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
+var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
 var once = false
 var waking: String?
 var picturing = false
@@ -24,6 +27,7 @@ while let argument = arguments.next() {
     switch argument {
     case "--port": port = UInt16(arguments.next() ?? "") ?? port
     case "--docker-socket": dockerSocketOverride = arguments.next()
+    case "--key-file": keyFile = arguments.next() ?? keyFile
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -576,6 +580,28 @@ func commandTarget(_ lines: [String]) -> String? {
     return String(request[1])
 }
 
+/// The key every command but keep-awake must carry, or nil when this Mac has none: 32 characters at least, so a
+/// file that is empty or cut short is no key. Read at each use, so a key saved a moment ago counts at once.
+func commandKey() -> String? {
+    let key = (try? String(contentsOfFile: keyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return key.utf8.count >= 32 ? key : nil
+}
+
+/// Whether a request carries this Mac's key in its X-Fleet-Key header. Every byte is compared, so how long the
+/// answer takes does not say how much of a guess was right.
+func keyed(_ lines: [String]) -> Bool {
+    let name = "x-fleet-key:"
+    guard let key = commandKey(), let line = lines.dropFirst().first(where: { $0.lowercased().hasPrefix(name) }) else { return false }
+    let given = Array(line.dropFirst(name.count).trimmingCharacters(in: .whitespaces).utf8), wanted = Array(key.utf8)
+    return given.count == wanted.count && zip(given, wanted).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+}
+
+/// What the status says of the key, so an iPhone can tell that its own is this Mac's without sending it: the
+/// first eight characters of its SHA-256, from which the key cannot be worked out.
+func keyMark() -> String? {
+    commandKey().map { SHA256.hash(data: Data($0.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined() }
+}
+
 /// Carries out "/awake/on", "/awake/on?minutes=120" or "/awake/off", and says whether the command was one of them.
 func awakeCommand(_ target: String) -> Bool {
     let timed = "/awake/on?minutes="
@@ -1079,6 +1105,7 @@ func status() -> [String: Any] {
         "history": ["every_s": 60, "points": history],
     ]
     result["slow_ms"] = slow
+    if let mark = keyMark() { result["key"] = mark }
     // Counted after the readings above, so the tools this status started are included.
     counters.lock(); let spawnedSoFar = spawned; counters.unlock()
     result["helper"] = ["requests": requests, "tools_run": spawnedSoFar,
@@ -1151,9 +1178,9 @@ func handle(_ connection: NWConnection) {
         } else if addressedHere, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
             // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
             answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
-        } else if let command, awakeCommand(command) || sleepCommand(command) {
+        } else if let command, awakeCommand(command) || (keyed(lines) && sleepCommand(command)) {
             answer("200 OK")
-        } else if let command, let work = containerCommand(command) {
+        } else if let command, keyed(lines), let work = containerCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
             DispatchQueue.global(qos: .utility).async { answer(work() ? "200 OK" : "502 Bad Gateway") }
         } else {
