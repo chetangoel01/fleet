@@ -16,6 +16,9 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 /// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
 var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
+var tailscaleTool = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"       // --tailscale names a stand-in, for the check
+/// How long after the Mac starts up the helper will start a stopped Tailscale. `--reconnect-window` sets it, for the check.
+var reconnectWindow = 900
 var sleepTool = ["/usr/bin/pmset", "sleepnow"]     // --sleep-tool names a stand-in, for the check
 var restartTool = ["/usr/bin/osascript", "-e", "tell application \"System Events\" to restart"]   // --restart-tool names a stand-in, for the check
 var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
@@ -32,6 +35,8 @@ while let argument = arguments.next() {
     case "--docker-socket": dockerSocketOverride = arguments.next()
     case "--key-file": keyFile = arguments.next() ?? keyFile
     case "--apply-profile": applyProfile = [arguments.next() ?? ""]
+    case "--tailscale": tailscaleTool = arguments.next() ?? tailscaleTool
+    case "--reconnect-window": reconnectWindow = Int(arguments.next() ?? "") ?? reconnectWindow
     case "--sleep-tool": sleepTool = [arguments.next() ?? ""]
     case "--restart-tool": restartTool = [arguments.next() ?? ""]
     case "--once": once = true
@@ -1071,21 +1076,49 @@ func loadAndNetwork() -> (cpu: [String: Any], network: [String: Any]) {
     return (cpu, network)
 }
 
+/// What Tailscale's own tool says of itself, or nil when that is not a document.
+func tailscaleStatus() throws -> [String: Any]? {
+    // Started without a terminal, the app's binary takes itself for the app unless told otherwise.
+    let text = try run(tailscaleTool, ["status", "--json"], environment: ["TAILSCALE_BE_CLI": "1"], timeout: 3)
+    return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+}
+
+/// When the helper started Tailscale after a start-up, if it did.
+var tailscaleStarted: Date?
+
+/// The one thing the helper does unasked that changes this Mac: in the first quarter hour after the Mac starts
+/// up, while Tailscale reads Stopped, it runs `tailscale up`, every 20 seconds until Tailscale is running. After
+/// the restart of 2026-12-02 m1-server's Tailscale opened and stayed stopped, which leaves a Mac out of reach of
+/// the iPhone that restarted it. Signed out (NeedsLogin) is left alone, and so is a Tailscale stopped later: a
+/// helper started long after the Mac, as after every upgrade, does nothing.
+func startTailscaleAfterStartUp() {
+    DispatchQueue.global(qos: .utility).async {
+        while let up = uptimeSeconds() as? Int, up < reconnectWindow {
+            let state = (try? tailscaleStatus())?["BackendState"] as? String
+            if state == "Running" { return }
+            if state == "Stopped", (try? run(tailscaleTool, ["up"], environment: ["TAILSCALE_BE_CLI": "1"], mustSucceed: true, timeout: 15)) != nil {
+                NSLog("fleetd: started Tailscale, stopped %d seconds after start-up", up)
+                work.async { tailscaleStarted = Date(); lastSnapshot = nil }
+            }
+            Thread.sleep(forTimeInterval: 20)
+        }
+    }
+}
+
 /// The other devices on the tailnet that are online, and whether this Mac reaches each directly or
 /// through one of Tailscale's relays. A peer nothing has been sent to lately has no path to report.
 func tailnet() -> [String: Any] {
-    let tool = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    guard FileManager.default.isExecutableFile(atPath: tool) else { return ["state": "absent"] }
+    guard FileManager.default.isExecutableFile(atPath: tailscaleTool) else { return ["state": "absent"] }
     do {
-        // Started without a terminal, the app's binary takes itself for the app unless told otherwise.
-        let text = try run(tool, ["status", "--json"], environment: ["TAILSCALE_BE_CLI": "1"], timeout: 3)
-        guard let parsed = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return unknown("status unreadable") }
+        guard let parsed = try tailscaleStatus() else { return unknown("status unreadable") }
         let peers = ((parsed["Peer"] as? [String: [String: Any]]) ?? [:]).values.compactMap { peer -> [String: Any]? in
             guard peer["Online"] as? Bool == true, let name = peer["HostName"] as? String, name != "localhost" else { return nil }
             let direct = !((peer["CurAddr"] as? String) ?? "").isEmpty
             return ["name": name, "direct": direct, "active": direct || peer["Active"] as? Bool == true, "relay": peer["Relay"] as? String ?? ""]
         }
-        return ["state": "ok", "running": parsed["BackendState"] as? String == "Running", "peers": peers.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
+        var result: [String: Any] = ["state": "ok", "running": parsed["BackendState"] as? String == "Running", "peers": peers.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
+        if let started = tailscaleStarted { result["started_by_fleet"] = iso(started) }
+        return result
     } catch let failure as Failure {
         return unknown(failure.message)
     } catch {
@@ -1318,4 +1351,5 @@ listener.stateUpdateHandler = { state in
     }
 }
 listener.start(queue: work)
+startTailscaleAfterStartUp()
 dispatchMain()
