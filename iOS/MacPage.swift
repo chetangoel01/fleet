@@ -56,7 +56,7 @@ struct MacPage: View {
 
 }
 
-/// Keep Awake, the one thing done to a Mac from the phone, in the bar: a cup, filled and tinted while Fleet holds
+/// Keep Awake in the bar, with the timed hold the card's cup does not have: a cup, filled and tinted while Fleet holds
 /// the Mac. A choice shows its result at once and is taken back if the helper refuses it. Only a helper from
 /// 0.2.0 on can be told to keep its Mac awake.
 private struct AwakeMenu: View {

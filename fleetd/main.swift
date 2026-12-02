@@ -604,8 +604,9 @@ func containerCommand(_ target: String) -> (() -> Bool)? {
               let list = try? JSONSerialization.jsonObject(with: body) as? [[String: Any]],
               let id = list.first(where: { ($0["Names"] as? [String])?.first == name })?["Id"] as? String,
               !id.isEmpty, id.allSatisfy(\.isHexDigit) else { return false }
-        // A restart waits for the container to stop: 10 seconds, unless it was made with another wait.
-        return (try? unixRequest(socketPath: socketPath, path: "/containers/\(id)/\(action)", body: Data(), timeout: 18)) != nil
+        // A restart waits for the container to stop: 10 seconds, unless it was made with another wait. With the
+        // list before it, the answer is out before the 20 seconds a connection is given.
+        return (try? unixRequest(socketPath: socketPath, path: "/containers/\(id)/\(action)", body: Data(), timeout: 15)) != nil
     }
 }
 

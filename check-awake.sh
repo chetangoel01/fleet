@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Checks the helper's one command, keeping this Mac awake, against what macOS itself reports
+# Checks the helper's keep-awake command against what macOS itself reports
 # (`pmset -g assertions`), using a scratch copy of the helper on another port. Takes about
 # two minutes, most of it waiting for a one-minute hold to end.
 #
