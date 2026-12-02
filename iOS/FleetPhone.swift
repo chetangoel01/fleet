@@ -139,6 +139,24 @@ final class Store {
         if worked { await refresh(named: mac.id) }
         return worked
     }
+
+    /// Puts a Mac to sleep, then asks it again once it has had time to, so its card says it no longer answers.
+    func sleep(_ mac: Mac) async -> Bool {
+        let worked = await command(mac.machine, "power/sleep")
+        if worked {
+            try? await Task.sleep(for: .seconds(3))
+            await refresh(named: mac.id)
+        }
+        return worked
+    }
+
+    /// Starts or restarts a container on a Mac, then asks that Mac again, whatever the helper said: a restart
+    /// it gave up waiting for may still have happened.
+    func container(_ name: String, on mac: Mac, restart: Bool) async -> Bool {
+        let worked = await command(mac.machine, "containers/\(name)/\(restart ? "restart" : "start")", timeout: 25)
+        await refresh(named: mac.id)
+        return worked
+    }
 }
 
 /// Running down: on battery, not charging, at 20% or less.

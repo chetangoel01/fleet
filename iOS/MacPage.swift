@@ -161,7 +161,7 @@ private struct Readings: View {
         }
         if !containers.isEmpty {
             Panel(title: "Services", inset: 56) {
-                ForEach(containers, id: \.name) { ContainerLine(item: $0, host: mac.id, icon: icon(for: $0, among: containers)) }
+                ForEach(containers, id: \.name) { ContainerLine(item: $0, mac: mac, icon: icon(for: $0, among: containers)) }
             }
         }
         if !jobs.rows.isEmpty {
@@ -355,16 +355,16 @@ private struct DriveLine: View {
 }
 
 /// A container on this Mac: stopped ones first and red; a running one that serves a page opens it in Safari,
-/// over the tailnet, and a long press copies its address.
+/// over the tailnet, and a long press copies its address. At its end, one tap starts a stopped one or
+/// restarts a running one.
 struct ContainerLine: View {
     var item: Status.Container
-    var host: String
+    var mac: Mac
     var icon: URL?                 // the page whose icon it shows: its own, or a sibling's
-
 
     var body: some View {
         let up = item.state == "running"
-        let url = link(item, on: host)
+        let url = link(item, on: mac.id)
         let line = HStack(spacing: 12) {
             ServiceIcon(name: item.name, url: icon ?? url, size: 28).opacity(up ? 1 : 0.5)
             Text(item.name).lineLimit(1)
@@ -375,12 +375,57 @@ struct ContainerLine: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-        if let url {
-            Link(destination: url) { line }
-                .buttonStyle(RowPress())
-                .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString } }
-        } else {
-            line
+        HStack(spacing: 0) {
+            if let url {
+                Link(destination: url) { line }
+                    .buttonStyle(RowPress())
+                    .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString } }
+            } else {
+                line
+            }
+            ContainerButton(item: item, mac: mac)
+        }
+    }
+}
+
+/// Start for a stopped container, Restart for a running one, in one tap. It spins until the engine has done
+/// it, which for a restart is as long as the container takes to stop. Only a helper from 0.3.4 on takes it;
+/// with an older one the row ends where it did.
+struct ContainerButton: View {
+    var item: Status.Container
+    var mac: Mac
+    @Environment(Store.self) private var store
+    @State private var busy = false
+    @State private var outcome: Bool?
+
+    var body: some View {
+        if mac.status?.helper(atLeast: "0.3.4") == true {
+            // One that is stopped is started; any other, a running one or one stuck restarting, is restarted.
+            let up = !["exited", "created", "dead"].contains(item.state)
+            Button {
+                busy = true
+                outcome = nil
+                Task {
+                    outcome = await store.container(item.name, on: mac, restart: up)
+                    busy = false
+                }
+            } label: {
+                ZStack {
+                    if busy {
+                        ProgressView()
+                    } else {
+                        Image(systemName: up ? "arrow.clockwise" : "play.fill").foregroundStyle(up ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pressable(scale: 0.88))
+            .disabled(busy)
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+            .accessibilityLabel("\(up ? "Restart" : "Start") \(item.name)")
+            // After a row that keeps its own margin: most of that margin is the button's.
+            .padding(.leading, -12).padding(.trailing, 4)
         }
     }
 }

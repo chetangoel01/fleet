@@ -7,6 +7,7 @@ import Foundation
 
 struct Status: Decodable {
     var host: String
+    var build: String?              // the helper's version
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -191,15 +192,19 @@ func fetch(_ machine: Machine) async -> Fetched {
     }
 }
 
-/// The one command a helper takes: keep its Mac awake (`minutes` 0 is until told otherwise) or, with nil,
-/// let it sleep again. Says whether the helper took it; the next status shows the hold.
+/// Keeps a Mac awake (`minutes` 0 is until told otherwise) or, with nil, lets it sleep again. Says whether
+/// the helper took it; the next status shows the hold.
 func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
-    let path = minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off"
+    await command(machine, minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off")
+}
+
+/// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
+func command(_ machine: Machine, _ path: String, timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("1", forHTTPHeaderField: "X-Fleet")
-    request.timeoutInterval = 6
+    request.timeoutInterval = timeout
     let answer = try? await URLSession.shared.data(for: request)
     return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
 }
@@ -234,6 +239,31 @@ func gigabytes(_ gb: Double) -> String {
 
 func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
+}
+
+extension Status {
+    /// Whether its helper is at least this version: what it can be told to do depends on that.
+    func helper(atLeast version: String) -> Bool {
+        build.map { $0.compare(version, options: .numeric) != .orderedAscending } ?? false
+    }
+}
+
+/// A process by the name a person would know: a reverse-DNS one such as com.apple.Virtualization.VirtualMachine
+/// by its last part; python3.12 and foo.1.2 stay whole.
+func processName(_ name: String) -> String {
+    let parts = name.split(separator: ".")
+    return parts.count >= 3 && !name.contains(" ") && parts.last!.first!.isLetter ? String(parts.last!) : name
+}
+
+/// What keeps a Mac awake. Fleet's own hold comes first, under its name and with its end; the helper's process
+/// is not listed again.
+func holders(_ status: Status) -> [String] {
+    let kept = status.awake.fleet
+    var holders: [String] = kept?.on == true ? ["Fleet" + (kept?.until.map { " until " + $0.formatted(date: .omitted, time: .shortened) } ?? "")] : []
+    for holder in status.awake.heldBy ?? [] where !["powerd", "runningboardd", "fleetd"].contains(holder.process) && !holders.contains(holder.process) {
+        holders.append(holder.process)
+    }
+    return holders
 }
 
 func megabytes(_ mb: Double) -> String {
@@ -396,22 +426,14 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
                                note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
     }
     if let top = status.busiest.cpu {
-        // A reverse-DNS name such as com.apple.Virtualization.VirtualMachine by its last part; python3.12 and foo.1.2 stay whole.
-        let parts = top.name.split(separator: ".")
-        let name = parts.count >= 3 && !top.name.contains(" ") && parts.last!.first!.isLetter ? String(parts.last!) : top.name
-        groups.more.append(Row(title: "Busiest", value: "\(name), \(Int(top.pct.rounded()))% CPU"))
+        groups.more.append(Row(title: "Busiest", value: "\(processName(top.name)), \(Int(top.pct.rounded()))% CPU"))
     } else if status.busiest.state == "unknown" {
         groups.more.append(unread("Busiest", status.busiest.error))
     }
 
-    // Fleet's own hold comes first, under its name and with its end; the helper's process is not listed again.
-    let kept = status.awake.fleet
-    var holders: [String] = kept?.on == true ? ["Fleet" + (kept?.until.map { " until " + $0.formatted(date: .omitted, time: .shortened) } ?? "")] : []
-    for holder in status.awake.heldBy ?? [] where !["powerd", "runningboardd", "fleetd"].contains(holder.process) && !holders.contains(holder.process) {
-        holders.append(holder.process)
-    }
-    if !holders.isEmpty {
-        groups.more.append(Row(title: "Kept awake by", value: holders.joined(separator: ", "), note: holders.joined(separator: ", ")))
+    let awake = holders(status)
+    if !awake.isEmpty {
+        groups.more.append(Row(title: "Kept awake by", value: awake.joined(separator: ", "), note: awake.joined(separator: ", ")))
     } else if let minutes = status.awake.sleepAfterMin {
         groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
     }

@@ -1,4 +1,4 @@
-// The first screen: what needs attention, a card per Mac, the downloads, then the services that open, as icons.
+// The first screen: what needs attention, a card per Mac with Keep Awake on it, then the downloads.
 
 import SwiftUI
 
@@ -64,11 +64,18 @@ struct Overview: View {
                 if !alerts.isEmpty {
                     Panel(inset: 56) {
                         ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
-                            NavigationLink(value: alert.mac) {
-                                Line(title: alert.problem.subject, value: alert.problem.detail, level: alert.problem.level,
-                                     note: macs.count > 1 ? alert.name : nil, service: alert.problem.subject)
+                            HStack(spacing: 0) {
+                                NavigationLink(value: alert.mac) {
+                                    Line(title: alert.problem.subject, value: alert.problem.detail, level: alert.problem.level,
+                                         note: macs.count > 1 ? alert.name : nil, service: alert.problem.subject)
+                                }
+                                .buttonStyle(RowPress())
+                                // A stopped container starts here, in one tap.
+                                if let mac = macs.first(where: { $0.id == alert.mac }),
+                                   let item = mac.status?.containers.items?.first(where: { $0.name == alert.problem.subject }) {
+                                    ContainerButton(item: item, mac: mac)
+                                }
                             }
-                            .buttonStyle(RowPress())
                         }
                     }
                     .transition(.opacity)
@@ -80,13 +87,14 @@ struct Overview: View {
                         }
                         .buttonStyle(Pressable(scale: 0.98))
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
-                        .contextMenu { CardMenu(mac: mac) }
+                        .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id } }
                         .accessibilityIdentifier(mac.machine.name)
+                        // Beside the card's link, not in it, so a tap on a button does not open the page.
+                        .overlay(alignment: .topTrailing) { HStack(spacing: -10) { SleepButton(mac: mac); AwakeButton(mac: mac) } }
                     }
                 }
                 .animation(.snappy(duration: 0.25), value: macs.map(\.id))
                 Downloads(macs: macs)
-                Launcher(macs: macs)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
@@ -99,15 +107,16 @@ struct Overview: View {
     }
 }
 
-/// What tells one Mac's state at a glance, in one short card so the fleet fits a screen: its picture, then its
-/// name and power over CPU, memory and the free space on the drive closest to full. One that does not answer
-/// keeps its picture, greyed, with its name and why.
+/// What tells one Mac's state at a glance, in one card so the fleet fits a screen: its picture, then its name
+/// and power over CPU, memory and the free space on the drive closest to full, and under them what it is doing.
+/// One that does not answer keeps its picture, greyed, with its name and why.
 struct Card: View {
     var mac: Mac
 
     var body: some View {
         let waiting = mac.status == nil && mac.failure == nil
         let off = mac.status == nil && !waiting
+        VStack(alignment: .leading, spacing: 12) {
         HStack(spacing: 14) {
             Picture(mac: mac, width: 124, off: off)
             VStack(alignment: .leading, spacing: 10) {
@@ -116,6 +125,7 @@ struct Card: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(off ? .secondary : .primary)
                         .lineLimit(1)
+                        .padding(.trailing, 62)     // the two buttons' place
                     if let status = mac.status {
                         PowerCaption(status: status)
                         ForEach(Array(mac.found.filter { $0.subject == mac.machine.name }.enumerated()), id: \.offset) { _, problem in
@@ -128,7 +138,7 @@ struct Card: View {
                             .font(.footnote)
                             .redacted(reason: .placeholder)
                     } else {
-                        Text(mac.absence).font(.footnote).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(1)
+                        Text(mac.absence).font(.footnote).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(2)
                     }
                 }
                 if let status = mac.status {
@@ -156,6 +166,10 @@ struct Card: View {
                     .transition(.opacity)
                 }
             }
+        }
+        if let status = mac.status {
+            Doing(status: status).transition(.opacity)
+        }
         }
         .padding(.leading, 12)
         .padding(.trailing, 16)
@@ -194,20 +208,127 @@ struct Reading: View {
     }
 }
 
-/// What a long press on a card offers: the Mac's one action, and its address.
-struct CardMenu: View {
+/// What a Mac is doing, under its readings: the network's speed and the busiest app, what keeps it awake or
+/// when it sleeps, and its downloads while there are any.
+private struct Doing: View {
+    var status: Status
+
+    var body: some View {
+        let awake = holders(status)
+        let downloads = status.downloads?.items ?? []
+        VStack(alignment: .leading, spacing: 6) {
+            Divider().padding(.bottom, 4)
+            if let network = status.network, let down = network.downBps, let up = network.upBps {
+                Fact(symbol: network.kind == "Wi-Fi" ? "wifi" : "network", text: "↓ \(rate(down))  ↑ \(rate(up))", label: "Network")
+            }
+            if let top = status.busiest.cpu {
+                Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int(top.pct.rounded()))% CPU", label: "Busiest")
+            }
+            if !awake.isEmpty {
+                Fact(symbol: "cup.and.saucer", text: "Kept awake by \(awake.joined(separator: ", "))")
+            } else if let minutes = status.awake.sleepAfterMin {
+                Fact(symbol: "moon.zzz", text: minutes == 0 ? "Never sleeps when idle" : "Sleeps after \(minutes) min idle")
+            }
+            if !downloads.isEmpty {
+                Fact(symbol: "arrow.down.circle",
+                     text: "\(downloads.count) \(downloads.count == 1 ? "download" : "downloads") · \(rate(downloads.reduce(0) { $0 + $1.bytesPerS }))")
+            }
+        }
+        .padding(.leading, 4)
+    }
+}
+
+/// One line of what a Mac is doing: a glyph for what it is about, then the words.
+private struct Fact: View {
+    var symbol: String
+    var text: String
+    var label: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).imageScale(.small).frame(width: 18)
+            Text(text).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label.map { "\($0), \(text)" } ?? text)
+    }
+}
+
+/// Keep Awake in one tap, on a Mac's card: a cup, filled and tinted while Fleet holds the Mac. A tap holds it
+/// until told otherwise, or lets it go; it turns at once and turns back if the helper refuses. The timed hold
+/// is in the page's menu. Only a helper from 0.2.0 on can be told to keep its Mac awake.
+struct AwakeButton: View {
     var mac: Mac
     @Environment(Store.self) private var store
+    @State private var wanted: Bool?
+    @State private var outcome: Bool?
 
     var body: some View {
         if let kept = mac.status?.awake.fleet {
-            if kept.on {
-                Button("Stop Keeping Awake", systemImage: "cup.and.saucer") { Task { _ = await store.hold(mac, minutes: nil) } }
-            } else {
-                Button("Keep Awake for 2 Hours", systemImage: "cup.and.saucer.fill") { Task { _ = await store.hold(mac, minutes: 120) } }
+            let on = wanted ?? kept.on
+            Button {
+                outcome = nil
+                withAnimation(.snappy(duration: 0.25)) { wanted = !on }
+                Task {
+                    outcome = await store.hold(mac, minutes: on ? nil : 0)
+                    withAnimation(.snappy(duration: 0.25)) { wanted = nil }
+                }
+            } label: {
+                Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(Pressable(scale: 0.88))
+            .disabled(wanted != nil)
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+            .accessibilityLabel(on ? "Kept awake" : "Keep awake")
+            .accessibilityIdentifier("awake \(mac.machine.name)")
         }
-        Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id }
+    }
+}
+
+/// Sleep, on a Mac's card: one tap asks, and the answer says what it costs, since the phone cannot undo it.
+/// Only a helper from 0.3.4 on takes it.
+struct SleepButton: View {
+    var mac: Mac
+    @Environment(Store.self) private var store
+    @State private var asking = false
+    @State private var busy = false
+    @State private var outcome: Bool?
+
+    var body: some View {
+        if mac.status?.helper(atLeast: "0.3.4") == true {
+            Button { asking = true } label: {
+                ZStack {
+                    if busy { ProgressView() } else { Image(systemName: "powersleep").foregroundStyle(.secondary) }
+                }
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pressable(scale: 0.88))
+            .disabled(busy)
+            .confirmationDialog("Sleep \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Sleep") {
+                    busy = true
+                    outcome = nil
+                    Task {
+                        outcome = await store.sleep(mac)
+                        busy = false
+                    }
+                }
+            } message: {
+                Text("It stops answering until it is woken, which this iPhone cannot do.")
+            }
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+            .accessibilityLabel("Sleep")
+            .accessibilityIdentifier("sleep \(mac.machine.name)")
+        }
     }
 }
 
@@ -244,73 +365,10 @@ struct PowerCaption: View {
     }
 }
 
-/// The running containers that open in a browser, as a grid of their icons the way the Home Screen shows apps,
-/// under each Mac's name when there are several. Each opens Safari over the tailnet. The full list, stopped
-/// ones too, is on each Mac's page.
-struct Launcher: View {
-    var macs: [Mac]
-
-    var body: some View {
-        let groups = macs.filter { !links($0).isEmpty }
-        if !groups.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                PanelTitle(title: "Services")
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(groups) { mac in
-                        VStack(alignment: .leading, spacing: 12) {
-                            if groups.count > 1 {
-                                Text(mac.machine.name).font(.footnote.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 6)
-                            }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4, alignment: .top), count: 4), spacing: 16) {
-                                ForEach(links(mac), id: \.url) { App(name: $0.name, url: $0.url) }
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity)
-                .surface()
-            }
-        }
-    }
-}
-
 /// A running container that opens in a browser, or `nil`: 6881 is the torrent port, which no browser can open.
 func link(_ item: Status.Container, on host: String) -> URL? {
     guard item.state == "running", let port = item.ports?.first(where: { $0 != 6881 }) else { return nil }
     return URL(string: "http://\(host):\(port)")
-}
-
-private func links(_ mac: Mac) -> [(name: String, url: URL)] {
-    (mac.status?.containers.items ?? []).compactMap { item in link(item, on: mac.id).map { (item.name, $0) } }
-}
-
-/// One service in the grid: its icon and its name under it.
-private struct App: View {
-    var name: String
-    var url: URL
-
-    var body: some View {
-        Link(destination: url) {
-            VStack(spacing: 6) {
-                ServiceIcon(name: name, url: url, size: 56)
-                Text(shortName).font(.caption).lineLimit(1).minimumScaleFactor(0.85)
-            }
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Pressable(scale: 0.92))
-        .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = url.absoluteString } }
-        .accessibilityLabel(name)
-    }
-
-    /// The name as an app's would read: its first word, capitalised, so immich_server reads Immich.
-    private var shortName: String {
-        let word = name.split(whereSeparator: { "_-".contains($0) }).first.map(String.init) ?? name
-        return word.prefix(1).uppercased() + word.dropFirst()
-    }
 }
 
 /// Unfinished downloads, while there are any.

@@ -258,7 +258,8 @@ func unixRequest(socketPath: String, path: String, body: Data? = nil, timeout: D
     guard let split = reply.range(of: Data("\r\n\r\n".utf8)) else { throw Failure(message: "reply was not HTTP") }
     let head = String(decoding: reply[..<split.lowerBound], as: UTF8.self)
     let statusParts = head.prefix { $0 != "\r" }.split(separator: " ")
-    guard statusParts.count > 1, statusParts[1] == "200" || statusParts[1] == "201" else {
+    // 204 and 304 are how the engine answers a container told to start or restart: done, or already so.
+    guard statusParts.count > 1, ["200", "201", "204", "304"].contains(statusParts[1]) else {
         throw Failure(message: "engine answered HTTP \(statusParts.count > 1 ? String(statusParts[1]) : "?")")
     }
     let body = Data(reply[split.upperBound...])
@@ -564,16 +565,20 @@ func wake(_ address: String) -> String? {
     return refused
 }
 
-/// Carries out "POST /awake/on", "POST /awake/on?minutes=120" or "POST /awake/off", and says whether
-/// the request was one of them. It must carry an X-Fleet header and no Origin. A web page cannot add
-/// the header without first asking the helper's leave, which is never given, and a browser puts
-/// Origin on every request a page sends this way.
-func awakeCommand(_ lines: [String]) -> Bool {
+/// What a command asks for, such as "/awake/on", or nil for a request that is not a command: it must be a
+/// POST with an X-Fleet header and no Origin. A web page cannot add the header without first asking the
+/// helper's leave, which is never given, and a browser puts Origin on every request a page sends this way.
+func commandTarget(_ lines: [String]) -> String? {
     let headers = lines.dropFirst().map { $0.lowercased() }
     let request = (lines.first ?? "").split(separator: " ")
     guard request.count == 3, request[0] == "POST", headers.contains(where: { $0.hasPrefix("x-fleet:") }),
-          !headers.contains(where: { $0.hasPrefix("origin:") }) else { return false }
-    let target = String(request[1]), timed = "/awake/on?minutes="
+          !headers.contains(where: { $0.hasPrefix("origin:") }) else { return nil }
+    return String(request[1])
+}
+
+/// Carries out "/awake/on", "/awake/on?minutes=120" or "/awake/off", and says whether the command was one of them.
+func awakeCommand(_ target: String) -> Bool {
+    let timed = "/awake/on?minutes="
     if target == "/awake/off" {
         keepAwake(until: nil)
     } else if target == "/awake/on" {
@@ -583,6 +588,33 @@ func awakeCommand(_ lines: [String]) -> Bool {
     } else {
         return false
     }
+    return true
+}
+
+/// "/containers/<name>/start" or "/containers/<name>/restart" as the work to do, or nil when the command is
+/// neither. The work says whether the engine did it. The name is only compared with the engine's own list:
+/// what is sent to the engine is the id it gave for that name, so nothing from the request reaches it.
+func containerCommand(_ target: String) -> (() -> Bool)? {
+    let parts = target.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    guard parts.count == 4, parts[0].isEmpty, parts[1] == "containers", ["start", "restart"].contains(parts[3]) else { return nil }
+    let name = "/" + parts[2], action = parts[3]
+    return {
+        guard let socketPath = dockerSocketPath(),
+              let body = try? unixRequest(socketPath: socketPath, path: "/containers/json?all=1", timeout: 3),
+              let list = try? JSONSerialization.jsonObject(with: body) as? [[String: Any]],
+              let id = list.first(where: { ($0["Names"] as? [String])?.first == name })?["Id"] as? String,
+              !id.isEmpty, id.allSatisfy(\.isHexDigit) else { return false }
+        // A restart waits for the container to stop: 10 seconds, unless it was made with another wait.
+        return (try? unixRequest(socketPath: socketPath, path: "/containers/\(id)/\(action)", body: Data(), timeout: 18)) != nil
+    }
+}
+
+/// Carries out "/power/sleep", the Apple menu's Sleep, and says whether the command was that. The Mac sleeps a
+/// second later, so the answer gets out first. A hold that keeps the Mac awake does not stop it: that is against
+/// sleeping when idle, and comes back when the Mac wakes.
+func sleepCommand(_ target: String) -> Bool {
+    guard target == "/power/sleep" else { return false }
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { _ = try? run("/usr/bin/pmset", ["sleepnow"], timeout: 10) }
     return true
 }
 
@@ -1107,23 +1139,25 @@ func handle(_ connection: NWConnection) {
                 || (host.hasPrefix("\(name).") && host.hasSuffix(".ts.net"))
                 || tailscaleAddress(String(host))
         }
-        var code = "404 Not Found"
-        var body = Data("{}".utf8)
-        var kind = "application/json"
+        func answer(_ code: String, _ body: Data = Data("{}".utf8), kind: String = "application/json") {
+            let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+        }
+        let command = addressedHere ? commandTarget(lines) : nil
         if addressedHere, lines.first?.hasPrefix("GET /status ") == true {
             requests += 1
-            code = "200 OK"
-            body = snapshot()
+            answer("200 OK", snapshot())
         } else if addressedHere, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
             // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
-            code = "200 OK"
-            body = png
-            kind = "image/png\r\nCache-Control: max-age=31536000"
-        } else if addressedHere, awakeCommand(lines) {
-            code = "200 OK"
+            answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
+        } else if let command, awakeCommand(command) || sleepCommand(command) {
+            answer("200 OK")
+        } else if let command, let work = containerCommand(command) {
+            // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
+            DispatchQueue.global(qos: .utility).async { answer(work() ? "200 OK" : "502 Bad Gateway") }
+        } else {
+            answer("404 Not Found")
         }
-        let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 }
 

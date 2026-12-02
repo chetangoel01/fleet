@@ -45,13 +45,21 @@ struct Picture: View {
     var mac: Mac
     var width: CGFloat
     var off = false
+    @State private var failed = false
+    @State private var attempt = 0
 
     var body: some View {
-        AsyncImage(url: mac.picture) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
+        AsyncImage(url: mac.picture) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
+                    .onChange(of: phase.error != nil, initial: true) { _, now in failed = now }
+            }
         }
+        .id(attempt)
+        // A picture that did not load is asked for again when its Mac next answers.
+        .onChange(of: mac.status?.time) { if failed { attempt += 1 } }
         // The picture is square with the Mac across its middle: the frame leaves out the empty top and bottom.
         .frame(width: width, height: width * 0.72)
         .clipped()

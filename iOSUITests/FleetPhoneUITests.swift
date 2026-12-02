@@ -1,6 +1,6 @@
 // End to end, against the real helpers on the tailnet: add Macs in the editor, read the overview,
-// open a Mac's page, and keep m5-macbook awake for two hours and let it go again, which leaves it as
-// it was. Run from a Mac on the tailnet (the simulator uses the Mac's network):
+// open a Mac's page, and keep m5-macbook awake and let it go again, from its card and from its page,
+// which leaves it as it was. Run from a Mac on the tailnet (the simulator uses the Mac's network):
 //
 //   TEST_RUNNER_FLEET_TAILNET=tail1234.ts.net xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
 //
@@ -55,15 +55,6 @@ final class FleetPhoneUITests: XCTestCase {
         keep("card menu")
         copy.tap()
 
-        // A running container opens in Safari at its address on the tailnet.
-        let service = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'audiobookshelf'")).firstMatch
-        for _ in 0..<8 where !service.isHittable { app.swipeUp() }
-        XCTAssertTrue(service.isHittable, "m1-server's audiobookshelf container must be running to be opened")
-        service.tap()
-        XCTAssertTrue(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").wait(for: .runningForeground, timeout: 10))
-        app.activate()
-        app.swipeDown(); app.swipeDown()
-
         m1.tap()
         XCTAssertTrue(app.staticTexts["Battery"].waitForExistence(timeout: 5))
         keep("m1-server")
@@ -71,7 +62,17 @@ final class FleetPhoneUITests: XCTestCase {
         for _ in 0..<6 where !syncthing.isHittable { app.swipeUp() }
         XCTAssertTrue(syncthing.isHittable, "m1-server must run Syncthing and a helper that reports it")
         keep("m1-server, further down")
-        app.navigationBars.buttons.firstMatch.tap()
+        // A running container opens in Safari at its address on the tailnet.
+        let service = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'audiobookshelf'")).firstMatch
+        for _ in 0..<8 where !service.isHittable { app.swipeUp() }
+        XCTAssertTrue(service.isHittable, "m1-server's audiobookshelf container must be running to be opened")
+        service.tap()
+        XCTAssertTrue(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").wait(for: .runningForeground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        // Back to the first screen: a tap while the app is still coming forward is lost, so it is made again.
+        for _ in 0..<3 where !m1.waitForExistence(timeout: 3) { app.navigationBars.buttons.firstMatch.tap() }
+        XCTAssertTrue(m1.waitForExistence(timeout: 5))
 
         // A Mac that does not answer opens to why, with Try Again.
         for _ in 0..<4 where !nowhere.isHittable { app.swipeUp() }
@@ -81,9 +82,10 @@ final class FleetPhoneUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         app.swipeDown()
 
-        app.buttons["m5-macbook"].tap()
-        let keepAwake = app.buttons["Keep awake"]
-        XCTAssertTrue(keepAwake.waitForExistence(timeout: 5), "m5-macbook must not be held awake by Fleet when the test starts")
+        // One tap on the card's cup holds the Mac, and one more lets it go; neither opens its page.
+        let cup = app.buttons["awake m5-macbook"]
+        XCTAssertTrue(cup.waitForExistence(timeout: 5))
+        XCTAssertEqual(cup.label, "Keep awake", "m5-macbook must not be held awake by Fleet when the test starts")
         // Whatever happens next, m5-macbook is let go at the end, as the window's Stop would.
         addTeardownBlock {
             var request = URLRequest(url: URL(string: "http://m5-macbook:4791/awake/off")!)
@@ -91,6 +93,17 @@ final class FleetPhoneUITests: XCTestCase {
             request.setValue("1", forHTTPHeaderField: "X-Fleet")
             _ = try? await URLSession.shared.data(for: request)
         }
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Kept awake", timeout: 10))
+        XCTAssertTrue(cup.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        keep("m5-macbook held from its card")
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Keep awake", timeout: 10))
+        XCTAssertTrue(cup.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+
+        app.buttons["m5-macbook"].tap()
+        let keepAwake = app.buttons["Keep awake"]
+        XCTAssertTrue(keepAwake.waitForExistence(timeout: 5))
         keepAwake.tap()
         app.buttons["Keep Awake for 2 Hours"].tap()
         let kept = app.buttons["Kept awake"]
