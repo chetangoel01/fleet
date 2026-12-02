@@ -124,6 +124,7 @@ enum Action {
     case run(String, command: String)       // by the app itself, with no window; the name is for the alert when it fails
     case curves(Machine)                    // the window, on that Mac's fan curve editor
     case wake(String, command: String)      // sends the named Mac its wake packet, then asks after it as it wakes
+    case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
     case window
     case login
     case quit

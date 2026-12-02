@@ -48,6 +48,7 @@ extension Action {
         case .run: "bolt"
         case .curves: "slider.horizontal.3"
         case .wake: "sunrise"
+        case .key: "key"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -90,6 +91,26 @@ func place(_ machine: Machine) -> String {
     guard let ssh = machine.ssh else { return "this Mac (\(machine.name))" }
     return "\(machine.name), working over ssh from this Mac (ssh \(ssh))"
 }
+
+/// Where a Mac keeps the key its helper's commands need (see the README's *fleetd*).
+let keyFile = "Library/Application Support/Fleet/key"
+
+/// Makes this Mac's key if it has none, then saves it on each other Mac, so all hold the one the
+/// iPhone is given. The key goes over ssh on standard input and is on no command line.
+let keyCommand: String = {
+    let save = #"umask 077; f="$HOME/\#(keyFile)"; mkdir -p "${f%/*}" && cat > "$f.new" && mv "$f.new" "$f""#
+    return #"""
+        f="$HOME/\#(keyFile)"
+        if [[ $(tr -d '[:space:]' 2>/dev/null < "$f" | wc -c) -lt 32 ]]; then
+          mkdir -p "${f:h}" && (umask 077; head -c 32 /dev/urandom | xxd -p -c 64 > "$f") || exit 1
+        fi
+        chmod 600 "$f"; missed=()
+        for mac in \#(machines.compactMap(\.ssh).joined(separator: " ")); do
+          ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes $mac \#(quoted(save)) < "$f" || missed+=($mac)
+        done
+        (( $#missed == 0 )) || { print "The key was copied, but not saved on ${(j:, :)missed}. Choose Copy iPhone Key again once it answers."; exit 1 }
+        """#
+}()
 
 let syncPrompt = """
     Make the assistant setup the same on m5-macbook, mini and m1-server.
@@ -367,7 +388,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: D
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
-    rows += [.separator, Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt)),
+    rows += [.separator, Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt)), Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
     return Contents(rows: rows, alerts: alerts)
@@ -387,6 +408,7 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .run(_, let command), .wake(_, let command): "  →  runs: \(command)"
         case .curves(let machine): "  →  opens \(machine.name)'s fan curve editor"
         case .window: "  →  opens the window"
+        case .key: "  →  runs: \(keyCommand)\n      then copies the key"
         case .login: "  →  turns opening at login on or off"
         case .quit: "  →  quits"
         case nil: ""
@@ -608,6 +630,19 @@ func carryOut(_ action: Action) {
         if let url = link.url { NSWorkspace.shared.open(url) }
     case .run(let name, let command):
         runQuietly(name, command)
+    case .key:
+        runQuietly("Copy iPhone Key", keyCommand) { _ in
+            // Copied even when a Mac that is off was not given it: the alert names that Mac.
+            let key = (try? String(contentsOfFile: NSHomeDirectory() + "/" + keyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard key.utf8.count >= 32 else { return }
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(key, forType: .string)
+            board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))   // clipboard managers skip what carries this
+            // Two minutes to paste it on the iPhone, then it is taken off the clipboard unless something else was copied since.
+            let copied = board.changeCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { if board.changeCount == copied { board.clearContents() } }
+        }
     case .wake(let name, let command):
         // A Mac takes some seconds to wake and to rejoin the tailnet, so it is asked after a few times.
         runQuietly("Wake \(name)", command) { worked in
