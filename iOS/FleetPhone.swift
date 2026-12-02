@@ -180,6 +180,38 @@ final class Store {
         return worked
     }
 
+    /// Locks a Mac's screen and sleeps its display, then asks it again.
+    func lock(_ mac: Mac) async -> Bool {
+        let worked = await command(mac.machine, "power/lock", key: key, timeout: 12)
+        await refresh(named: mac.id)
+        return worked
+    }
+
+    /// Starts a Time Machine backup on a Mac, then asks it again.
+    func backUp(_ mac: Mac) async -> Bool {
+        let worked = await command(mac.machine, "backup/start", key: key, timeout: 20)
+        await refresh(named: mac.id)
+        return worked
+    }
+
+    /// The Mac that can wake another: one that answers, takes this iPhone's key, and is on the network the other
+    /// was last on. Only from there does the wake packet arrive.
+    func waker(of mac: Mac) -> Mac? {
+        macs.first { $0.status?.wakes?.contains(mac.machine.name) == true && commands($0) }
+    }
+
+    /// Has another Mac send a sleeping one its wake packet, then asks the sleeper until it answers, for a minute:
+    /// nothing else says the packet arrived. Says whether it answered.
+    func wake(_ mac: Mac) async -> Bool {
+        guard let waker = waker(of: mac), await command(waker.machine, "wake/\(mac.machine.name)", key: key) else { return false }
+        for _ in 0..<12 {
+            try? await Task.sleep(for: .seconds(5))
+            await refresh(named: mac.id)
+            if answers[mac.id].map({ if case .status = $0 { true } else { false } }) == true { return true }
+        }
+        return false
+    }
+
     /// Starts or restarts a container on a Mac, then asks that Mac again, whatever the helper said: a restart
     /// it gave up waiting for may still have happened.
     func container(_ name: String, on mac: Mac, restart: Bool) async -> Bool {

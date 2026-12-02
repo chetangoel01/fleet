@@ -90,7 +90,7 @@ struct Overview: View {
                         .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id } }
                         .accessibilityIdentifier(mac.machine.name)
                         // Beside the card's link, not in it, so a tap on a button does not open the page.
-                        .overlay(alignment: .topTrailing) { HStack(spacing: -10) { PowerButton(mac: mac); AwakeButton(mac: mac) } }
+                        .overlay(alignment: .topTrailing) { HStack(spacing: -10) { WakeButton(mac: mac); PowerButton(mac: mac); AwakeButton(mac: mac) } }
                     }
                 }
                 .animation(.snappy(duration: 0.25), value: macs.map(\.id))
@@ -302,19 +302,22 @@ struct PowerButton: View {
     @State private var busy = false
     @State private var outcome: Bool?
 
-    private func power(restart: Bool) {
+    private func run(_ work: @escaping () async -> Bool) {
         busy = true
         outcome = nil
         Task {
-            outcome = await store.power(mac, restart: restart)
+            outcome = await work()
             busy = false
         }
     }
 
     var body: some View {
-        // Sleep unless the Mac is set never to sleep, which refuses it; Restart from a helper that can.
+        // Sleep unless the Mac is set never to sleep, which refuses it; Restart and Lock from a helper that can,
+        // and Lock while the screen is not locked already.
         let sleeps = mac.status?.awake.sleepDisabled != true, restarts = mac.status?.helper(atLeast: "0.3.5") == true
-        if store.commands(mac), sleeps || restarts {
+        let locks = mac.status?.helper(atLeast: "0.3.7") == true && mac.status?.locked != true
+        let choices = [locks ? "Lock Screen" : nil, sleeps ? "Sleep" : nil, restarts ? "Restart" : nil].compactMap { $0 }
+        if store.commands(mac), !choices.isEmpty {
             Button { asking = true } label: {
                 ZStack {
                     if busy { ProgressView() } else { Image(systemName: "power").foregroundStyle(.secondary) }
@@ -324,16 +327,57 @@ struct PowerButton: View {
             }
             .buttonStyle(Pressable(scale: 0.88))
             .disabled(busy)
-            .confirmationDialog(sleeps && restarts ? mac.machine.name : "\(sleeps ? "Sleep" : "Restart") \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
-                if sleeps { Button("Sleep") { power(restart: false) } }
+            .confirmationDialog(choices.count > 1 ? mac.machine.name : "\(choices[0]) \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
+                if locks { Button("Lock Screen") { run { await store.lock(mac) } } }
+                if sleeps { Button("Sleep") { run { await store.power(mac, restart: false) } } }
                 // The Apple menu's Restart, which an app with unsaved changes can stop.
-                if restarts { Button("Restart") { power(restart: true) } }
+                if restarts { Button("Restart") { run { await store.power(mac, restart: true) } } }
             } message: {
                 if sleeps { Text("Asleep, it stops answering until it is woken, which this iPhone cannot do.") }
             }
             .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
-            .accessibilityLabel(sleeps && restarts ? "Sleep or Restart" : sleeps ? "Sleep" : "Restart")
+            .accessibilityLabel(choices.joined(separator: ", "))
             .accessibilityIdentifier("power \(mac.machine.name)")
+        }
+    }
+}
+
+/// Wakes a Mac that is not answering, where another Mac can send it the wake packet. On a card it is the power
+/// glyph, tinted, in the place the power button takes on a Mac that answers; on the Mac's page (`titled`) a button
+/// that says Wake. It spins until the Mac answers or a minute is up.
+struct WakeButton: View {
+    var mac: Mac
+    var titled = false
+    @Environment(Store.self) private var store
+    @State private var busy = false
+    @State private var outcome: Bool?
+
+    var body: some View {
+        if mac.failure != nil && store.waker(of: mac) != nil || busy {
+            let button = Button {
+                busy = true
+                outcome = nil
+                Task {
+                    outcome = await store.wake(mac)
+                    busy = false
+                }
+            } label: {
+                if titled {
+                    // The word keeps the button's width while it waits, so it does not shrink to the spinner.
+                    Text("Wake").opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }
+                } else {
+                    ZStack {
+                        if busy { ProgressView() } else { Image(systemName: "power").foregroundStyle(.tint) }
+                    }
+                    .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
+                }
+            }
+            .disabled(busy)
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+            .accessibilityLabel("Wake")
+            .accessibilityIdentifier("wake \(mac.machine.name)")
+            if titled { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(Pressable(scale: 0.88)) }
         }
     }
 }

@@ -22,6 +22,11 @@ var reconnectWindow = 900
 var sleepTool = ["/usr/bin/pmset", "sleepnow"]     // --sleep-tool names a stand-in, for the check
 var restartTool = ["/usr/bin/osascript", "-e", "tell application \"System Events\" to restart"]   // --restart-tool names a stand-in, for the check
 var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
+var lockTool: [String]?                             // --lock-tool names a stand-in, for the check
+var backupTool = "/usr/bin/tmutil"                  // --backup-tool names a stand-in, for the check
+/// Where Fleet on this Mac keeps what waking each other Mac takes (FleetMenu.swift's `links`). `--links-file` names another, for the check.
+var linksFile = NSHomeDirectory() + "/Library/Preferences/com.chetangoel.fleet.plist"
+var wakePort: UInt16 = 9                            // "discard", where wake packets are sent by custom; --wake-port names another, for the check
 var once = false
 var waking: String?
 var picturing = false
@@ -39,6 +44,10 @@ while let argument = arguments.next() {
     case "--reconnect-window": reconnectWindow = Int(arguments.next() ?? "") ?? reconnectWindow
     case "--sleep-tool": sleepTool = [arguments.next() ?? ""]
     case "--restart-tool": restartTool = [arguments.next() ?? ""]
+    case "--lock-tool": lockTool = [arguments.next() ?? ""]
+    case "--backup-tool": backupTool = arguments.next() ?? backupTool
+    case "--links-file": linksFile = arguments.next() ?? linksFile
+    case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -578,7 +587,7 @@ func wake(_ address: String) -> String? {
             var to = sockaddr_in()
             to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             to.sin_family = sa_family_t(AF_INET)
-            to.sin_port = UInt16(9).bigEndian      // "discard", where wake packets are sent by custom
+            to.sin_port = wakePort.bigEndian
             inet_pton(AF_INET, network, &to.sin_addr)
             let sent = withUnsafePointer(to: &to) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(socket, packet, packet.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
@@ -690,6 +699,70 @@ func sleepCommand(_ target: String) -> (() -> Bool)? {
 func restartCommand(_ target: String) -> (() -> Bool)? {
     guard target == "/power/restart" else { return nil }
     return { (try? run(restartTool[0], Array(restartTool.dropFirst()), mustSucceed: true, timeout: 15)) != nil }
+}
+
+/// Whether this Mac's screen is locked, as its login session says.
+func screenLocked() -> Bool {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+}
+
+/// "/power/lock" as the work to do, or nil when the command is not that: the screen is locked as Control-Command-Q
+/// locks it, and the display is then put to sleep. The work says the session reads locked, not that it was asked.
+/// macOS has no public call for this: the one used is the login framework's own, which the menu bar's Lock Screen
+/// uses. Should a later macOS drop it, the work fails.
+func lockCommand(_ target: String) -> (() -> Bool)? {
+    guard target == "/power/lock" else { return nil }
+    return {
+        if let lockTool { return (try? run(lockTool[0], Array(lockTool.dropFirst()), mustSucceed: true, timeout: 10)) != nil }
+        guard let login = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY),
+              let lock = dlsym(login, "SACLockScreenImmediate") else { return false }
+        _ = unsafeBitCast(lock, to: (@convention(c) () -> Int32).self)()
+        for _ in 0..<10 {
+            if screenLocked() {
+                _ = try? run("/usr/bin/pmset", ["displaysleepnow"], timeout: 5)
+                return true
+            }
+            usleep(300_000)
+        }
+        return false
+    }
+}
+
+/// Whether Time Machine is backing up now.
+func backingUp() -> Bool {
+    (try? run(backupTool, ["status"], timeout: 3))?.contains("Running = 1;") == true
+}
+
+/// "/backup/start", Time Machine's Back Up Now, as the work to do, or nil when the command is not that. The work
+/// says a backup is running, not that `tmutil` took the request: on a Mac with no backup disk it takes it, exit 0,
+/// and starts nothing (m5-macbook, 2026-12-02). Asked while one runs, it leaves that one running.
+func backupCommand(_ target: String) -> (() -> Bool)? {
+    guard target == "/backup/start" else { return nil }
+    return {
+        guard (try? run(backupTool, ["startbackup"], mustSucceed: true, timeout: 10)) != nil else { return false }
+        for _ in 0..<10 {
+            if backingUp() { return true }
+            usleep(500_000)
+        }
+        return false
+    }
+}
+
+/// The Macs this one can wake, each name with its hardware address: those Fleet on this Mac remembers as last seen
+/// on a network this Mac is on now, since the packet reaches no further.
+func wakeable() -> [String: String] {
+    let links = NSDictionary(contentsOfFile: linksFile)?["links"] as? [String: [String: String]] ?? [:]
+    let here = Set(counts().subnets.values)
+    return links.compactMapValues { link in link["subnet"].map(here.contains) == true ? link["mac"] : nil }
+}
+
+/// "/wake/<a Mac's name>" as the work to do, or nil when this Mac can wake no Mac of that name. Only a name comes
+/// from the request: the hardware address is the one Fleet on this Mac remembered, which goes into the packet and
+/// nowhere else. The work says the packet was sent; nothing says a broadcast arrived.
+func wakeCommand(_ target: String) -> (() -> Bool)? {
+    let prefix = "/wake/"
+    guard target.hasPrefix(prefix), let address = wakeable()[String(target.dropFirst(prefix.count))] else { return nil }
+    return { wake(address) == nil }
 }
 
 /// The installer of the fan controller Fleet.app carries, when running it would change something:
@@ -871,6 +944,7 @@ func timeMachine() -> [String: Any] {
     var result: [String: Any] = ["state": "ok", "automatic": setting("AutoBackup") as? Bool ?? false,
                                  "destinations": destinations.compactMap { $0["LastKnownVolumeName"] as? String }]
     if let latest = destinations.compactMap({ ($0["SnapshotDates"] as? [Date])?.max() }).max() { result["latest"] = iso(latest) }
+    if backingUp() { result["running"] = true }
     return result
 }
 
@@ -1191,6 +1265,9 @@ func status() -> [String: Any] {
     ]
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
+    if screenLocked() { result["locked"] = true }
+    let wakes = wakeable().keys.sorted()
+    if !wakes.isEmpty { result["wakes"] = wakes }
     // Counted after the readings above, so the tools this status started are included.
     counters.lock(); let spawnedSoFar = spawned; counters.unlock()
     result["helper"] = ["requests": requests, "tools_run": spawnedSoFar,
@@ -1265,7 +1342,8 @@ func handle(_ connection: NWConnection) {
             answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
         } else if let command, awakeCommand(command) {
             answer("200 OK")
-        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command) {
+        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
+                    ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
             DispatchQueue.global(qos: .utility).async {
                 let did = job()

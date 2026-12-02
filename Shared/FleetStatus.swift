@@ -9,6 +9,8 @@ struct Status: Decodable {
     var host: String
     var build: String?              // the helper's version
     var key: String?                // a mark of the key its commands need, from 0.3.4; nil while that Mac has none
+    var locked: Bool?               // its screen is locked, from 0.3.7
+    var wakes: [String]?            // the Macs it can send the wake packet to, by name, from 0.3.7
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -68,7 +70,10 @@ struct Status: Decodable {
     struct Kept: Decodable { var on: Bool; var until: Date? }
     struct Holder: Decodable { var process: String }
     struct Thermal: Decodable { var state: String; var error: String?; var cpuC: Double?; var gpuC: Double?; var palmC: Double?; var fansRpm: [Double]? }
-    struct TimeMachine: Decodable { var state: String; var error: String?; var latest: Date?; var automatic: Bool?; var destinations: [String]? }
+    struct TimeMachine: Decodable {
+        var state: String; var error: String?; var latest: Date?; var automatic: Bool?; var destinations: [String]?
+        var running: Bool?          // backing up now, from 0.3.7
+    }
     struct Brew: Decodable { var state: String; var error: String?; var outdated: Int?; var names: [String]? }
     struct Downloads: Decodable { var state: String; var error: String?; var items: [Download]? }
     struct Download: Decodable { var name: String; var pct: Int; var bytesPerS: Double; var etaS: Double? }

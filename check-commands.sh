@@ -20,6 +20,20 @@
 # could fail, each checked below: taken without the key; System Events refusing (the permission not given) and
 # the helper saying the Mac is restarting.
 #
+# The lock command runs a stand-in that only writes down that it was asked: this Mac's screen is not locked. How it
+# could fail, each checked below: taken without the key; the lock failing and the helper saying the screen is locked.
+# That the real lock locks, and that the helper answers behind a locked screen, only a real Mac can show.
+#
+# The backup command runs a stand-in for `tmutil`: no backup is started. How it could fail, each checked below:
+# taken without the key; `tmutil` refusing and the helper saying a backup started; `tmutil` taking the request and
+# starting nothing, as it does on a Mac with no backup disk, and the helper saying one started.
+#
+# The wake command sends its packet to this Mac's own network, on a port of the check's own and for a hardware
+# address no machine has, from a list of Macs that is the check's own: Fleet's is not read. How it could fail, each
+# checked below: taken without the key; an address from the request, or a name this Mac does not remember,
+# reaching the network; a Mac remembered on another network, which the packet cannot reach, offered or tried; the
+# packet malformed; the status giving a hardware address away.
+#
 #   ./check-commands.sh                  the copy from ./build.sh
 #   ./check-commands.sh /path/to/fleetd  another copy
 set -uo pipefail
@@ -53,10 +67,33 @@ key=$(head -c 32 /dev/urandom | xxd -p -c 64)       # made here, for the scratch
 other=$(head -c 32 /dev/urandom | xxd -p -c 64)
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\necho asked >> "$0.given"' > $dir/restart; chmod +x $dir/restart
 cp $dir/restart $dir/sleep
+cp $dir/restart $dir/lock
+# `startbackup` is written down, fails while .refuses is there, and starts a backup unless .idle is; `status` says whether one runs.
+cat > $dir/tmutil <<'SH'
+#!/bin/sh
+case "$1" in
+startbackup) [ -e "$0.refuses" ] && exit 1; echo asked >> "$0.given"; [ -e "$0.idle" ] || touch "$0.running" ;;
+status) [ -e "$0.running" ] && echo '    Running = 1;' || echo '    Running = 0;' ;;
+esac
+SH
+chmod +x $dir/tmutil
+wakeport=40009
+sleeper=02:11:22:33:44:55       # locally administered: no network card is made with it
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
-$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart 2>/dev/null &
+$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart \
+    --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport 2>/dev/null &
 helper=$!
-trap 'kill $helper $engine 2>/dev/null; rm -rf $dir' EXIT
+# Every packet that reaches this Mac on the wake port, a line each, in hex.
+/usr/bin/python3 -I - $wakeport $dir/heard <<'PY' &
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("", int(sys.argv[1])))
+while True:
+    open(sys.argv[2], "a").write(s.recv(2048).hex() + "\n")
+PY
+listener=$!
+trap 'kill $helper $engine $listener 2>/dev/null; rm -rf $dir' EXIT
 sleep 2
 
 failed=0
@@ -115,5 +152,37 @@ check "restart: without the key, with a wrong one, as a GET, with Origin: refuse
 check "restart: with the key, asked for once" "$(send $url/power/restart) $(restarts)" "200 1"
 touch $dir/restart.refuses
 check "restart: System Events refusing is not reported as restarting" "$(send $url/power/restart) $(restarts)" "502 1"
+locks() { [[ -e $dir/lock.given ]] && wc -l < $dir/lock.given | tr -d ' ' || print 0; }
+check "lock: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/power/lock) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/power/lock) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/lock) $(send -H 'Origin: http://example.com' $url/power/lock) $(locks)" "404 404 404 404 0"
+check "lock: with the key, asked for once" "$(send $url/power/lock) $(locks)" "200 1"
+touch $dir/lock.refuses
+check "lock: a lock that fails is not reported as locked" "$(send $url/power/lock) $(locks)" "502 1"
+
+backups() { [[ -e $dir/tmutil.given ]] && wc -l < $dir/tmutil.given | tr -d ' ' || print 0; }
+check "backup: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/backup/start) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/backup/start) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/backup/start) $(send -H 'Origin: http://example.com' $url/backup/start) $(backups)" "404 404 404 404 0"
+touch $dir/tmutil.idle
+check "backup: \`tmutil\` taking the request and starting nothing is not reported as started" "$(send $url/backup/start) $(backups)" "502 1"
+rm $dir/tmutil.idle
+check "backup: with the key, asked for, and a backup runs" "$(send $url/backup/start) $(backups)" "200 2"
+check "backup: asked while one runs, the same" "$(send $url/backup/start) $(backups)" "200 3"
+rm $dir/tmutil.running; touch $dir/tmutil.refuses
+check "backup: \`tmutil\` refusing is not reported as started" "$(send $url/backup/start) $(backups)" "502 3"
+
+# Two Macs for the scratch helper to remember: one on this Mac's own network, one on a network this Mac is not on.
+subnet=$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["network"].get("subnet", ""))')
+heard() { [[ -s $dir/heard ]] && sort -u $dir/heard | tr '\n' ' ' | sed 's/ $//' || print nothing; }
+wakes() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("wakes"))'; }
+if [[ -n $subnet ]]; then
+    check "wake: with no list of Macs, none is offered and none woken" "$(wakes) $(send $url/wake/sleeper) $(heard)" "None 404 nothing"
+    /usr/bin/python3 -I -c 'import plistlib, sys
+plistlib.dump({"links": {"sleeper": {"mac": sys.argv[2], "subnet": sys.argv[3]}, "far": {"mac": "02:aa:bb:cc:dd:ee", "subnet": "10.250.250.0/24"}}}, open(sys.argv[1], "wb"))' $dir/links.plist $sleeper $subnet
+    sleep 6     # the status is kept a few seconds
+    check "wake: the status offers the Mac on this network by name, and gives no hardware address" "$(wakes) $(curl -s -m 8 $url/status | grep -c -e $sleeper -e 02:aa:bb:cc:dd:ee)" "['sleeper'] 0"
+    check "wake: without the key, with a wrong one, as a GET, with Origin: refused, and nothing sent" "$(code -X POST -H 'X-Fleet: 1' $url/wake/sleeper) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/wake/sleeper) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/wake/sleeper) $(send -H 'Origin: http://example.com' $url/wake/sleeper) $(sleep 1; heard)" "404 404 404 404 nothing"
+    check "wake: an address from the request, a name not remembered, a Mac on another network: refused, and nothing sent" "$(send $url/wake/$sleeper) $(send $url/wake/02:aa:bb:cc:dd:ee) $(send $url/wake/nobody) $(send $url/wake/far) $(send $url/wake/) $(send $url/wake/sleeper/now) $(sleep 1; heard)" "404 404 404 404 404 404 nothing"
+    check "wake: with the key, the packet for that Mac goes out: six FF, then its address sixteen times" "$(send $url/wake/sleeper) $(sleep 1; heard)" "200 ffffffffffff$(repeat 16 print -n ${sleeper//:/})"
+else
+    print "skip  wake: this Mac is on no network"
+fi
 check "the status is still answered" "$(code $url/status)" "200"
 exit $failed

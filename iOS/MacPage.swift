@@ -30,6 +30,7 @@ struct MacPage: View {
                     Text([failure, mac.saved.seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }]
                         .compactMap { $0 }.joined(separator: " "))
                 } actions: {
+                    WakeButton(mac: mac, titled: true)
                     Button { Task { await store.refresh(named: name) } } label: {
                         // The words keep the button's width while it asks, so it does not shrink to the spinner.
                         Text("Try Again").opacity(mac.pending ? 0 : 1).overlay { if mac.pending { ProgressView() } }
@@ -161,7 +162,12 @@ private struct Readings: View {
             let disks = status.disks.items ?? []
             Panel(title: "Storage") {
                 ForEach(disks, id: \.name) { disk in DriveLine(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }) }
-                ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { Line($1) }
+                ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 0) {
+                        Line(row)
+                        if row.title == "Last backup" { BackupButton(mac: mac) }
+                    }
+                }
             }
         }
         if let tailnet = status.tailnet, tailnet.state == "unknown" || tailnet.peers?.isEmpty == false {
@@ -439,6 +445,40 @@ struct ContainerLine: View {
 /// Start for a stopped container, Restart for a running one, in one tap. It spins until the engine has done
 /// it, which for a restart is as long as the container takes to stop. Only a helper from 0.3.4 on takes it;
 /// with an older one the row ends where it did.
+/// Back Up Now, beside the last backup's time, on a Mac that backs up with Time Machine: Time Machine's own glyph,
+/// which spins while a backup runs, whoever started it.
+struct BackupButton: View {
+    var mac: Mac
+    @Environment(Store.self) private var store
+    @State private var busy = false
+    @State private var outcome: Bool?
+
+    var body: some View {
+        if store.commands(mac), mac.status?.helper(atLeast: "0.3.7") == true {
+            let running = busy || mac.status?.timeMachine.running == true
+            Button {
+                busy = true
+                outcome = nil
+                Task {
+                    outcome = await store.backUp(mac)
+                    busy = false
+                }
+            } label: {
+                ZStack {
+                    if running { ProgressView() } else { Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary) }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pressable(scale: 0.88))
+            .disabled(running)
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+            .accessibilityLabel(running ? "Backing up" : "Back Up Now")
+            .padding(.leading, -12).padding(.trailing, 4)
+        }
+    }
+}
+
 struct ContainerButton: View {
     var item: Status.Container
     var mac: Mac
