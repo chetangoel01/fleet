@@ -125,6 +125,8 @@ private struct Readings: View {
                 if row.title == "Battery" && lowBattery(status) { row.level = .warn }
                 return row
             }
+            // The shared readings leave out a fan profile that can be switched, for the Mac app's own control.
+            + (status.cooling.flatMap { $0.state == "ok" && $0.switchable == true ? [Row(title: "Fan profile", value: fanProfile($0))] : nil } ?? [])
         // The Mac's own problems; its stopped containers are red at the top of Services.
         let own = mac.found.filter { $0.subject == mac.machine.name }
         let containers = (status.containers.items ?? []).sorted { ($0.state == "running" ? 1 : 0) < ($1.state == "running" ? 1 : 0) }
@@ -159,6 +161,15 @@ private struct Readings: View {
                 ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { Line($1) }
             }
         }
+        if let tailnet = status.tailnet, tailnet.state == "unknown" || tailnet.peers?.isEmpty == false {
+            // The paths are this Mac's own: how it reaches each device that is online, not how the iPhone does.
+            Panel(title: "Tailscale", value: status.network?.tailscale ?? "") {
+                if tailnet.state == "unknown" { Line(unread("Connections", tailnet.error)) }
+                ForEach(tailnet.peers ?? [], id: \.name) { peer in
+                    Line(title: peer.name, value: peer.direct ? "Direct" : peer.active ? "\(peer.relay.uppercased()) relay" : "Idle")
+                }
+            }
+        }
         if !containers.isEmpty {
             Panel(title: "Services", inset: 56) {
                 ForEach(containers, id: \.name) { ContainerLine(item: $0, mac: mac, icon: icon(for: $0, among: containers)) }
@@ -166,6 +177,15 @@ private struct Readings: View {
         }
         if !jobs.rows.isEmpty {
             JobPanels(rows: jobs.rows, on: mac.machine.name)
+        }
+        // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
+        let place = "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
+        Panel(title: "Ask Claude") {
+            ForEach(containers.filter { $0.state != "running" }, id: \.name) {
+                Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
+            }
+            Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place))
+            Ask(title: "Free Up Memory…", prompt: memoryPrompt(place))
         }
     }
 }
@@ -351,6 +371,31 @@ private struct DriveLine: View {
             ProgressView(value: min(max(1 - disk.freeGb / max(disk.totalGb, 1), 0), 1)).tint(low ? .orange : .accentColor)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+/// Opens the Claude app on a new Code session with the prompt typed in and not sent.
+private struct Ask: View {
+    var title: String
+    var prompt: String
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            var link = URLComponents(string: "claude://code/new")!
+            link.queryItems = [URLQueryItem(name: "q", value: prompt)]
+            if let url = link.url { openURL(url) }
+        } label: {
+            HStack(spacing: 12) {
+                Text(title).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 12)
+                Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
     }
 }
 

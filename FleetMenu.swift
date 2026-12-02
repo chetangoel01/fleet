@@ -91,38 +91,6 @@ func place(_ machine: Machine) -> String {
     return "\(machine.name), working over ssh from this Mac (ssh \(ssh))"
 }
 
-func cleanUpPrompt(_ machine: Machine) -> String {
-    """
-    Free up disk space on \(place(machine)).
-
-    Step 1, read-only: report free space per drive and the 15 largest reclaimable items with sizes (caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash).
-
-    Step 2: wait for me to pick. Delete nothing before I answer.
-
-    Never touch backups, Time Machine history, the Immich library or media folders. Afterwards report the space freed per drive.
-    """
-}
-
-func memoryPrompt(_ machine: Machine) -> String {
-    """
-    Check memory on \(place(machine)).
-
-    Report memory pressure, swap used and the 10 processes using the most memory, grouped by app. Say which are safe to quit or restart and what each would free.
-
-    Quit nothing until I pick. Leave containers, Syncthing, Caddy and Tailscale running.
-    """
-}
-
-func stoppedPrompt(_ container: String, _ machine: Machine) -> String {
-    """
-    The \(container) container on \(place(machine)) is not running.
-
-    Read its state and its last 100 log lines, and tell me the cause. If this has happened before, say what the earlier cause was.
-
-    Don't restart or change anything until I say so.
-    """
-}
-
 let syncPrompt = """
     Make the assistant setup the same on m5-macbook, mini and m1-server.
 
@@ -184,8 +152,8 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     for stopped in status.containers.items ?? [] where stopped.state != "running" {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))
     }
-    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(machine))))
-    groups.actions.append(Row(title: "Free Up Memory…", action: .claude(prompt: memoryPrompt(machine))))
+    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine)))))
+    groups.actions.append(Row(title: "Free Up Memory…", action: .claude(prompt: memoryPrompt(place(machine)))))
     if let outdated = status.brew.outdated, outdated > 0 {
         groups.actions.append(Row(title: "Upgrade \(outdated) Brew Package\(outdated == 1 ? "" : "s")",
                                   note: status.brew.names?.joined(separator: ", "),
@@ -355,7 +323,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: D
         if let items = status.containers.items, !items.isEmpty {
             let rows = (dockerHosts > 1 ? [.header(machine.name)] : []) + containerRows(items, on: machine)
             stopped += mine(items.filter { $0.state != "running" }.map {
-                Row(title: "Find Out Why \($0.name) Stopped…", action: .claude(prompt: stoppedPrompt($0.name, machine)))
+                Row(title: "Find Out Why \($0.name) Stopped…", action: .claude(prompt: stoppedPrompt($0.name, place(machine))))
             })
             services += mine(rows)
             containers += items.count

@@ -170,6 +170,42 @@ func fanProfile(_ cooling: Status.Cooling) -> String {
     return fanProfiles.first { Double($0.baseline) == cooling.baselineRpm && same(cooling.curve, $0.chip) && same(cooling.palmCurve, $0.palm) }?.name ?? "Custom"
 }
 
+// MARK: - Claude prompts
+
+/// What each app hands the Claude app as a new Code session's prompt, typed in and not sent. `place` says
+/// which Mac and how the session reaches it, which differs between a Mac and the iPhone.
+func cleanUpPrompt(_ place: String) -> String {
+    """
+    Free up disk space on \(place).
+
+    Step 1, read-only: report free space per drive and the 15 largest reclaimable items with sizes (caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash).
+
+    Step 2: wait for me to pick. Delete nothing before I answer.
+
+    Never touch backups, Time Machine history, the Immich library or media folders. Afterwards report the space freed per drive.
+    """
+}
+
+func memoryPrompt(_ place: String) -> String {
+    """
+    Check memory on \(place).
+
+    Report memory pressure, swap used and the 10 processes using the most memory, grouped by app. Say which are safe to quit or restart and what each would free.
+
+    Quit nothing until I pick. Leave containers, Syncthing, Caddy and Tailscale running.
+    """
+}
+
+func stoppedPrompt(_ container: String, _ place: String) -> String {
+    """
+    The \(container) container on \(place) is not running.
+
+    Read its state and its last 100 log lines, and tell me the cause. If this has happened before, say what the earlier cause was.
+
+    Don't restart or change anything until I say so.
+    """
+}
+
 enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
     case status(Status)
