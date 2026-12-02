@@ -90,7 +90,7 @@ struct Overview: View {
                         .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id } }
                         .accessibilityIdentifier(mac.machine.name)
                         // Beside the card's link, not in it, so a tap on a button does not open the page.
-                        .overlay(alignment: .topTrailing) { HStack(spacing: -10) { SleepButton(mac: mac); AwakeButton(mac: mac) } }
+                        .overlay(alignment: .topTrailing) { HStack(spacing: -10) { PowerButton(mac: mac); AwakeButton(mac: mac) } }
                     }
                 }
                 .animation(.snappy(duration: 0.25), value: macs.map(\.id))
@@ -293,9 +293,9 @@ struct AwakeButton: View {
     }
 }
 
-/// Sleep, on a Mac's card: one tap asks, and the answer says what it costs, since the phone cannot undo it.
-/// Only a helper from 0.3.4 on takes it.
-struct SleepButton: View {
+/// Sleep and Restart, on a Mac's card: one tap asks, and the answer says what Sleep costs, since the phone
+/// cannot undo it. Only a helper from 0.3.4 on takes Sleep, and from 0.3.5 Restart.
+struct PowerButton: View {
     var mac: Mac
     @Environment(Store.self) private var store
     @State private var asking = false
@@ -312,26 +312,28 @@ struct SleepButton: View {
     }
 
     var body: some View {
-        if store.commands(mac) {
+        // Sleep unless the Mac is set never to sleep, which refuses it; Restart from a helper that can.
+        let sleeps = mac.status?.awake.sleepDisabled != true, restarts = mac.status?.helper(atLeast: "0.3.5") == true
+        if store.commands(mac), sleeps || restarts {
             Button { asking = true } label: {
                 ZStack {
-                    if busy { ProgressView() } else { Image(systemName: "powersleep").foregroundStyle(.secondary) }
+                    if busy { ProgressView() } else { Image(systemName: "power").foregroundStyle(.secondary) }
                 }
                 .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(Pressable(scale: 0.88))
             .disabled(busy)
-            .confirmationDialog(mac.status?.helper(atLeast: "0.3.5") == true ? mac.machine.name : "Sleep \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
-                Button("Sleep") { power(restart: false) }
-                // From a helper that can: the Apple menu's Restart, which an app with unsaved changes can stop.
-                if mac.status?.helper(atLeast: "0.3.5") == true { Button("Restart") { power(restart: true) } }
+            .confirmationDialog(sleeps && restarts ? mac.machine.name : "\(sleeps ? "Sleep" : "Restart") \(mac.machine.name)?", isPresented: $asking, titleVisibility: .visible) {
+                if sleeps { Button("Sleep") { power(restart: false) } }
+                // The Apple menu's Restart, which an app with unsaved changes can stop.
+                if restarts { Button("Restart") { power(restart: true) } }
             } message: {
-                Text("Asleep, it stops answering until it is woken, which this iPhone cannot do.")
+                if sleeps { Text("Asleep, it stops answering until it is woken, which this iPhone cannot do.") }
             }
             .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
-            .accessibilityLabel("Sleep or Restart")
-            .accessibilityIdentifier("sleep \(mac.machine.name)")
+            .accessibilityLabel(sleeps && restarts ? "Sleep or Restart" : sleeps ? "Sleep" : "Restart")
+            .accessibilityIdentifier("power \(mac.machine.name)")
         }
     }
 }

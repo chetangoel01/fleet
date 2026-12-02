@@ -63,6 +63,7 @@ struct Status: Decodable {
         var state: String; var error: String?; var heldBy: [Holder]?
         var fleet: Kept?            // nil from a helper that cannot be told to keep its Mac awake
         var sleepAfterMin: Int?     // the Mac's own idle-sleep setting; 0 is never
+        var sleepDisabled: Bool?    // set never to sleep, so it refuses Sleep too; from 0.3.5
     }
     struct Kept: Decodable { var on: Bool; var until: Date? }
     struct Holder: Decodable { var process: String }

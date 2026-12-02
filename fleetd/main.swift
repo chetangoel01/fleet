@@ -16,6 +16,7 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 /// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
 var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
+var sleepTool = ["/usr/bin/pmset", "sleepnow"]     // --sleep-tool names a stand-in, for the check
 var restartTool = ["/usr/bin/osascript", "-e", "tell application \"System Events\" to restart"]   // --restart-tool names a stand-in, for the check
 var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
 var once = false
@@ -31,6 +32,7 @@ while let argument = arguments.next() {
     case "--docker-socket": dockerSocketOverride = arguments.next()
     case "--key-file": keyFile = arguments.next() ?? keyFile
     case "--apply-profile": applyProfile = [arguments.next() ?? ""]
+    case "--sleep-tool": sleepTool = [arguments.next() ?? ""]
     case "--restart-tool": restartTool = [arguments.next() ?? ""]
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
@@ -664,13 +666,17 @@ func fanCommand(_ target: String) -> (() -> Bool)? {
     }
 }
 
-/// Carries out "/power/sleep", the Apple menu's Sleep, and says whether the command was that. The Mac sleeps a
-/// second later, so the answer gets out first. A hold that keeps the Mac awake does not stop it: that is against
-/// sleeping when idle, and comes back when the Mac wakes.
-func sleepCommand(_ target: String) -> Bool {
-    guard target == "/power/sleep" else { return false }
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { _ = try? run("/usr/bin/pmset", ["sleepnow"], timeout: 10) }
-    return true
+/// "/power/sleep", the Apple menu's Sleep, as the work to do, or nil when the command is not that. The Mac sleeps a
+/// second after the work says it will, so the answer gets out first. A hold that keeps the Mac awake does not stop
+/// it: that is against sleeping when idle, and comes back when the Mac wakes. A Mac set never to sleep refuses,
+/// as macOS would: m1-server, on 2026-12-02, answered that it would sleep and stayed awake.
+func sleepCommand(_ target: String) -> (() -> Bool)? {
+    guard target == "/power/sleep" else { return nil }
+    return {
+        guard !sleepDisabled() else { return false }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { _ = try? run(sleepTool[0], Array(sleepTool.dropFirst()), timeout: 10) }
+        return true
+    }
 }
 
 /// "/power/restart" as the work to do, or nil when the command is not that. System Events is asked for a restart, as
@@ -776,7 +782,17 @@ func awake() -> [String: Any] {
     var result: [String: Any] = ["state": "ok", "held_by": Array(holders.prefix(8)), "fleet": fleet]
     if let settings = SCDynamicStoreCopyValue(nil, "State:/IOKit/PowerManagement/CurrentSettings" as CFString) as? [String: Any],
        let minutes = settings["System Sleep Timer"] as? Int { result["sleep_after_min"] = minutes }
+    if sleepDisabled() { result["sleep_disabled"] = true }
     return result
+}
+
+/// Whether this Mac is set never to sleep (`pmset disablesleep 1`, which Amphetamine sets for a closed lid): then
+/// macOS refuses Sleep from the Apple menu and from `pmset sleepnow` alike.
+func sleepDisabled() -> Bool {
+    let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+    guard root != 0 else { return false }
+    defer { IOObjectRelease(root) }
+    return IORegistryEntryCreateCFProperty(root, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool ?? false
 }
 
 /// CPU temperature and fan speeds, from Cooler's read-only probe where Cooler is installed.
@@ -1214,9 +1230,9 @@ func handle(_ connection: NWConnection) {
         } else if addressedHere, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
             // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
             answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
-        } else if let command, awakeCommand(command) || (keyed(lines) && sleepCommand(command)) {
+        } else if let command, awakeCommand(command) {
             answer("200 OK")
-        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) {
+        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
             DispatchQueue.global(qos: .utility).async {
                 let did = job()

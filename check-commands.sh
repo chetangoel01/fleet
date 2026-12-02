@@ -1,7 +1,11 @@
 #!/bin/zsh
 # Checks the helper's container command, start and restart, against a stand-in for the Docker engine on a
 # socket of its own, using a scratch copy of the helper on another port. No real container is touched.
-# Of the sleep command it checks only what is refused: a request the helper took would put this Mac to sleep.
+# The sleep command runs a stand-in that only writes down that it was asked: this Mac is not put to sleep. How it
+# could fail, each checked below: taken without the key; a Mac set never to sleep (`pmset disablesleep 1`, as
+# Amphetamine sets) saying it will sleep, which m1-server did on 2026-12-02. Which of the last two cases runs
+# depends on this Mac's own setting. A copy of the helper from before the stand-in refuses to start at its option, so
+# no check here reaches the real `pmset sleepnow`.
 #
 # How the key could fail, each checked below: a command taken with no key on this Mac, with a key file too short
 # to be one, with no key sent, with a wrong one, with part of the right one, or with the key in the address
@@ -48,8 +52,9 @@ engine=$!
 key=$(head -c 32 /dev/urandom | xxd -p -c 64)       # made here, for the scratch helper alone
 other=$(head -c 32 /dev/urandom | xxd -p -c 64)
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\necho asked >> "$0.given"' > $dir/restart; chmod +x $dir/restart
+cp $dir/restart $dir/sleep
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
-$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --restart-tool $dir/restart 2>/dev/null &
+$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart 2>/dev/null &
 helper=$!
 trap 'kill $helper $engine 2>/dev/null; rm -rf $dir' EXIT
 sleep 2
@@ -98,7 +103,13 @@ check "fans: Cooler refusing is not reported as done" "$(send $url/fans/cooler) 
 print -n $other > $dir/key
 check "a new key saved: the old one is refused and the new one taken, with no restart" "$(send $url/containers/web/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/restart) $(asked)" "404 200 /containers/aa11/start /containers/bb22/restart /containers/aa11/restart"
 print -n $key > $dir/key
-check "sleep: without the key, without the header, with Origin, as a GET and under another name, refused" "$(code -X POST -H 'X-Fleet: 1' $url/power/sleep) $(code -X POST -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Origin: http://example.com' $url/power/sleep) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Host: example.com' $url/power/sleep) $(send $url/power/off)" "404 404 404 404 404 404"
+sleeps() { [[ -e $dir/sleep.given ]] && wc -l < $dir/sleep.given | tr -d ' ' || print 0; }
+check "sleep: without the key, without the header, with Origin, as a GET and under another name, refused" "$(code -X POST -H 'X-Fleet: 1' $url/power/sleep) $(code -X POST -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Origin: http://example.com' $url/power/sleep) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/sleep) $(send -H 'Host: example.com' $url/power/sleep) $(send $url/power/off) $(sleeps)" "404 404 404 404 404 404 0"
+if pmset -g | grep -q 'SleepDisabled.*1'; then
+    check "sleep: this Mac is set never to sleep, so refused and not tried" "$(send $url/power/sleep) $(sleep 2; sleeps)" "502 0"
+else
+    check "sleep: with the key, asked for once" "$(send $url/power/sleep) $(sleep 2; sleeps)" "200 1"
+fi
 restarts() { [[ -e $dir/restart.given ]] && wc -l < $dir/restart.given | tr -d ' ' || print 0; }
 check "restart: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/power/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/power/restart) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/restart) $(send -H 'Origin: http://example.com' $url/power/restart) $(restarts)" "404 404 404 404 0"
 check "restart: with the key, asked for once" "$(send $url/power/restart) $(restarts)" "200 1"
