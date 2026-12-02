@@ -658,7 +658,7 @@ func fanCommand(_ target: String) -> (() -> Bool)? {
     guard name == "automatic" || profile != nil else { return nil }
     return {
         (try? run(applyProfile[0], Array(applyProfile.dropFirst()) + [profile == nil ? "automatic" : "curve"],
-                  input: Data((profile?.edit ?? "").utf8), mustSucceed: true, timeout: 15)) != nil
+                  input: Data((profile?.edit ?? "").utf8), mustSucceed: true, timeout: 18)) != nil
     }
 }
 

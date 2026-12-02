@@ -51,7 +51,7 @@ check "asked again: the key stays the same" "$(<"$dir/here/$file")" "$key"
 
 print -n other > "$dir/mini/$file"; touch $dir/off-mini
 said=$(run); status_=$?
-check "a Mac that is off: the script fails and names it, and the Mac that answers is still given the key" "$status_ ${said##*not saved on } $(<"$dir/m1-server/$file")" "1 mini. Choose Copy iPhone Key again once it answers. $key"
+check "a Mac that is off: the script fails and names it, and the Mac that answers is still given the key" "$status_ ${said##*not saved on } $(<"$dir/m1-server/$file")" "1 mini. Choose Copy iPhone Key again on this Mac once it answers. $key"
 check "the Mac that is off keeps what it had" "$(<"$dir/mini/$file")" "other"
 rm $dir/off-mini; run >/dev/null
 check "once it answers, it is given the key" "$(<"$dir/mini/$file")" "$key"

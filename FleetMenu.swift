@@ -108,7 +108,7 @@ let keyCommand: String = {
         for mac in \#(machines.compactMap(\.ssh).joined(separator: " ")); do
           ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes $mac \#(quoted(save)) < "$f" || missed+=($mac)
         done
-        (( $#missed == 0 )) || { print "The key was copied, but not saved on ${(j:, :)missed}. Choose Copy iPhone Key again once it answers."; exit 1 }
+        (( $#missed == 0 )) || { print "The key was copied, but not saved on ${(j:, :)missed}. Choose Copy iPhone Key again on this Mac once it answers."; exit 1 }
         """#
 }()
 
