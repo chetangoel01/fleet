@@ -187,6 +187,13 @@ final class Store {
         await refresh(named: mac.id)
         return worked
     }
+
+    /// Switches a Mac's fans to Automatic or to one of Cooler's profiles, by name, then asks that Mac again.
+    func fans(_ profile: String, on mac: Mac) async -> Bool {
+        let worked = await command(mac.machine, "fans/\(fanPath(profile))", key: key, timeout: 25)
+        await refresh(named: mac.id)
+        return worked
+    }
 }
 
 /// Running down: on battery, not charging, at 20% or less.

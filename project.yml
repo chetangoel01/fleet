@@ -100,6 +100,7 @@ targets:
     platform: macOS
     sources:
       - path: fleetd/main.swift      # top-level code has to be in a file with this name
+      - path: Shared/FanProfiles.swift   # the curves a fan command's names stand for
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleetd

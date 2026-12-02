@@ -125,8 +125,8 @@ private struct Readings: View {
                 if row.title == "Battery" && lowBattery(status) { row.level = .warn }
                 return row
             }
-            // The shared readings leave out a fan profile that can be switched, for the Mac app's own control.
-            + (status.cooling.flatMap { $0.state == "ok" && $0.switchable == true ? [Row(title: "Fan profile", value: fanProfile($0))] : nil } ?? [])
+        // The shared readings leave out a fan profile that can be switched, for each app's own control.
+        let fans = status.cooling.flatMap { $0.state == "ok" && $0.switchable == true ? $0 : nil }
         // The Mac's own problems; its stopped containers are red at the top of Services.
         let own = mac.found.filter { $0.subject == mac.machine.name }
         let containers = (status.containers.items ?? []).sorted { ($0.state == "running" ? 1 : 0) < ($1.state == "running" ? 1 : 0) }
@@ -150,8 +150,11 @@ private struct Readings: View {
 
         Instruments(status: status)
 
-        if !rows.isEmpty {
-            Panel { ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) } }
+        if !rows.isEmpty || fans != nil {
+            Panel {
+                ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) }
+                if let fans { FanLine(cooling: fans, mac: mac) }
+            }
         }
         if !groups.storage.isEmpty {
             // Each drive as a bar of what is used; the rows that are not drives (the last backup) as rows.
@@ -471,6 +474,49 @@ struct ContainerButton: View {
             .accessibilityLabel("\(up ? "Restart" : "Start") \(item.name)")
             // After a row that keeps its own margin: most of that margin is the button's.
             .padding(.leading, -12).padding(.trailing, 4)
+        }
+    }
+}
+
+/// The fan profile in force and, on a Mac that takes this iPhone's commands, a menu that switches it: Automatic
+/// and Cooler's own profiles, by name. The row turns once the Mac's next status shows the change.
+private struct FanLine: View {
+    var cooling: Status.Cooling
+    var mac: Mac
+    @Environment(Store.self) private var store
+    @State private var busy = false
+    @State private var outcome: Bool?
+
+    var body: some View {
+        let current = fanProfile(cooling)
+        if store.commands(mac) {
+            Menu {
+                Picker("Fan profile", selection: Binding(get: { current }, set: { name in
+                    busy = true
+                    outcome = nil
+                    Task {
+                        outcome = await store.fans(name, on: mac)
+                        busy = false
+                    }
+                })) {
+                    ForEach(["Automatic"] + fanProfiles.map(\.name), id: \.self) { Text($0) }
+                }
+            } label: {
+                HStack(spacing: 0) {
+                    Line(title: "Fan profile", value: current)
+                    ZStack {
+                        if busy { ProgressView() } else { Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
+                    }
+                    .frame(width: 20)
+                    .padding(.leading, -8).padding(.trailing, 14)
+                }
+                .contentShape(Rectangle())
+            }
+            .tint(.primary)
+            .disabled(busy)
+            .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
+        } else {
+            Line(title: "Fan profile", value: current)
         }
     }
 }

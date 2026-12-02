@@ -7,6 +7,11 @@
 # to be one, with no key sent, with a wrong one, with part of the right one, or with the key in the address
 # and not the header; an old key still taken after a new one is saved; the key itself readable in the status.
 #
+# The fan command runs a stand-in for Cooler's apply-profile, which only writes down what it was given: this
+# Mac's fans are not touched. How it could fail, each checked below: taken without the key; a name that is no
+# profile, or a curve of the caller's own, reaching Cooler; a name given another profile's curve; Automatic sent
+# as a curve; Cooler refusing and the helper saying it switched.
+#
 #   ./check-commands.sh                  the copy from ./build.sh
 #   ./check-commands.sh /path/to/fleetd  another copy
 set -uo pipefail
@@ -38,7 +43,8 @@ PY
 engine=$!
 key=$(head -c 32 /dev/urandom | xxd -p -c 64)       # made here, for the scratch helper alone
 other=$(head -c 32 /dev/urandom | xxd -p -c 64)
-$bin --port $port --docker-socket $sock --key-file $dir/key 2>/dev/null &
+print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
+$bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply 2>/dev/null &
 helper=$!
 trap 'kill $helper $engine 2>/dev/null; rm -rf $dir' EXIT
 sleep 2
@@ -69,6 +75,21 @@ check "only start and restart are commands" "$(send $url/containers/web/stop) $(
 check "a name the engine did not list is refused, and never sent to it" "$(send $url/containers/nosuch/start) $(send $url/containers/aa11/start) $(send --path-as-is "$url/containers/web/../db_1/start") $(send "$url/containers/web%2F..%2Fx/start") $(asked)" "502 502 404 502 nothing"
 check "start: the engine is asked by the container's id" "$(send $url/containers/web/start) $(asked)" "200 /containers/aa11/start"
 check "restart: the same, for a running one" "$(send $url/containers/db_1/restart) $(asked)" "200 /containers/aa11/start /containers/bb22/restart"
+
+# What the stand-in was given, a word each: "automatic", or "curve:" with the idle speed and how many points each curve has.
+fans() { [[ -e $dir/apply.given ]] && /usr/bin/python3 -I -c '
+import json, sys
+said = []
+for line in open(sys.argv[1]):
+    how, _, edit = line.rstrip("\n").partition("|")
+    said.append(how if not edit else "%s:%d:%d:%d" % (how, json.loads(edit)["baselineRPM"], len(json.loads(edit)["curve"]), len(json.loads(edit)["palmCurve"])))
+print(" ".join(said))' $dir/apply.given || print nothing; }
+check "fans: without the key, refused" "$(code -X POST -H 'X-Fleet: 1' $url/fans/quiet) $(fans)" "404 nothing"
+check "fans: a name that is no profile, and a curve of the caller's own, never reach Cooler" "$(send $url/fans/custom) $(send $url/fans/Quiet) $(send $url/fans/quiet/now) $(send $url/fans/) $(send -d '{"baselineRPM":0}' $url/fans/curve) $(send "$url/fans/quiet?baselineRPM=0") $(fans)" "404 404 404 404 404 404 nothing"
+check "fans: a profile's name gives Cooler that profile's curve" "$(send $url/fans/quiet) $(send $url/fans/max-cooling) $(fans)" "200 200 curve:1200:5:4 curve:1800:2:2"
+check "fans: Automatic is not a curve" "$(send $url/fans/automatic) $(fans)" "200 curve:1200:5:4 curve:1800:2:2 automatic"
+touch $dir/apply.refuses
+check "fans: Cooler refusing is not reported as done" "$(send $url/fans/cooler) $(fans)" "502 curve:1200:5:4 curve:1800:2:2 automatic"
 print -n $other > $dir/key
 check "a new key saved: the old one is refused and the new one taken, with no restart" "$(send $url/containers/web/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/restart) $(asked)" "404 200 /containers/aa11/start /containers/bb22/restart /containers/aa11/restart"
 print -n $key > $dir/key

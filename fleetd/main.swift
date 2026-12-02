@@ -16,6 +16,7 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 /// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
 var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
+var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
 var once = false
 var waking: String?
 var picturing = false
@@ -28,6 +29,7 @@ while let argument = arguments.next() {
     case "--port": port = UInt16(arguments.next() ?? "") ?? port
     case "--docker-socket": dockerSocketOverride = arguments.next()
     case "--key-file": keyFile = arguments.next() ?? keyFile
+    case "--apply-profile": applyProfile = [arguments.next() ?? ""]
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -77,16 +79,21 @@ func within<T>(_ seconds: Double, _ body: @escaping () -> T) -> T? {
 
 /// Runs a tool and returns what it printed. The tool is stopped at the deadline.
 func run(_ tool: String, _ toolArguments: [String], environment: [String: String] = [:],
-         includeErrors: Bool = false, timeout: Double) throws -> String {
+         includeErrors: Bool = false, input: Data? = nil, mustSucceed: Bool = false, timeout: Double) throws -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = toolArguments
     process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
     let output = Pipe()
-    process.standardInput = FileHandle.nullDevice
+    let entry = input.map { _ in Pipe() }
+    process.standardInput = entry ?? FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = includeErrors ? output : FileHandle.nullDevice
     try process.run()
+    if let entry, let input {    // a few hundred bytes at most, which the pipe holds whether or not the tool reads them
+        try? entry.fileHandleForWriting.write(contentsOf: input)
+        try? entry.fileHandleForWriting.close()
+    }
     counters.lock(); spawned += 1; counters.unlock()
 
     // The reader owns the pipe: it reads until the tool lets go of its end, then closes ours.
@@ -105,6 +112,10 @@ func run(_ tool: String, _ toolArguments: [String], environment: [String: String
         let pid = process.processIdentifier   // a tool that ignores the polite request is killed
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(pid, SIGKILL) } }
         throw Failure(message: "\(URL(fileURLWithPath: tool).lastPathComponent) timed out after \(Int(timeout)) s")
+    }
+    if mustSucceed {
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure(message: "\(URL(fileURLWithPath: tool).lastPathComponent) ended with status \(process.terminationStatus)") }
     }
     return String(decoding: box.value ?? Data(), as: UTF8.self)
 }
@@ -633,6 +644,21 @@ func containerCommand(_ target: String) -> (() -> Bool)? {
         // A restart waits for the container to stop: 10 seconds, unless it was made with another wait. With the
         // list before it, the answer is out before the 20 seconds a connection is given.
         return (try? unixRequest(socketPath: socketPath, path: "/containers/\(id)/\(action)", body: Data(), timeout: 15)) != nil
+    }
+}
+
+/// "/fans/automatic" or "/fans/<a profile's name>" as the work to do, or nil when the command is neither. The
+/// work says whether Cooler switched. Only a name comes from the request: the curve is the one this helper was
+/// built with (Shared/FanProfiles.swift), handed to Cooler's own root script, which checks it again before it
+/// touches the fans and which its sudo rule lets an admin run without a password.
+func fanCommand(_ target: String) -> (() -> Bool)? {
+    let prefix = "/fans/"
+    guard target.hasPrefix(prefix) else { return nil }
+    let name = target.dropFirst(prefix.count), profile = fanProfiles.first { fanPath($0.name) == name }
+    guard name == "automatic" || profile != nil else { return nil }
+    return {
+        (try? run(applyProfile[0], Array(applyProfile.dropFirst()) + [profile == nil ? "automatic" : "curve"],
+                  input: Data((profile?.edit ?? "").utf8), mustSucceed: true, timeout: 15)) != nil
     }
 }
 
@@ -1180,9 +1206,15 @@ func handle(_ connection: NWConnection) {
             answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
         } else if let command, awakeCommand(command) || (keyed(lines) && sleepCommand(command)) {
             answer("200 OK")
-        } else if let command, keyed(lines), let work = containerCommand(command) {
+        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
-            DispatchQueue.global(qos: .utility).async { answer(work() ? "200 OK" : "502 Bad Gateway") }
+            DispatchQueue.global(qos: .utility).async {
+                let did = job()
+                work.async {
+                    lastSnapshot = nil  // the next status shows the change, also one given up waiting for
+                    answer(did ? "200 OK" : "502 Bad Gateway")
+                }
+            }
         } else {
             answer("404 Not Found")
         }
