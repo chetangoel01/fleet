@@ -4,6 +4,7 @@
 // front (unless it asked in the last 5 seconds, since the helper would send the same snapshot) and
 // on a pull to refresh. The Macs are the ones added on the phone, by their names on the tailnet.
 
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -93,6 +94,35 @@ final class Store {
         saved = UserDefaults.standard.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Saved].self, from: $0) } ?? []
     }
 
+    /// The key the helpers' commands need, copied once from Fleet on a Mac. It is kept in this iPhone's Keychain
+    /// alone: in no backup, on no other device.
+    var key: String? = Store.keychain(nil) {
+        didSet { _ = Store.keychain(.some(key)) }
+    }
+
+    /// Whether this iPhone may send a Mac the commands that need the key: its helper takes them (0.3.4 on) and
+    /// holds the same key, which the mark in its status shows without the key being sent.
+    func commands(_ mac: Mac) -> Bool {
+        guard let key, let status = mac.status, status.helper(atLeast: "0.3.4"), let theirs = status.key else { return false }
+        return theirs == SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).
+    private static func keychain(_ change: String??) -> String? {
+        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.chetangoel.fleet.key"]
+        guard let change else {
+            var found: CFTypeRef?
+            SecItemCopyMatching(item.merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &found)
+            return (found as? Data).map { String(decoding: $0, as: UTF8.self) }
+        }
+        SecItemDelete(item as CFDictionary)
+        if let change {
+            SecItemAdd(item.merging([kSecValueData as String: Data(change.utf8),
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+        }
+        return change
+    }
+
     var macs: [Mac] {
         saved.map { Mac(saved: $0, fetched: answers[$0.name] ?? .waiting, pending: pending.contains($0.name)) }
     }
@@ -142,7 +172,7 @@ final class Store {
 
     /// Puts a Mac to sleep, then asks it again once it has had time to, so its card says it no longer answers.
     func sleep(_ mac: Mac) async -> Bool {
-        let worked = await command(mac.machine, "power/sleep")
+        let worked = await command(mac.machine, "power/sleep", key: key)
         if worked {
             try? await Task.sleep(for: .seconds(3))
             await refresh(named: mac.id)
@@ -153,7 +183,7 @@ final class Store {
     /// Starts or restarts a container on a Mac, then asks that Mac again, whatever the helper said: a restart
     /// it gave up waiting for may still have happened.
     func container(_ name: String, on mac: Mac, restart: Bool) async -> Bool {
-        let worked = await command(mac.machine, "containers/\(name)/\(restart ? "restart" : "start")", timeout: 25)
+        let worked = await command(mac.machine, "containers/\(name)/\(restart ? "restart" : "start")", key: key, timeout: 25)
         await refresh(named: mac.id)
         return worked
     }

@@ -8,6 +8,7 @@ import Foundation
 struct Status: Decodable {
     var host: String
     var build: String?              // the helper's version
+    var key: String?                // a mark of the key its commands need, from 0.3.4; nil while that Mac has none
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -235,11 +236,12 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 }
 
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
-func command(_ machine: Machine, _ path: String, timeout: Double = 6) async -> Bool {
+func command(_ machine: Machine, _ path: String, key: String? = nil, timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("1", forHTTPHeaderField: "X-Fleet")
+    if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
     request.timeoutInterval = timeout
     let answer = try? await URLSession.shared.data(for: request)
     return (answer?.1 as? HTTPURLResponse)?.statusCode == 200

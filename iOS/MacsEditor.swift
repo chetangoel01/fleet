@@ -6,6 +6,7 @@ struct MacsEditor: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var key = ""
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -55,6 +56,31 @@ struct MacsEditor: View {
                     Text("Add a Mac")
                 } footer: {
                     Text("Its Tailscale address (100.…) or full name, as the Tailscale app shows it. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                }
+                Section {
+                    if store.key == nil {
+                        // A plain field: a pasted key is taken and cleared before it is drawn, and a secure one brings up Passwords.
+                        TextField("Paste the key", text: $key)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.asciiCapable)
+                            .accessibilityIdentifier("key")
+                            .onChange(of: key) {
+                                let entered = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard entered.count == 64, entered.allSatisfy(\.isHexDigit) else { return }
+                                store.key = entered
+                                key = ""
+                                UIPasteboard.general.items = []     // the key does not stay on the clipboard
+                            }
+                    } else {
+                        let other = store.macs.filter { $0.status?.helper(atLeast: "0.3.4") == true && !store.commands($0) }.map(\.machine.name)
+                        LabeledContent("Saved", value: other.isEmpty ? "" : "not the key on " + other.formatted(.list(type: .and)))
+                        Button("Remove Key", role: .destructive) { store.key = nil }
+                    }
+                } header: {
+                    Text("Key")
+                } footer: {
+                    Text("Sleep, container and fan commands need it. Copy it on a Mac, from Fleet's menu: Copy iPhone Key.")
                 }
             }
             .navigationTitle("Macs")

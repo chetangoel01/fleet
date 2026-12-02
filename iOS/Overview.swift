@@ -303,7 +303,7 @@ struct SleepButton: View {
     @State private var outcome: Bool?
 
     var body: some View {
-        if mac.status?.helper(atLeast: "0.3.4") == true {
+        if store.commands(mac) {
             Button { asking = true } label: {
                 ZStack {
                     if busy { ProgressView() } else { Image(systemName: "powersleep").foregroundStyle(.secondary) }

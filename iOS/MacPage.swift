@@ -166,7 +166,7 @@ private struct Readings: View {
             Panel(title: "Tailscale", value: status.network?.tailscale ?? "") {
                 if tailnet.state == "unknown" { Line(unread("Connections", tailnet.error)) }
                 ForEach(tailnet.peers ?? [], id: \.name) { peer in
-                    Line(title: peer.name, value: peer.direct ? "Direct" : peer.active ? "\(peer.relay.uppercased()) relay" : "Idle")
+                    Line(title: peer.name, value: peer.direct ? "Direct" : peer.active ? (peer.relay.isEmpty ? "Relay" : "\(peer.relay.uppercased()) relay") : "Idle")
                 }
             }
         }
@@ -444,7 +444,7 @@ struct ContainerButton: View {
     @State private var outcome: Bool?
 
     var body: some View {
-        if mac.status?.helper(atLeast: "0.3.4") == true {
+        if store.commands(mac) {
             // One that is stopped is started; any other, a running one or one stuck restarting, is restarted.
             let up = !["exited", "created", "dead"].contains(item.state)
             Button {
