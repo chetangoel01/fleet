@@ -1,6 +1,7 @@
 // fleetd: answers "how is this Mac doing" as JSON on 127.0.0.1.
 // It reads nothing until asked, apart from one timer that counts processor and network use for
-// the last three hours' graphs. See README.md.
+// the last three hours' graphs and, on a Mac an iPhone has asked for alerts from, one that asks the
+// watched Macs whether they still answer. See README.md.
 
 import AppKit
 import CryptoKit
@@ -27,6 +28,12 @@ var backupTool = "/usr/bin/tmutil"                  // --backup-tool names a sta
 /// Where Fleet on this Mac keeps what waking each other Mac takes (FleetMenu.swift's `links`). `--links-file` names another, for the check.
 var linksFile = NSHomeDirectory() + "/Library/Preferences/com.chetangoel.fleet.plist"
 var wakePort: UInt16 = 9                            // "discard", where wake packets are sent by custom; --wake-port names another, for the check
+// Alerts: where this Mac's push key is looked for, in the file Apple gives it in (AuthKey_<key ID>.p8), and where an
+// iPhone's registration is kept. --push-folder names another folder, for the check.
+var pushFolder = NSHomeDirectory() + "/Library/Application Support/Fleet"
+var pushHost = "https://api.sandbox.push.apple.com"    // the service for an app installed from Xcode; --push-host names a stand-in, for the check
+var watchPort = 4791                                // where Tailscale forwards to each Mac's helper; --watch-port names another, for the check
+var watchEvery = 60.0                               // seconds between rounds; --watch-every names another, for the check
 var once = false
 var waking: String?
 var picturing = false
@@ -48,6 +55,10 @@ while let argument = arguments.next() {
     case "--backup-tool": backupTool = arguments.next() ?? backupTool
     case "--links-file": linksFile = arguments.next() ?? linksFile
     case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
+    case "--push-folder": pushFolder = arguments.next() ?? pushFolder
+    case "--push-host": pushHost = arguments.next() ?? pushHost
+    case "--watch-port": watchPort = Int(arguments.next() ?? "") ?? watchPort
+    case "--watch-every": watchEvery = Double(arguments.next() ?? "") ?? watchEvery
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -627,8 +638,11 @@ func keyed(_ lines: [String]) -> Bool {
 
 /// What the status says of the key, so an iPhone can tell that its own is this Mac's without sending it: the
 /// first eight characters of its SHA-256, from which the key cannot be worked out.
-func keyMark() -> String? {
-    commandKey().map { SHA256.hash(data: Data($0.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined() }
+func keyMark() -> String? { commandKey().map(mark) }
+
+/// The first eight characters of a secret's SHA-256: enough to tell whether two are the same, and nothing to work it out from.
+func mark(_ secret: String) -> String {
+    SHA256.hash(data: Data(secret.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
 }
 
 /// Carries out "/awake/on", "/awake/on?minutes=120" or "/awake/off", and says whether the command was one of them.
@@ -764,6 +778,144 @@ func wakeCommand(_ target: String) -> (() -> Bool)? {
     guard target.hasPrefix(prefix), let address = wakeable()[String(target.dropFirst(prefix.count))] else { return nil }
     return { wake(address) == nil }
 }
+
+// MARK: Alerts, sent to an iPhone through Apple's push service
+
+/// This Mac's push key and its ID, or nil when it has none. Read at each use, so a key saved a moment ago counts at once.
+func pushKey() -> (id: String, pem: String)? {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: pushFolder)) ?? []
+    guard let name = names.sorted().first(where: { $0.hasPrefix("AuthKey_") && $0.hasSuffix(".p8") }),
+          let pem = try? String(contentsOfFile: pushFolder + "/" + name, encoding: .utf8) else { return nil }
+    return (String(name.dropFirst(8).dropLast(3)), pem)
+}
+
+/// What an iPhone asked for: its device token, the app and team Apple knows it under, and the Macs to watch, each
+/// as "name@host": what the notification calls it, and where its helper is asked.
+struct Registration: Codable {
+    var token: String, topic: String, team: String
+    var watch: [String]
+}
+
+func registration() -> Registration? {
+    (try? Data(contentsOf: URL(fileURLWithPath: pushFolder + "/push.json"))).flatMap { try? JSONDecoder().decode(Registration.self, from: $0) }
+}
+
+/// "/push/register?token=…&topic=…&team=…&watch=name@host&watch=…" as the work to do, or nil on a Mac with no push
+/// key, which could never send, or when any part is not what it should be. A host is a plain name or address and
+/// nothing more, since the helper will ask it for its status every minute. The latest registration replaces the
+/// one before: one iPhone is told.
+func registerCommand(_ target: String) -> (() -> Bool)? {
+    guard let parts = URLComponents(string: target), parts.path == "/push/register", pushKey() != nil else { return nil }
+    let items = parts.queryItems ?? []
+    func one(_ name: String, _ pattern: String) -> String? {
+        let values = items.filter { $0.name == name }.compactMap(\.value)
+        return values.count == 1 && values[0].range(of: "^\(pattern)$", options: .regularExpression) != nil ? values[0] : nil
+    }
+    let watch = items.filter { $0.name == "watch" }.compactMap(\.value)
+    guard let token = one("token", "[0-9a-f]{64,200}"), let topic = one("topic", "[A-Za-z0-9.-]{1,155}"), let team = one("team", "[A-Z0-9]{10}"),
+          watch.count <= 16, watch.allSatisfy({ $0.range(of: "^[^@\\p{Cc}]{1,64}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}$", options: .regularExpression) != nil }) else { return nil }
+    return {
+        guard let data = try? JSONEncoder().encode(Registration(token: token, topic: topic, team: team, watch: watch.sorted())) else { return false }
+        return (try? data.write(to: URL(fileURLWithPath: pushFolder + "/push.json"), options: .atomic)) != nil
+    }
+}
+
+/// What the status says of alerts on a Mac that can send them: a mark of the iPhone's token and the Macs watched.
+func pushStatus() -> [String: Any]? {
+    guard pushKey() != nil else { return nil }
+    let registered = registration()
+    var result: [String: Any] = ["watching": registered?.watch ?? []]
+    if let token = registered?.token { result["device"] = mark(token) }
+    return result
+}
+
+let outward = URLSession(configuration: .ephemeral)
+
+/// The answer to a request, or nil when none came in time.
+func answer(to request: URLRequest, within seconds: Double) -> (code: Int, body: Data)? {
+    let box = Box<(code: Int, body: Data)>(), done = DispatchSemaphore(value: 0)
+    let task = outward.dataTask(with: request) { data, response, _ in
+        if let code = (response as? HTTPURLResponse)?.statusCode { box.value = (code, data ?? Data()) }
+        done.signal()
+    }
+    task.resume()
+    guard done.wait(timeout: .now() + seconds) == .success else { task.cancel(); return nil }
+    return box.value
+}
+
+// Everything below is touched on the watcher's queue alone.
+let watching = DispatchQueue(label: "fleetd.watching", qos: .utility)
+var missed: [String: Int] = [:]         // rounds in a row each watched Mac has not answered
+/// The Macs the iPhone has been told are not answering. Kept in a file, so a helper restarted during an outage,
+/// as every upgrade does, neither says it twice nor forgets to say the Mac is back.
+var alerted = Set((try? String(contentsOfFile: pushFolder + "/push-alerted", encoding: .utf8))?.split(separator: "\n").map(String.init) ?? [])
+var signedToken: (made: Date, with: String, text: String)?
+
+func base64url(_ data: Data) -> String {
+    data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+
+enum Sent { case taken, refused, failed }
+
+/// Sends the iPhone a notification. Apple wants each request signed by a token made with the push key, and the
+/// same token used for a while (one made more often than every 20 minutes is refused, one older than an hour too),
+/// so it is kept for 40 minutes. `refused` is Apple saying no for good, as for a token no iPhone has any more;
+/// `failed` is anything worth trying again.
+func notify(_ registered: Registration, key: (id: String, pem: String), title: String, body: String) -> Sent {
+    let with = key.id + registered.team
+    if signedToken.map({ $0.with != with || Date().timeIntervalSince($0.made) > 40 * 60 }) != false {
+        guard let signer = try? P256.Signing.PrivateKey(pemRepresentation: key.pem),
+              let head = try? JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": key.id]),
+              let claims = try? JSONSerialization.data(withJSONObject: ["iss": registered.team, "iat": Int(Date().timeIntervalSince1970)]),
+              let signature = try? signer.signature(for: Data((base64url(head) + "." + base64url(claims)).utf8)) else {
+            NSLog("fleetd: the push key in %@ is unreadable", pushFolder)
+            return .refused
+        }
+        signedToken = (Date(), with, base64url(head) + "." + base64url(claims) + "." + base64url(signature.rawRepresentation))
+    }
+    guard let signed = signedToken?.text, let url = URL(string: "\(pushHost)/3/device/\(registered.token)") else { return .refused }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("bearer " + signed, forHTTPHeaderField: "authorization")
+    request.setValue(registered.topic, forHTTPHeaderField: "apns-topic")
+    request.setValue("alert", forHTTPHeaderField: "apns-push-type")
+    request.setValue(String(Int(Date().timeIntervalSince1970) + 24 * 60 * 60), forHTTPHeaderField: "apns-expiration")  // an iPhone that is off gets it within a day
+    request.httpBody = try? JSONSerialization.data(withJSONObject: ["aps": ["alert": ["title": title, "body": body], "sound": "default"]])
+    guard let reply = answer(to: request, within: 10) else { return .failed }
+    if reply.code == 200 { return .taken }
+    NSLog("fleetd: Apple answered %d to a notification: %@", reply.code, String(decoding: reply.body.prefix(200), as: UTF8.self))
+    if reply.code == 403 { signedToken = nil }
+    return [400, 403, 410].contains(reply.code) ? .refused : .failed
+}
+
+/// One round: asks each watched Mac for its status and tells the iPhone of one that has not answered five rounds
+/// in a row, once, and again when it answers. Nothing is asked while this Mac's own Tailscale is not running,
+/// when every Mac would look gone. A notification Apple did not take is sent again next round.
+func watch() {
+    guard let key = pushKey(), let registered = registration(), !registered.watch.isEmpty,
+          (try? tailscaleStatus())?["BackendState"] as? String == "Running" else { return }
+    missed = missed.filter { registered.watch.contains($0.key) }
+    let before = alerted
+    alerted.formIntersection(registered.watch)
+    for entry in registered.watch {
+        let parts = entry.split(separator: "@").map(String.init)
+        guard parts.count == 2, let url = URL(string: "http://\(parts[1]):\(watchPort)/status") else { continue }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        if answer(to: request, within: 8)?.code == 200 {
+            missed[entry] = 0
+            if alerted.contains(entry), notify(registered, key: key, title: parts[0], body: "Answering again") != .failed { alerted.remove(entry) }
+        } else {
+            missed[entry, default: 0] += 1
+            if missed[entry, default: 0] >= 5, !alerted.contains(entry), notify(registered, key: key, title: parts[0], body: "Not answering") != .failed {
+                alerted.insert(entry)
+            }
+        }
+    }
+    if alerted != before { try? alerted.sorted().joined(separator: "\n").write(toFile: pushFolder + "/push-alerted", atomically: true, encoding: .utf8) }
+}
+
+let watcher = DispatchSource.makeTimerSource(queue: watching)
 
 /// The installer of the fan controller Fleet.app carries, when running it would change something:
 /// Cooler is not installed and could run this Mac's fans, or the installed copy is another version.
@@ -1268,6 +1420,7 @@ func status() -> [String: Any] {
     if screenLocked() { result["locked"] = true }
     let wakes = wakeable().keys.sorted()
     if !wakes.isEmpty { result["wakes"] = wakes }
+    if let push = pushStatus() { result["push"] = push }
     // Counted after the readings above, so the tools this status started are included.
     counters.lock(); let spawnedSoFar = spawned; counters.unlock()
     result["helper"] = ["requests": requests, "tools_run": spawnedSoFar,
@@ -1343,7 +1496,7 @@ func handle(_ connection: NWConnection) {
         } else if let command, awakeCommand(command) {
             answer("200 OK")
         } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
-                    ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) {
+                    ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? registerCommand(command) {
             // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
             DispatchQueue.global(qos: .utility).async {
                 let did = job()
@@ -1430,4 +1583,7 @@ listener.stateUpdateHandler = { state in
 }
 listener.start(queue: work)
 startTailscaleAfterStartUp()
+watcher.schedule(deadline: .now() + watchEvery, repeating: watchEvery)
+watcher.setEventHandler(handler: watch)
+watcher.resume()
 dispatchMain()

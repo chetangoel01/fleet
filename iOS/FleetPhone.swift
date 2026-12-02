@@ -7,18 +7,46 @@
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 @main
 struct FleetPhone: App {
     @State private var store = Store()
+    @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             Overview()
                 .environment(store)
-                .task(id: phase) { if phase == .active { await store.refresh(unlessWithin: 5) } }
+                .task(id: phase) {
+                    notifications.store = store
+                    if phase == .active {
+                        await store.refresh(unlessWithin: 5)
+                        await store.alerts()
+                    }
+                }
         }
+    }
+}
+
+/// Takes this iPhone's token for notifications, which iOS hands to an app delegate alone, and lets a notification
+/// show while Fleet is open, which iOS otherwise drops.
+final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    var store: Store?
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        store?.deviceToken = deviceToken.map { String(format: "%02x", $0) }.joined()
+        Task { await store?.register() }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
     }
 }
 
@@ -105,6 +133,42 @@ final class Store {
     func commands(_ mac: Mac) -> Bool {
         guard let key, let status = mac.status, status.helper(atLeast: "0.3.4"), let theirs = status.key else { return false }
         return theirs == SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// This iPhone's token for notifications, which iOS gives afresh at each launch once notifications are allowed.
+    @ObservationIgnored var deviceToken: String?
+    @ObservationIgnored private var askedToNotify = false
+
+    /// The Macs that can send this iPhone a notification: each holds a push key and takes this iPhone's commands.
+    private var senders: [Mac] { macs.filter { $0.status?.push != nil && commands($0) } }
+
+    /// Once a Mac can send notifications here, asks iOS for leave to show them, which iOS puts to the person once,
+    /// and for the token. With the token in hand, sees that each sender has it.
+    func alerts() async {
+        guard !senders.isEmpty else { return }
+        guard deviceToken == nil else { return await register() }
+        guard !askedToNotify else { return }
+        askedToNotify = true
+        if (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    /// Gives each sender this iPhone's token and the Macs to watch, the other Macs marked always on, unless its
+    /// status shows it has both already.
+    func register() async {
+        guard let deviceToken, let key, let topic = Bundle.main.bundleIdentifier,
+              let team = Bundle.main.object(forInfoDictionaryKey: "FleetTeam") as? String else { return }
+        let mark = SHA256.hash(data: Data(deviceToken.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        for mac in senders {
+            let watch = saved.filter { $0.alwaysOn && $0.name != mac.saved.name }.map { "\($0.machine.name)@\($0.name)" }.sorted()
+            guard let push = mac.status?.push, push.device != mark || push.watching != watch else { continue }
+            var parts = URLComponents()
+            parts.path = "push/register"
+            parts.queryItems = [URLQueryItem(name: "token", value: deviceToken), URLQueryItem(name: "topic", value: topic),
+                                URLQueryItem(name: "team", value: team)] + watch.map { URLQueryItem(name: "watch", value: $0) }
+            if let path = parts.string, await command(mac.machine, path, key: key) { await refresh(named: mac.id) }
+        }
     }
 
     /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).
