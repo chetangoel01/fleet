@@ -68,7 +68,7 @@ struct MacsEditor: View {
     }
 
     private func add(_ entered: String) {
-        store.saved.append(Saved(name: entered))
+        withAnimation { store.saved.append(Saved(name: entered)) }
         name = ""
         Task { await store.refresh() }
     }

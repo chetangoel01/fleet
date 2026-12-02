@@ -2,6 +2,7 @@
 // It reads nothing until asked, apart from one timer that counts processor and network use for
 // the last three hours' graphs. See README.md.
 
+import AppKit
 import Foundation
 import IOKit
 import IOKit.pwr_mgt
@@ -14,6 +15,7 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 var once = false
 var waking: String?
+var picturing = false
 /// The release this helper came from, which Xcode writes into the binary from project.yml.
 let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
 
@@ -24,6 +26,7 @@ while let argument = arguments.next() {
     case "--docker-socket": dockerSocketOverride = arguments.next()
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
+    case "--picture": picturing = true
     default:
         FileHandle.standardError.write(Data("fleetd: unknown argument \(argument)\n".utf8))
         exit(2)
@@ -1054,6 +1057,20 @@ func status() -> [String: Any] {
 
 var lastSnapshot: (at: Date, body: Data)?
 
+/// This Mac's picture as macOS draws it, for its model and case colour: the one Finder shows, as a PNG.
+/// An iPhone has no such pictures of Macs, so Fleet for iPhone asks for this one. Drawing it leaves about
+/// 4 MB behind in the process that does, so a copy of the helper started for that alone draws it
+/// ("fleetd --picture", below), on the first request, and this one keeps only the PNG.
+var drawnPicture: Data?
+func picture() -> Data? {
+    // A copy that failed prints nothing, and nothing must not be sent as a picture to keep for a year.
+    if drawnPicture == nil, let printed = try? run(executable, ["--picture"], timeout: 10),
+       let png = Data(base64Encoded: printed), !png.isEmpty {
+        drawnPicture = png
+    }
+    return drawnPicture
+}
+
 /// Requests closer than 5 s apart share one snapshot.
 func snapshot() -> Data {
     if let lastSnapshot, Date().timeIntervalSince(lastSnapshot.at) < 5 { return lastSnapshot.body }
@@ -1092,14 +1109,20 @@ func handle(_ connection: NWConnection) {
         }
         var code = "404 Not Found"
         var body = Data("{}".utf8)
+        var kind = "application/json"
         if addressedHere, lines.first?.hasPrefix("GET /status ") == true {
             requests += 1
             code = "200 OK"
             body = snapshot()
+        } else if addressedHere, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
+            // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
+            code = "200 OK"
+            body = png
+            kind = "image/png\r\nCache-Control: max-age=31536000"
         } else if addressedHere, awakeCommand(lines) {
             code = "200 OK"
         }
-        let head = "HTTP/1.1 \(code)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 }
@@ -1111,6 +1134,18 @@ if let waking {
         FileHandle.standardError.write(Data("fleetd: \(problem)\n".utf8))
         exit(1)
     }
+    exit(0)
+}
+
+// "fleetd --picture" prints this Mac's picture, a PNG 1024 pixels square in base64, and leaves.
+if picturing {
+    let drawing = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    guard let drawing, let image = NSImage(named: NSImage.computerName) else { exit(1) }
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: drawing)
+    image.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+    guard let png = drawing.representation(using: .png, properties: [:]) else { exit(1) }
+    FileHandle.standardOutput.write(png.base64EncodedData())
     exit(0)
 }
 

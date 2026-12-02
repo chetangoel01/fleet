@@ -37,12 +37,12 @@ final class FleetPhoneUITests: XCTestCase {
         keep("editor")
         app.navigationBars.buttons["Done"].tap()        // the keyboard has a Done key too
 
-        // Both awake Macs answer with a CPU meter; mini, offline, says so once its 6-second wait is up.
+        // Both awake Macs answer with a CPU figure; mini, offline, says so once its 6-second wait is up.
         // Cards by their identifier: a row for a stopped container names its Mac too, and comes first.
         let m1 = app.buttons["m1-server"]
         XCTAssertTrue(m1.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'CPU'")).firstMatch.waitForExistence(timeout: 10))
-        // Said once, on its own card, which folds to its name.
+        // Said once, on its own card.
         let nowhere = app.buttons["fleet-test-nowhere"]
         XCTAssertTrue(nowhere.staticTexts["Not answering"].waitForExistence(timeout: 10))
         _ = app.staticTexts["Not answering"].waitForExistence(timeout: 10)

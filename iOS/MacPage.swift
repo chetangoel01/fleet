@@ -1,6 +1,7 @@
-// One Mac: its name as the title, Keep Awake in the bar, its picture, model, macOS and uptime, then what needs attention, rings
-// and history for what changes most, every other reading as a row, its drives, its containers and its
-// scheduled jobs. A Mac that does not answer says why and when it last did, with Try Again.
+// One Mac: its name as the title, Keep Awake in the bar, its picture over its model, macOS and uptime, then what
+// needs attention, CPU, memory and network now and over the last three hours, every other reading as a row,
+// its drives, its containers and its scheduled jobs. A Mac that does not answer says why and when it last
+// did, with Try Again.
 
 import Charts
 import SwiftUI
@@ -24,7 +25,7 @@ struct MacPage: View {
                 // Why it did not answer, which tells a Mac that is off from a helper that is not running or a
                 // wrong name, and when it last did.
                 ContentUnavailableView {
-                    Label("Not answering", systemImage: symbol(mac.model))
+                    Label { Text("Not answering") } icon: { Picture(mac: mac, width: 200, off: true) }
                 } description: {
                     Text([failure, mac.saved.seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }]
                         .compactMap { $0 }.joined(separator: " "))
@@ -40,10 +41,11 @@ struct MacPage: View {
                 ProgressView()
             }
         }
+        .animation(.easeOut(duration: 0.25), value: mac?.status == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Backdrop())
+        .background(Color(.systemGroupedBackground))
         .navigationTitle(mac?.machine.name ?? name)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let mac, mac.status?.awake.fleet != nil {
                 ToolbarItem(placement: .topBarTrailing) { AwakeMenu(mac: mac) }
@@ -93,12 +95,11 @@ private struct AwakeMenu: View {
 
     private func hold(_ minutes: Int?) {
         busy = true
-        wanted = minutes != nil
+        outcome = nil
+        withAnimation(.snappy(duration: 0.25)) { wanted = minutes != nil }
         Task {
             outcome = await store.hold(mac, minutes: minutes)
-            wanted = nil
-            busy = false
-            outcome = nil
+            withAnimation(.snappy(duration: 0.25)) { wanted = nil; busy = false }
         }
     }
 }
@@ -110,14 +111,14 @@ private struct Readings: View {
     var body: some View {
         let now = Date()
         let groups = readings(status, on: mac.machine, now: now)
-        // The rings and the title already say uptime, CPU and memory; a row stays when it has no ring,
-        // since that is when it says why. A battery running down is orange, as the Mac's dot is.
+        // The header and the tiles already say uptime, CPU, memory, swap and the network; what is left of the CPU's
+        // row is the fans, while they turn. A battery running down is orange, as on its card.
         let rows = (groups.now + groups.more)
-            .filter { !($0.title == "Up" || ($0.title == "Memory" && status.memory.usedPct != nil)) }
+            .filter { !["Up", "Swap"].contains($0.title) && !($0.title == "Memory" && status.memory.usedPct != nil)
+                && !($0.title == "Network" && status.network?.downBps != nil) }
             .compactMap { row -> Row? in
                 var row = row
                 if row.title == "CPU" && status.cpu?.usagePct != nil {
-                    // The ring says how busy and how hot; what is left is the fans, while they turn.
                     let fans = Int(status.thermal.fansRpm?.max() ?? 0)
                     return fans > 0 ? Row(title: "Fans", value: "\(fans) rpm") : nil
                 }
@@ -130,45 +131,36 @@ private struct Readings: View {
         let jobs = jobRows(status, on: mac.machine, now: now)
 
         // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime.
-        HStack(spacing: 14) {
-            MacArt(model: mac.model, history: status.history?.points?.filter { $0.count == 5 } ?? [])
-            VStack(alignment: .leading, spacing: 2) {
-                Text(modelName(mac.model) ?? "Mac").font(.headline).lineLimit(2)
-                Text([status.hardware?.os.map { "macOS \($0)" }, status.uptimeS.map { "up \(span($0))" }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(.secondary)
+        VStack(spacing: 3) {
+            Picture(mac: mac, width: 230)
+            Text(modelName(mac.model) ?? "Mac").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+            Text([status.hardware?.os.map { "macOS \($0)" }, status.uptimeS.map { "up \(span($0))" }]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline).foregroundStyle(.secondary)
+            if !own.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(own.enumerated()), id: \.offset) { _, problem in ProblemLabel(problem: problem) }
+                }
+                .padding(.top, 10)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
 
-        if !own.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(own.enumerated()), id: \.offset) { _, problem in ProblemLabel(problem: problem) }
-            }
-            .padding(.horizontal, 16)
+        Instruments(status: status)
+
+        if !rows.isEmpty {
+            Panel { ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) } }
         }
-
-        Instrument(status: status)
-
-        Panel(title: "Now", symbol: "gauge.with.dots.needle.67percent") { ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) } }
         if !groups.storage.isEmpty {
             // Each drive as a bar of what is used; the rows that are not drives (the last backup) as rows.
             let disks = status.disks.items ?? []
-            Panel(title: "Storage", symbol: "internaldrive.fill") {
-                ForEach(disks, id: \.name) { disk in
-                    HStack(spacing: 12) {
-                        IconTile(icon: status.timeMachine.destinations?.contains(disk.name) == true
-                                 ? Icon("clock.arrow.trianglehead.counterclockwise.rotate.90", .gray) : Icon("internaldrive.fill", .gray))
-                        DriveBar(disk: disk, low: status.lowDisks.contains { $0.name == disk.name })
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                }
+            Panel(title: "Storage") {
+                ForEach(disks, id: \.name) { disk in DriveLine(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }) }
                 ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { Line($1) }
             }
         }
         if !containers.isEmpty {
-            Panel(title: "Services", symbol: "square.grid.2x2.fill") {
+            Panel(title: "Services", inset: 56) {
                 ForEach(containers, id: \.name) { ContainerLine(item: $0, host: mac.id, icon: icon(for: $0, among: containers)) }
             }
         }
@@ -188,192 +180,177 @@ private extension Readings {
     }
 }
 
-/// CPU and memory as rings with the cores beside them, and the helper's history of them below: one
-/// instrument, so one card. The drives are in Storage.
-private struct Instrument: View {
+/// What changes most, now and over the helper's last three hours: CPU across the page, with a bar per core
+/// and a chart, then memory and the network side by side. A finger on the CPU chart reads that minute on all
+/// three, in place of now, with a tick as it lands and at each quarter hour it crosses.
+private struct Instruments: View {
     var status: Status
+    @State private var picked: Date?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let points = status.history?.points?.filter { $0.count == 5 } ?? []
+        let points = history(status)
+        let at = picked.flatMap { picked in
+            points.min { abs($0[0] - picked.timeIntervalSince1970) < abs($1[0] - picked.timeIntervalSince1970) }
+        }
         let hot = (status.thermal.cpuC ?? 0) >= 90
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 0) {
-                if let cpu = status.cpu?.usagePct {
-                    ring("CPU", Double(cpu), hot: hot, under: status.thermal.cpuC.map { "\(Int($0.rounded()))°" })
+        let tight = (status.memory.freePct ?? 100) < 10
+        let color = hot ? Color.orange : .accentColor
+        VStack(spacing: 12) {
+            if let cpu = status.cpu?.usagePct {
+                Tile(title: "CPU", note: at.map { Date(timeIntervalSince1970: $0[0]).formatted(date: .omitted, time: .shortened) }) {
+                    HStack(alignment: .lastTextBaseline, spacing: 8) {
+                        Figure(value: "\(at.map { Int($0[1]) } ?? cpu)%", hot: hot && at == nil)
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cpu)
+                        if at == nil, let heat = status.thermal.cpuC {
+                            Text("\(Int(heat.rounded()))°").font(.title3).foregroundStyle(hot ? Color.orange : .secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 12)
+                        if let cores = status.cpu?.coresPct, cores.count > 1 { Cores(cores: cores, hot: hot) }
+                    }
+                    .padding(.horizontal, 16)
+                    if points.count > 1 {
+                        Chart {
+                            ForEach(points, id: \.[0]) { point in
+                                let time = Date(timeIntervalSince1970: point[0])
+                                AreaMark(x: .value("Time", time), y: .value("CPU", point[1]))
+                                    .foregroundStyle(LinearGradient(colors: [color.opacity(0.28), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                                    .interpolationMethod(.monotone)
+                                LineMark(x: .value("Time", time), y: .value("CPU", point[1]))
+                                    .foregroundStyle(color)
+                                    .interpolationMethod(.monotone)
+                                    .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            }
+                            if let at { RuleMark(x: .value("Time", Date(timeIntervalSince1970: at[0]))).foregroundStyle(.secondary) }
+                        }
+                        .chartYScale(domain: 0...100)
+                        .chartYAxis {
+                            AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
+                                AxisGridLine().foregroundStyle(.quaternary)
+                                AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%").font(.caption2).monospacedDigit() }
+                            }
+                        }
+                        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+                        .chartXSelection(value: $picked)
+                        .frame(height: 120)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 14)
+                    }
                 }
+            }
+            HStack(alignment: .top, spacing: 12) {
                 if let used = status.memory.usedPct {
-                    ring("Memory", used, hot: (status.memory.freePct ?? 100) < 10,
-                         under: status.memory.swapUsedMb.flatMap { $0 >= 100 ? "\(megabytes($0)) swap" : nil })
+                    Tile(title: "Memory") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Figure(value: "\(Int((at?[2] ?? used).rounded()))%", hot: tight && at == nil)
+                                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: used)
+                            // A line either way, so the two tiles' charts start level.
+                            Text(status.memory.swapUsedMb.flatMap { $0 >= 100 ? "\(megabytes($0)) swap" : nil } ?? " ")
+                                .font(.footnote).foregroundStyle(tight ? Color.orange : .secondary).monospacedDigit()
+                        }
+                        .padding(.horizontal, 16)
+                        if points.count > 1 { Trend(points: points, column: 2, hot: tight).frame(height: 44).padding(.top, 8) }
+                    }
                 }
-                if let cores = status.cpu?.coresPct, cores.count > 1 {
-                    Cores(cores: cores, hot: hot).frame(maxWidth: .infinity)
+                if let network = status.network, let down = network.downBps, let up = network.upBps {
+                    Tile(title: "Network") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Figure(value: "↓ " + rate(at?[3] ?? down))
+                                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: down)
+                            Text("↑ " + rate(at?[4] ?? up)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        .padding(.horizontal, 16)
+                        if points.count > 1 {
+                            Trend(points: points, column: 3, top: points.map { $0[3] }.max() ?? 1).frame(height: 44).padding(.top, 8)
+                        }
+                    }
                 }
             }
-            .padding(.vertical, 18)
-            .padding(.horizontal, 8)
-            if points.count > 1 {
-                Divider().padding(.leading, 16)
-                History(points: points, memory: status.memory.usedPct != nil)
-            }
         }
-        .frame(maxWidth: .infinity)
-        .surface()
-    }
-
-    private func ring(_ title: String, _ percent: Double, hot: Bool, under: String?) -> some View {
-        VStack(spacing: 4) {
-            Gauge(title: title, percent: percent, hot: hot, size: 72)
-            Text(under ?? " ").font(.caption).foregroundStyle(hot ? Color.orange : .secondary).monospacedDigit()
-        }
-        .frame(maxWidth: .infinity)
+        .sensoryFeedback(.selection, trigger: at.map { Int($0[0]) / 900 }) { _, new in new != nil }
     }
 }
 
-/// How busy each core is, as bars the height of a ring: a glance tells one stuck process from a busy Mac.
+/// One instrument: what it is in small, then its figure and chart, which may run to the tile's edges.
+private struct Tile<Content: View>: View {
+    var title: String
+    var note: String? = nil        // beside the title: the minute being read
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if let note { Text(note).font(.subheadline).foregroundStyle(.secondary).monospacedDigit() }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            content
+        }
+        .padding(.bottom, 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .surface()
+    }
+}
+
+/// A tile's reading, large. A hot one is orange.
+private struct Figure: View {
+    var value: String
+    var hot = false
+
+    var body: some View {
+        reading(value, unit: .title3, hot: hot)
+            .font(.system(.title, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(hot ? Color.orange : .primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .contentTransition(.numericText())
+    }
+}
+
+/// How busy each core is, as bars beside the CPU's figure: a glance tells one stuck process from a busy Mac.
 private struct Cores: View {
     var cores: [Int]
     var hot = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(Array(cores.enumerated()), id: \.offset) { _, busy in
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(.quaternary)
-                        .overlay(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(hot ? Color.orange : .accentColor)
-                                .frame(height: max(2, 72 * Double(min(max(busy, 0), 100)) / 100))
-                        }
-                        .frame(minWidth: 2, maxWidth: 6)
-                }
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(Array(cores.enumerated()), id: \.offset) { _, busy in
+                Capsule().fill(.quaternary)
+                    .overlay(alignment: .bottom) {
+                        Capsule().fill(hot ? Color.orange : .accentColor)
+                            .frame(height: 30 * Double(min(max(busy, 0), 100)) / 100)
+                    }
+                    .frame(width: 3)
             }
-            .frame(height: 72)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: cores)
-            Text("Cores").font(.footnote).foregroundStyle(hot ? Color.orange : .primary)
         }
-        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cores)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cores")
         .accessibilityValue(cores.map { "\($0)%" }.joined(separator: ", "))
     }
 }
 
-/// The helper's recent history, a point a minute: CPU and memory, then the network, each titled by its key.
-/// A finger on either chart reads that minute on both, in place of the keys, with a tick as it crosses each
-/// minute. Memory and Up are grey: the slow or small line that gives the other its context. Both charts label
-/// their top line in the same width, so their plots line up and the finger is at one minute on both.
-private struct History: View {
-    var points: [[Double]]
-    var memory: Bool
-    @State private var picked: Date?
+/// A drive: its name, what is free and a bar of what is used, orange when it is low.
+private struct DriveLine: View {
+    var disk: Status.Disk
+    var low: Bool
 
     var body: some View {
-        let nearest = picked.flatMap { picked in
-            points.min { abs($0[0] - picked.timeIntervalSince1970) < abs($1[0] - picked.timeIntervalSince1970) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(disk.name).lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(gigabytes(disk.freeGb)) free").monospacedDigit().foregroundStyle(low ? .orange : .secondary)
+            }
+            ProgressView(value: min(max(1 - disk.freeGb / max(disk.totalGb, 1), 0), 1)).tint(low ? .orange : .accentColor)
         }
-        let peak = max(points.map { max($0[3], $0[4]) }.max() ?? 0, 1)
-        VStack(alignment: .leading, spacing: 10) {
-            Caption {
-                if let nearest {
-                    Text(Date(timeIntervalSince1970: nearest[0]).formatted(date: .omitted, time: .shortened)).fontWeight(.semibold)
-                    Text("CPU \(Int(nearest[1]))%").foregroundStyle(Color.accentColor)
-                    if memory { Text("Memory \(Int(nearest[2]))%").foregroundStyle(.secondary) }
-                } else {
-                    key("CPU", Color.accentColor)
-                    if memory { key("Memory", Color.secondary) }
-                }
-            }
-            Chart {
-                ForEach(points, id: \.[0]) { point in
-                    AreaMark(x: .value("Time", time(point)), y: .value("CPU", point[1]))
-                        .foregroundStyle(LinearGradient(colors: [Color.accentColor.opacity(0.18), Color.accentColor.opacity(0)],
-                                                        startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Time", time(point)), y: .value("CPU", point[1]), series: .value("Reading", "CPU"))
-                        .foregroundStyle(Color.accentColor)
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5))
-                    if memory {
-                        LineMark(x: .value("Time", time(point)), y: .value("Memory", point[2]), series: .value("Reading", "Memory"))
-                            .foregroundStyle(Color.secondary)
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5))
-                    }
-                }
-                if let nearest { RuleMark(x: .value("Time", time(nearest))).foregroundStyle(.tertiary) }
-            }
-            .chartYScale(domain: 0...100)
-            .chartYAxis { axis(values: [0, 50, 100]) { "\(Int($0))%" } }
-            .chartXAxis(.hidden)
-            .chartXSelection(value: $picked)
-            .frame(height: 110)
-
-            Caption {
-                if let nearest {
-                    Text("↓ \(rate(nearest[3]))").foregroundStyle(Color.accentColor)
-                    Text("↑ \(rate(nearest[4]))").foregroundStyle(.secondary)
-                } else {
-                    key("Down", Color.accentColor)
-                    key("Up", Color.secondary)
-                }
-            }
-            .padding(.top, 6)
-            Chart {
-                ForEach(points, id: \.[0]) { point in
-                    AreaMark(x: .value("Time", time(point)), y: .value("Down", point[3]))
-                        .foregroundStyle(Color.accentColor.opacity(0.25))
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Time", time(point)), y: .value("Down", point[3]), series: .value("Way", "Down"))
-                        .foregroundStyle(Color.accentColor)
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5))
-                    LineMark(x: .value("Time", time(point)), y: .value("Up", point[4]), series: .value("Way", "Up"))
-                        .foregroundStyle(Color.secondary)
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1))
-                }
-                if let nearest { RuleMark(x: .value("Time", time(nearest))).foregroundStyle(.tertiary) }
-            }
-            .chartYScale(domain: 0...peak)
-            .chartYAxis { axis(values: [0, peak / 2, peak]) { $0 == peak ? rate($0) : "" } }
-            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
-            .chartXSelection(value: $picked)
-            .frame(height: 90)
-        }
-        .padding(16)
-        .sensoryFeedback(.selection, trigger: nearest?[0])
-    }
-
-    /// Grid lines with labels in one fixed width, so both charts' plots are the same width.
-    private func axis(values: [Double], label: @escaping (Double) -> String) -> some AxisContent {
-        AxisMarks(position: .trailing, values: values) { value in
-            AxisGridLine().foregroundStyle(.quaternary)
-            AxisValueLabel {
-                Text(value.as(Double.self).map(label) ?? "")
-                    .font(.caption2).monospacedDigit()
-                    .frame(width: 62, alignment: .leading)
-            }
-        }
-    }
-
-    private func key(_ title: String, _ color: Color) -> some View {
-        HStack(spacing: 4) { Circle().fill(color).frame(width: 6, height: 6); Text(title).foregroundStyle(.secondary) }
-    }
-
-    private func time(_ point: [Double]) -> Date { Date(timeIntervalSince1970: point[0]) }
-}
-
-/// A chart's title line: its key, or the picked minute's readings. One height either way, so the charts do
-/// not move under the finger.
-private struct Caption<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        HStack(spacing: 12) { content; Spacer(minLength: 0) }
-            .font(.caption)
-            .monospacedDigit()
-            .lineLimit(1)
-            .frame(height: 16)
+        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 }
 
@@ -420,9 +397,7 @@ private struct JobPanels: View {
             else if !groups.isEmpty { groups[groups.count - 1].1.append(row) }
         }
         ForEach(groups, id: \.0) { title, items in
-            Panel(title: title, symbol: "clock.fill") {
-                ForEach(Array(items.enumerated()), id: \.offset) { Line($1, icon: Icon($1.level == .warn ? "exclamationmark.triangle.fill" : "clock", .cyan)) }
-            }
+            Panel(title: title) { ForEach(Array(items.enumerated()), id: \.offset) { Line($1) } }
         }
     }
 }

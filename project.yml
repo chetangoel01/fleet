@@ -7,7 +7,7 @@ options:
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
-    MARKETING_VERSION: 0.3.2
+    MARKETING_VERSION: 0.3.3
     CURRENT_PROJECT_VERSION: 1
     ARCHS: arm64
     DEVELOPMENT_TEAM: P48VDW72LU
@@ -75,7 +75,6 @@ targets:
         PRODUCT_NAME: Fleet
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleet.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_HARDENED_RUNTIME: NO
         SWIFT_VERSION: "6.0"

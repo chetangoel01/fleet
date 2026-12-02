@@ -14,10 +14,8 @@ struct FleetPhone: App {
 
     var body: some Scene {
         WindowGroup {
-            // Dark only: the graphite shelf, the lit card edges and the drawn aluminium Macs are made for a dark screen.
             Overview()
                 .environment(store)
-                .preferredColorScheme(.dark)
                 .task(id: phase) { if phase == .active { await store.refresh(unlessWithin: 5) } }
         }
     }
@@ -59,6 +57,8 @@ struct Mac: Identifiable {
     var machine: Machine { saved.machine }
     var status: Status? { if case .status(let status) = fetched { status } else { nil } }
     var failure: String? { if case .failed(let reason) = fetched { reason } else { nil } }
+    /// Where its helper sends its picture from (0.3.3 on): the one macOS draws for that model and case colour.
+    var picture: URL? { URL(string: "picture", relativeTo: machine.url) }
     /// The model code, from this answer or the last one.
     var model: String? { status?.hardware?.model ?? saved.model }
     var found: [Problem] { status.map { problems($0, on: machine, now: Date()) } ?? [] }
