@@ -225,6 +225,7 @@ struct ServiceIcon: View {
     var name: String
     var url: URL?
     var size: CGFloat = 22
+    var symbol: String? = nil       // in place of the one its name suggests, for what is not a service (a shelf of downloads)
     @State private var image: UIImage?
     @Environment(\.displayScale) private var displayScale
 
@@ -242,7 +243,7 @@ struct ServiceIcon: View {
                         .background(.white)
                 }
             } else {
-                Image(systemName: serviceSymbol(name))
+                Image(systemName: symbol ?? serviceSymbol(name))
                     .font(.system(size: size * 0.46, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
