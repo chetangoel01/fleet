@@ -19,9 +19,10 @@ import SystemConfiguration
 
 // The status, the warnings and the readings are in Shared/FleetStatus.swift, which the iPhone app builds too.
 
-/// The Macs shown, in menu order. The one this runs on is asked over loopback; the others by
-/// name over the tailnet, where Tailscale forwards port 4791 to their helper
+/// The Macs shown, in menu order. The one this runs on is asked over loopback; the others by their
+/// Tailscale address, where Tailscale forwards port 4791 to their helper
 /// (`tailscale serve --bg --tcp 4791 tcp://127.0.0.1:4790` on each; 4790 itself is the helper's).
+/// Addresses, not names: a Mac whose Tailscale DNS is off (mini, 2026-12-03) cannot look the names up.
 let machines: [Machine] = {
     // "--status FILE" shows one saved status in place of the three Macs, as a server, for states that are rare live.
     if let flag = CommandLine.arguments.firstIndex(of: "--status"), let file = CommandLine.arguments.dropFirst(flag + 1).first {
@@ -29,13 +30,47 @@ let machines: [Machine] = {
     }
     // Either of this Mac's names will do: macOS can add " (2)" to the computer name by itself, as it did on m1-server.
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
+    let addresses = tailnetAddresses()
     return ["m1-server", "mini", "m5-macbook"].map { name in
         here.contains(name)
             ? Machine(name: name, url: URL(string: "http://127.0.0.1:4790/status")!, server: name == "m1-server")
-            : Machine(name: name, url: URL(string: "http://\(name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
+            : Machine(name: name, url: URL(string: "http://\(addresses[name] ?? name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
                       sleeps: name != "m1-server", server: name == "m1-server")
     }
 }()
+
+/// Each tailnet device's Tailscale address by the first part of its name, from Tailscale's own tool on this Mac,
+/// read once at launch. A Mac missing from it (Tailscale off, or not installed) is asked by name.
+func tailnetAddresses() -> [String: String] {
+    // The app on m5-macbook, Homebrew's tool on m1-server and mini.
+    guard let tool = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale"]
+        .first(where: FileManager.default.isExecutableFile(atPath:)) else { return [:] }
+    let process = Process(), output = Pipe()
+    process.executableURL = URL(fileURLWithPath: tool)
+    process.arguments = ["status", "--json"]
+    process.environment = ["TAILSCALE_BE_CLI": "1"]     // started without a terminal, the app's binary takes itself for the app
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return [:] }
+    // A Tailscale that does not answer must not hold up the menu: after 3 seconds the Macs are asked by name.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if process.isRunning { process.terminate() } }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    let peers = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["Peer"] as? [String: [String: Any]] ?? [:]
+    var addresses: [String: String] = [:]
+    for peer in peers.values {
+        guard let name = (peer["DNSName"] as? String)?.split(separator: ".").first,
+              let address = (peer["TailscaleIPs"] as? [String])?.first(where: { $0.contains(".") }) else { continue }
+        addresses[String(name)] = address
+    }
+    return addresses
+}
+
+extension Machine {
+    /// Where the browser and Screen Sharing reach another Mac: its Tailscale address, as for its helper. Nil for this Mac.
+    var address: String? { ssh == nil ? nil : url.host }
+}
 
 extension Action {
     /// The icon drawn before a row that does this.
@@ -147,7 +182,7 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     let kept = status.awake.fleet, backup = status.timeMachine
 
     if let ssh = machine.ssh {
-        groups.quick.append(Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(ssh)")!)))
+        groups.quick.append(Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)))
         groups.quick.append(Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)")))
     }
     if let kept {
@@ -262,7 +297,7 @@ func reach(_ machine: Machine, online: Bool?) -> [Row] {
         return [Row(title: "Reconnect Tailscale", symbol: "network",
                     action: .terminal(command: "print 'On \(machine.name), over its own network (ssh \(lan))'\nssh -t \(lan) '\(tailscaleUp)'"))]
     }
-    var rows = [Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(ssh)")!)),
+    var rows = [Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)),
                 Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)"))]
     if online == true {
         // The dollar sign is escaped so the user number is worked out on that Mac.
@@ -293,7 +328,7 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
         let up = item.state == "running"
         // Only for another Mac: here it would be a raw localhost address. 6881 is the torrent
         // port, which no browser can open.
-        let address = up ? machine.ssh.flatMap { host in item.ports?.first { $0 != 6881 }.map { "\(host):\($0)" } } : nil
+        let address = up ? machine.address.flatMap { host in item.ports?.first { $0 != 6881 }.map { "\(host):\($0)" } } : nil
         return Row(title: item.name, value: address ?? (up ? "" : item.state), level: up ? nil : .bad, dot: up ? .ok : .bad,
                    note: item.status,
                    extras: [Row(title: up ? "Restart" : "Start", action: .run("\(up ? "Restart" : "Start") \(item.name)", command: quietly(machine, "docker \(up ? "restart" : "start") \(item.name)"))),
@@ -357,7 +392,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: D
             downloads += mine(items.map { Row(title: $0.name, value: progress($0)) })
             active += items.count
             speed += items.reduce(0) { $0 + $1.bytesPerS }
-            qbittorrent = machine.ssh.flatMap { URL(string: "http://\($0):8080") }
+            qbittorrent = machine.address.flatMap { URL(string: "http://\($0):8080") }
         } else if status.downloads?.state == "unknown" {
             downloads += mine([unread("Downloads", status.downloads?.error)])
         }
