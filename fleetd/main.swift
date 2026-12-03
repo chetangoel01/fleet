@@ -30,6 +30,10 @@ var backupTool = "/usr/bin/tmutil"                  // --backup-tool names a sta
 /// Where Fleet on this Mac keeps what waking each other Mac takes (FleetMenu.swift's `links`). `--links-file` names another, for the check.
 var linksFile = NSHomeDirectory() + "/Library/Preferences/com.chetangoel.fleet.plist"
 var wakePort: UInt16 = 9                            // "discard", where wake packets are sent by custom; --wake-port names another, for the check
+/// What loginwindow tells every app when a logout or restart is stopped by an app that would not quit (the app's
+/// bundle ID is the notice's object), and when that logout is cancelled. `--logout-notices` puts a prefix of the
+/// check's own in place of `com.apple`, so the check never sends Apple's own notices.
+var logoutNotices = "com.apple"
 var once = false
 var waking: String?
 var picturing = false
@@ -51,6 +55,7 @@ while let argument = arguments.next() {
     case "--backup-tool": backupTool = arguments.next() ?? backupTool
     case "--links-file": linksFile = arguments.next() ?? linksFile
     case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
+    case "--logout-notices": logoutNotices = arguments.next() ?? logoutNotices
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -1272,6 +1277,7 @@ func status() -> [String: Any] {
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
     if screenLocked() { result["locked"] = true }
+    if let app = stoppedBy.value { result["restart_stopped_by"] = app }
     let wakes = wakeable().keys.sorted()
     if !wakes.isEmpty { result["wakes"] = wakes }
     // Counted after the readings above, so the tools this status started are included.
@@ -1284,6 +1290,8 @@ func status() -> [String: Any] {
 }
 
 var lastSnapshot: (at: Date, body: Data)?
+/// The app that stopped the last restart or logout, until it is cancelled (see the logout notices below).
+let stoppedBy = Box<String>()
 
 /// This Mac's picture as macOS draws it, for its model and case colour: the one Finder shows, as a PNG.
 /// An iPhone has no such pictures of Macs, so Fleet for iPhone asks for this one. Drawing it leaves about
@@ -1440,6 +1448,22 @@ func leaveIfReplaced() {
     }
     exit(1)  // launchd starts the helper again after a failure, outside a logout
 }
+
+// A restart (or logout) an app would not quit for is not over: loginwindow shows a message on the Mac and waits,
+// and until someone answers it launchd starts no job that ends (see leaveIfReplaced). The status names the app, so
+// the iPhone can say what stopped the restart. A helper started after the message went up does not know of it.
+Thread {
+    let notices = DistributedNotificationCenter.default()
+    notices.addObserver(forName: Notification.Name(logoutNotices + ".logoutInterrupted"), object: nil, queue: nil) { notice in
+        let id = notice.object as? String ?? ""
+        let name = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName
+        work.async { stoppedBy.value = name ?? (id.isEmpty ? "an app" : id); lastSnapshot = nil }
+    }
+    notices.addObserver(forName: Notification.Name(logoutNotices + ".logoutCancelled"), object: nil, queue: nil) { _ in
+        work.async { stoppedBy.value = nil; lastSnapshot = nil }
+    }
+    RunLoop.current.run()
+}.start()
 
 sampler.schedule(deadline: .now(), repeating: 20, leeway: .seconds(2))
 sampler.setEventHandler { sample(); holdOrRelease(); leaveIfReplaced() }
