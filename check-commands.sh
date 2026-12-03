@@ -58,11 +58,13 @@ import json, os, socketserver, sys
 LIST = [{"Id": "aa11", "Names": ["/web"], "State": "exited", "Status": "Exited (1) 2 hours ago", "Ports": []},
         {"Id": "bb22", "Names": ["/db_1"], "State": "running", "Status": "Up 3 days", "Ports": [{"PublicPort": 5432}]},
         {"Id": "cc33", "Names": ["/qbittorrent"], "State": "running", "Status": "Up 3 days", "Ports": []}]
-# Three unfinished downloads, one paused, and one whose id is none qBittorrent gives, which must reach no command; a 5 MB/s cap.
+# Three unfinished downloads, one paused, and one whose id is none qBittorrent gives, which must reach no command; a
+# media selector's probe, which is neither shown nor paused; a 5 MB/s cap.
 QBT = {"torrents": [
     {"hash": "a" * 40, "name": "Some.Movie", "progress": 0.43, "dlspeed": 2100000, "eta": 742, "state": "downloading", "category": "radarr", "size": 4000000000},
     {"hash": "b" * 64, "name": "Some.Show", "progress": 0.07, "dlspeed": 0, "eta": 8640000, "state": "stoppedDL", "category": "tv-sonarr"},
-    {"hash": "c|d&limit=0", "name": "Odd", "progress": 0.5, "dlspeed": 0, "eta": 8640000, "state": "queuedDL", "category": ""}],
+    {"hash": "c|d&limit=0", "name": "Odd", "progress": 0.5, "dlspeed": 0, "eta": 8640000, "state": "queuedDL", "category": ""},
+    {"hash": "e" * 40, "name": "Probe", "progress": 0.01, "dlspeed": 0, "eta": 8640000, "state": "downloading", "category": "selector-probe"}],
     "transfer": {"dl_info_speed": 2100000, "dl_rate_limit": 4999168}}
 EXECS, EXITS = {}, {}
 class H(socketserver.StreamRequestHandler):

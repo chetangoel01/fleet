@@ -1,6 +1,6 @@
 // The downloads, under the cards: what m1-server's menu in SwiftBar shows, on the phone. Each Mac's unfinished
-// downloads, sorted into movies, TV and books by the category qBittorrent holds them under, then what Radarr,
-// Sonarr and Readarr have downloaded and not yet imported. On a Mac that takes this iPhone's commands the title
+// downloads, sorted into movies, TV, books and audiobooks by the category qBittorrent holds them under, then what
+// Radarr and Sonarr have downloaded and not yet imported. On a Mac that takes this iPhone's commands the title
 // has Pause All or Resume All, and the speed cap.
 
 import SwiftUI

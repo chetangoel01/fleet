@@ -373,7 +373,9 @@ func askQBittorrent() throws -> (torrents: [[String: Any]], transfer: [String: A
           let torrents = answer["torrents"] as? [[String: Any]] else {
         throw Failure(message: "qBittorrent did not answer with a list")
     }
-    return (torrents, answer["transfer"] as? [String: Any])
+    // The media selector on m1-server adds probe downloads under `selector-probe` and removes them itself; its
+    // SwiftBar menu leaves them out, and so do the status and Pause All.
+    return (torrents.filter { $0["category"] as? String != "selector-probe" }, answer["transfer"] as? [String: Any])
 }
 
 /// qBittorrent's state for an unfinished download, in fewer words. qBittorrent 5 says stopped where 4 said paused.
@@ -434,9 +436,9 @@ func downloads(_ containers: [String: Any]) -> [String: Any] {
 /// The apps whose queues say what is waiting to be imported: each container's name, the port it listens on by
 /// default and its interface's version. The app's own settings, read inside its container, give the port, the URL
 /// base and the API key, which never leaves the container.
-let importers = [("radarr", 7878, "v3"), ("sonarr", 8989, "v3"), ("readarr", 8787, "v1")]
+let importers = [("radarr", 7878, "v3"), ("sonarr", 8989, "v3")]
 
-/// What Radarr, Sonarr and Readarr have downloaded and not yet imported: waiting, importing, blocked (it needs a
+/// What Radarr and Sonarr have downloaded and not yet imported: waiting, importing, blocked (it needs a
 /// person, such as a release that matched nothing) or failed, with the app's first reason. A path in a reason is
 /// left out, as the Syncthing reading leaves out paths. Read at most every 30 s (`slowImports`): a queue changes
 /// slowly, and each app is one more command run in a container.

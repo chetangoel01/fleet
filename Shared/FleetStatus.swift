@@ -77,7 +77,7 @@ struct Status: Decodable {
     struct Brew: Decodable { var state: String; var error: String?; var outdated: Int?; var names: [String]? }
     /// qBittorrent's unfinished downloads. A helper newer than 0.4.1 also sends the speed of all of them, the download limit in force
     /// (`capBytesPerS`, 0 for none; a helper that reports it takes the downloads commands), whether all are paused,
-    /// and what Radarr, Sonarr and Readarr have yet to import.
+    /// and what Radarr and Sonarr have yet to import.
     struct Downloads: Decodable {
         var state: String; var error: String?; var items: [Download]?
         var paused: Bool?; var bytesPerS: Double?; var capBytesPerS: Double?; var imports: Imports?
@@ -345,15 +345,17 @@ func progress(_ download: Status.Download) -> String {
     return "\(download.pct)% · \(span(seconds))"
 }
 
-/// The shelf a download is on, by the category qBittorrent holds it under (the one Radarr, Sonarr or Readarr gave
-/// it, such as "movies", "radarr" or "tv-sonarr"), with its SF Symbol and its place in the list.
+/// The shelf a download is on, by the category qBittorrent holds it under, with its SF Symbol and its place in the
+/// list. The categories are m1-server's (2026-12-03): Radarr's, Sonarr's, and Shelfmark's two for books, whose
+/// icons are the SwiftBar menu's.
 func shelf(_ download: Status.Download) -> (title: String, symbol: String, order: Int) {
-    let category = (download.category ?? "").lowercased()
-    let has = { (words: [String]) in words.contains { category.contains($0) } }
-    if has(["movie", "film", "radarr"]) { return ("Movies", "film", 0) }
-    if has(["tv", "show", "series", "sonarr"]) { return ("TV", "tv", 1) }
-    if has(["book", "readarr", "shelf"]) { return ("Books", "book", 2) }
-    return ("Other", "arrow.down.circle", 3)
+    switch download.category ?? "" {
+    case "radarr": ("Movies", "film", 0)
+    case "tv-sonarr": ("TV", "tv", 1)
+    case "books": ("Books", "book", 2)
+    case "audiobooks": ("Audiobooks", "headphones", 3)
+    default: ("Other", "arrow.down.circle", 4)
+    }
 }
 
 /// What an app's queue says of a download it has not imported, as a few words.
