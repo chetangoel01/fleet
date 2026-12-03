@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>FleetTeam</key>
 	<string>$(DEVELOPMENT_TEAM)</string>
+	<key>FleetWatcher</key>
+	<string>raspberrypi</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

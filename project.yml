@@ -7,7 +7,7 @@ options:
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
-    MARKETING_VERSION: 0.4.0
+    MARKETING_VERSION: 0.4.1
     CURRENT_PROJECT_VERSION: 1
     ARCHS: arm64
     DEVELOPMENT_TEAM: P48VDW72LU
@@ -72,6 +72,8 @@ targets:
           NSAllowsArbitraryLoads: true
         # Apple's push service knows the app by its team, which a Mac needs to send it a notification.
         FleetTeam: $(DEVELOPMENT_TEAM)
+        # The always-on machine that watches the Macs and sends the notifications (pi/fleet-watch.py).
+        FleetWatcher: raspberrypi
     # Notifications through Apple's push service, in its development environment: the app is installed from Xcode.
     entitlements:
       path: iOS/Fleet.entitlements

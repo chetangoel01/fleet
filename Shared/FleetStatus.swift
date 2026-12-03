@@ -11,7 +11,6 @@ struct Status: Decodable {
     var key: String?                // a mark of the key its commands need, from 0.3.4; nil while that Mac has none
     var locked: Bool?               // its screen is locked, from 0.3.7
     var wakes: [String]?            // the Macs it can send the wake packet to, by name, from 0.3.7
-    var push: Push?                 // it can send an iPhone notifications, from 0.3.8: it holds a push key
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -101,7 +100,7 @@ struct Status: Decodable {
     struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
     struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
     /// A mark of the iPhone it tells, and the Macs it watches for that iPhone, each as "name@host".
-    struct Push: Decodable { var device: String?; var watching: [String] }
+    struct Push: Decodable { var device: String?; var watching: [String] }     // what fleet-watch on the Pi holds
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
     struct Syncthing: Decodable { var state: String; var error: String?; var folders: [Folder]?; var devices: [Device]? }
     struct Folder: Decodable {

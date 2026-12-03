@@ -155,14 +155,25 @@ final class Store {
     @ObservationIgnored var deviceToken: String?
     @ObservationIgnored private var askedToNotify = false
 
-    /// The Macs that can send this iPhone a notification: each holds a push key and takes this iPhone's commands.
-    private var senders: [Mac] { macs.filter { $0.status?.push != nil && commands($0) } }
+    /// The always-on machine that watches the Macs and sends this iPhone notifications: the Raspberry Pi, named by
+    /// FleetWatcher in Info.plist. Its fleet-watch answers on the same port as the helpers.
+    private var watcher: URL? {
+        (Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String).flatMap { URL(string: "http://\($0):4791/") }
+    }
 
-    /// Once a Mac can send notifications here, asks iOS for leave to show them, which iOS puts to the person once,
-    /// and for the token. With the token in hand, sees that each sender has it.
+    /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
+    private func watching() async -> Status.Push? {
+        struct Answer: Decodable { var push: Status.Push? }
+        guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }),
+              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4)) else { return nil }
+        return (try? JSONDecoder().decode(Answer.self, from: data))?.push
+    }
+
+    /// Once the watcher can send notifications, asks iOS for leave to show them, which iOS puts to the person once,
+    /// and for the token. With the token in hand, sees that the watcher has it.
     func alerts() async {
-        guard !senders.isEmpty else { return }
-        guard deviceToken == nil else { return await register() }
+        guard let push = await watching() else { return }
+        guard deviceToken == nil else { return await register(push) }
         guard !askedToNotify else { return }
         askedToNotify = true
         if (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true {
@@ -170,21 +181,24 @@ final class Store {
         }
     }
 
-    /// Gives each sender this iPhone's token and the Macs to watch, the other Macs marked always on, unless its
-    /// status shows it has both already.
-    func register() async {
-        guard let deviceToken, let key, let topic = Bundle.main.bundleIdentifier,
+    /// Gives the watcher this iPhone's token and the Macs marked always on, unless it has both already.
+    func register(_ known: Status.Push? = nil) async {
+        guard let deviceToken, let watcher, let topic = Bundle.main.bundleIdentifier,
               let team = Bundle.main.object(forInfoDictionaryKey: "FleetTeam") as? String else { return }
+        var push = known
+        if push == nil { push = await watching() }
+        guard let push else { return }
         let mark = SHA256.hash(data: Data(deviceToken.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-        for mac in senders {
-            let watch = saved.filter { $0.alwaysOn && $0.name != mac.saved.name }.map { "\($0.machine.name)@\($0.name)" }.sorted()
-            guard let push = mac.status?.push, push.device != mark || push.watching != watch else { continue }
-            var parts = URLComponents()
-            parts.path = "push/register"
-            parts.queryItems = [URLQueryItem(name: "token", value: deviceToken), URLQueryItem(name: "topic", value: topic),
-                                URLQueryItem(name: "team", value: team)] + watch.map { URLQueryItem(name: "watch", value: $0) }
-            if let path = parts.string, await command(mac.machine, path, key: key) { await refresh(named: mac.id) }
-        }
+        let watch = saved.filter(\.alwaysOn).map { "\($0.machine.name)@\($0.name)" }.sorted()
+        guard push.device != mark || push.watching != watch else { return }
+        var parts = URLComponents()
+        parts.path = "push/register"
+        parts.queryItems = [URLQueryItem(name: "token", value: deviceToken), URLQueryItem(name: "topic", value: topic),
+                            URLQueryItem(name: "team", value: team)] + watch.map { URLQueryItem(name: "watch", value: $0) }
+        guard let url = parts.string.flatMap({ URL(string: $0, relativeTo: watcher) }) else { return }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.httpMethod = "POST"
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).

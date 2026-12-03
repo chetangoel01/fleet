@@ -1,0 +1,15 @@
+# Install on the Pi: sudo cp fleet-watch.service /etc/systemd/system/ && sudo systemctl enable --now fleet-watch
+[Unit]
+Description=Fleet watcher: tells the iPhone when a Mac stops answering
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+User=chetan
+ExecStart=/usr/bin/python3 /home/chetan/fleet-watch/fleet-watch.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,149 @@
+#!/bin/bash
+# Checks fleet-watch.py against stand-ins for the Macs, Apple's push service and Tailscale. Run it where the watcher
+# runs (the Pi): it needs python3 with cryptography and curl. Nothing real is contacted and no real key is used.
+#
+# What can go wrong, and the case that shows it doesn't:
+#  - a Mac that answers gets a notification anyway                      -> "an answering Mac: nothing sent"
+#  - a short outage is reported                                          -> "four missed rounds: nothing sent"
+#  - a real outage is missed, or reported twice                          -> "five missed rounds: one Not answering", "still down: no repeat"
+#  - the return is missed                                                -> "back: one Answering again"
+#  - a restart during an outage repeats or forgets the alert             -> "restarted while down: no repeat, then Answering again"
+#  - the Pi's own Tailscale going down looks like every Mac going down   -> "Pi off the tailnet: nothing asked, nothing sent"
+#  - the token Apple gets is not a valid ES256 signature                 -> "Apple's stand-in accepts the signature"
+#  - the signed token shows up on a command line                         -> "the token is never in curl's arguments"
+#  - short names don't resolve, since the Pi runs without Tailscale DNS  -> every case: Macs are named by short name only
+#  - bad registrations are stored                                        -> "a bad registration is refused"
+#  - Macs dropped from the registration are still asked                  -> "register again with one Mac: the other is not asked"
+#  - no push key: the Pi claims it can send                              -> "no key: no push in status, register refused"
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$work"' EXIT
+mkdir -p "$work/keys" "$work/state"
+failures=0
+check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; failures=$((failures + 1)); fi; }
+
+python3 - "$work" <<'EOF'
+import sys
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import serialization
+k = ec.generate_private_key(ec.SECP256R1())
+open(sys.argv[1] + "/keys/AuthKey_TESTKEY123.p8", "wb").write(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+open(sys.argv[1] + "/public.pem", "wb").write(k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+EOF
+
+# Stand-ins: Macs on 127.0.0.2 and 127.0.0.3 answer while "$work/up-<ip>" exists; Apple logs each notification.
+cat > "$work/stand.py" <<'EOF'
+import base64, json, os, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+work = sys.argv[1]
+public = serialization.load_pem_public_key(open(work + "/public.pem", "rb").read())
+class Mac(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ip = self.server.server_address[0]
+        open(work + "/asked", "a").write(ip + "\n")
+        if os.path.exists(work + "/up-" + ip):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+        else:
+            self.send_response(503); self.end_headers()
+    def log_message(self, *a): pass
+class Apple(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        head, claims, sig = self.headers["authorization"].split(" ")[1].split(".")
+        pad = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+        raw = pad(sig)
+        try:
+            public.verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")), f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
+            valid = json.loads(pad(head))["kid"] == "TESTKEY123" and json.loads(pad(claims))["iss"] == "ABCDE12345"
+        except Exception:
+            valid = False
+        alert = body["aps"]["alert"]
+        open(work + "/sent", "a").write(f"{alert['title']}|{alert['body']}|{'valid' if valid else 'invalid'}|{self.headers['apns-topic']}\n")
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+for ip in ("127.0.0.2", "127.0.0.3"):
+    threading.Thread(target=ThreadingHTTPServer((ip, 4787), Mac).serve_forever, daemon=True).start()
+ThreadingHTTPServer(("127.0.0.1", 4788), Apple).serve_forever()
+EOF
+python3 "$work/stand.py" "$work" &
+
+# Tailscale stand-in: running unless "$work/ts-down" exists; knows the two Macs by short name only.
+cat > "$work/tailscale" <<EOF
+#!/bin/bash
+state=Running; [ -e "$work/ts-down" ] && state=Stopped
+echo '{"BackendState":"'\$state'","Self":{"TailscaleIPs":["127.0.0.1"]},"Peer":{"a":{"HostName":"macone","DNSName":"macone.example.ts.net.","TailscaleIPs":["127.0.0.2"]},"b":{"HostName":"mactwo","DNSName":"mactwo.example.ts.net.","TailscaleIPs":["127.0.0.3"]}}}'
+EOF
+chmod +x "$work/tailscale"
+
+# Records every curl the watcher runs, so the arguments can be searched for the token.
+mkdir "$work/bin"
+cat > "$work/bin/curl" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "$work/curl-args"
+exec /usr/bin/curl "\$@"
+EOF
+chmod +x "$work/bin/curl"
+
+start() {
+    PATH="$work/bin:$PATH" python3 "$here/fleet-watch.py" --listen 127.0.0.1 --port 4789 --key-folder "$work/keys" --state-folder "$work/state" \
+        --push-host http://127.0.0.1:4788 --mac-port 4787 --every 1 --misses 5 --tailscale "$work/tailscale" 2>>"$work/log" &
+    watcher=$!
+    for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4789/status && return; sleep 0.1; done
+}
+rounds() { : > "$work/asked"; local want=$(( $1 * 2 )); for _ in $(seq 200); do [ "$(wc -l < "$work/asked")" -ge "$want" ] && return; sleep 0.05; done; }
+sent() { grep -c "$1" "$work/sent" 2>/dev/null || true; }
+token=$(printf 'ab%.0s' $(seq 32))
+touch "$work/sent" "$work/asked" "$work/up-127.0.0.2" "$work/up-127.0.0.3"
+sleep 0.5
+
+mv "$work/keys" "$work/keys-away"; mkdir "$work/keys"
+start
+check "no key: no push in status, register refused" \
+    '! curl -s http://127.0.0.1:4789/status | grep -q push && [ "$(curl -s -o /dev/null -w %{http_code} -X POST "http://127.0.0.1:4789/push/register?token=$token&topic=t.x&team=ABCDE12345")" = 404 ]'
+kill $watcher; wait $watcher 2>/dev/null; rmdir "$work/keys"; mv "$work/keys-away" "$work/keys"
+
+start
+check "a bad registration is refused" \
+    '[ "$(curl -s -o /dev/null -w %{http_code} -X POST "http://127.0.0.1:4789/push/register?token=XYZ&topic=t.x&team=ABCDE12345&watch=One@macone")" = 400 ]'
+curl -s -X POST "http://127.0.0.1:4789/push/register?token=$token&topic=com.example.app&team=ABCDE12345&watch=One@macone&watch=Two@mactwo" >/dev/null
+check "status shows the device and the Macs watched" \
+    'curl -s http://127.0.0.1:4789/status | grep -q "\"watching\": \[\"One@macone\", \"Two@mactwo\"\]" && curl -s http://127.0.0.1:4789/status | grep -q "\"device\": \"$(printf %s "$token" | sha256sum | cut -c1-8)\""'
+
+rounds 3
+check "an answering Mac: nothing sent" '[ "$(wc -l < "$work/sent")" -eq 0 ]'
+
+rm "$work/up-127.0.0.2"
+rounds 4
+check "four missed rounds: nothing sent" '[ "$(sent "One|Not answering")" -eq 0 ]'
+rounds 2
+check "five missed rounds: one Not answering" '[ "$(sent "One|Not answering")" -eq 1 ]'
+check "Apple's stand-in accepts the signature, with the app's topic" '[ "$(sent "|valid|com.example.app")" -eq 1 ] && [ "$(sent invalid)" -eq 0 ]'
+rounds 4
+check "still down: no repeat" '[ "$(sent "One|Not answering")" -eq 1 ]'
+
+kill $watcher; wait $watcher 2>/dev/null
+start
+rounds 6
+check "restarted while down: no repeat" '[ "$(sent "One|Not answering")" -eq 1 ]'
+touch "$work/up-127.0.0.2"
+rounds 2
+check "back: one Answering again" '[ "$(sent "One|Answering again")" -eq 1 ]'
+check "the other Mac was never reported" '[ "$(sent "Two|")" -eq 0 ]'
+
+touch "$work/ts-down"; rm "$work/up-127.0.0.2" "$work/up-127.0.0.3"
+: > "$work/asked"; sleep 8
+check "Pi off the tailnet: nothing asked, nothing sent" '[ ! -s "$work/asked" ] && [ "$(sent "Not answering")" -eq 1 ]'
+rm "$work/ts-down"; touch "$work/up-127.0.0.2" "$work/up-127.0.0.3"
+
+curl -s -X POST "http://127.0.0.1:4789/push/register?token=$token&topic=com.example.app&team=ABCDE12345&watch=One@macone" >/dev/null
+rounds 1; rounds 3
+check "register again with one Mac: the other is not asked" '! grep -q 127.0.0.3 "$work/asked"'
+
+check "the token is never in curl's arguments" '[ -s "$work/curl-args" ] && ! grep -q bearer "$work/curl-args" && ! grep -q "eyJ" "$work/curl-args"'
+check "no errors logged" '! grep -q "round failed" "$work/log"'
+
+[ $failures -eq 0 ] && echo "all passed" || { echo "$failures failed"; cat "$work/log"; exit 1; }
