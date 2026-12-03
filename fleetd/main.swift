@@ -17,7 +17,10 @@ var port: UInt16 = 4790
 var dockerSocketOverride: String?
 /// Where the key a command must carry is kept. Fleet on a Mac writes it; `--key-file` points a scratch helper at another.
 var keyFile = NSHomeDirectory() + "/Library/Application Support/Fleet/key"
-var tailscaleTool = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"       // --tailscale names a stand-in, for the check
+// Tailscale's tool: the app's, or Homebrew's where Tailscale runs as Homebrew's daemon (m1-server since 2026-12-02).
+// --tailscale names a stand-in, for the check.
+var tailscaleTool = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale"]
+    .first(where: FileManager.default.isExecutableFile(atPath:)) ?? "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 /// How long after the Mac starts up the helper will start a stopped Tailscale. `--reconnect-window` sets it, for the check.
 var reconnectWindow = 900
 var sleepTool = ["/usr/bin/pmset", "sleepnow"]     // --sleep-tool names a stand-in, for the check

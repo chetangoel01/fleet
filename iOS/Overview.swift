@@ -126,8 +126,16 @@ struct Card: View {
                         .foregroundStyle(off ? .secondary : .primary)
                         .lineLimit(1)
                         .padding(.trailing, 62)     // the two buttons' place
-                    if let status = mac.status {
+                    if mac.status != nil, let changing = mac.changing {
+                        // Between the command and the Mac going away, apps are asked to quit.
+                        Label { Text(changing) } icon: { ProgressView().controlSize(.mini) }
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if mac.status != nil, mac.saved.change?.stopped == true {
+                        Text("Restart stopped on the Mac").font(.footnote).foregroundStyle(.orange)
+                    } else if let status = mac.status {
                         PowerCaption(status: status)
+                    }
+                    if mac.status != nil {
                         ForEach(Array(mac.found.filter { $0.subject == mac.machine.name }.enumerated()), id: \.offset) { _, problem in
                             ProblemLabel(problem: problem)
                         }
@@ -138,7 +146,12 @@ struct Card: View {
                             .font(.footnote)
                             .redacted(reason: .placeholder)
                     } else {
-                        Text(mac.absence).font(.footnote).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(2)
+                        if mac.changing != nil {
+                            Label { Text(mac.absence) } icon: { ProgressView().controlSize(.mini) }
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Text(mac.absence).font(.footnote).foregroundStyle(mac.level == .bad ? Color.red : .secondary).lineLimit(2)
+                        }
                     }
                 }
                 if let status = mac.status {

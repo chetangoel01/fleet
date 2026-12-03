@@ -24,6 +24,7 @@ struct FleetPhone: App {
                     if phase == .active {
                         await store.refresh(unlessWithin: 5)
                         await store.alerts()
+                        await store.follow()
                     }
                 }
         }
@@ -58,6 +59,7 @@ struct Saved: Codable, Hashable, Identifiable {
     var title: String?          // the name it gave in its last answer, for a Mac added by its address
     var seen: Date?             // when it last answered, for a Mac that has stopped
     var model: String?          // its model code from that answer, so a Mac that has stopped keeps its picture
+    var change: Change?         // a restart or sleep sent from this iPhone, until the Mac shows how it went
     var id: String { name }
 
     /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
@@ -74,6 +76,14 @@ struct Saved: Codable, Hashable, Identifiable {
     static func valid(_ name: String) -> Bool {
         name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9.-]*/) != nil
     }
+}
+
+/// A restart or sleep this iPhone sent, kept until the Mac's answers show its end: back from a restart (it has started
+/// up since), awake again, or a restart that something on the Mac stopped (still on its old start-up minutes later).
+struct Change: Codable, Hashable {
+    var restart: Bool
+    var since: Date
+    var stopped = false
 }
 
 /// One Mac as shown: its last answer, and whether it has been asked again since.
@@ -97,10 +107,16 @@ struct Mac: Identifiable {
             let own = ownLevel(found, on: machine)
             return own == .ok && lowBattery(status) ? .warn : own
         }
-        return failure != nil && saved.alwaysOn ? .bad : .off
+        return failure != nil && saved.alwaysOn && saved.change == nil ? .bad : .off
+    }
+    /// Restarting or Asleep while a change sent from this iPhone runs its course, else nil.
+    var changing: String? {
+        guard let change = saved.change, !change.stopped else { return nil }
+        return change.restart ? "Restarting…" : status == nil ? "Asleep" : nil
     }
     /// Why there is nothing to show, and when it last answered: "Not answering · seen 2 hours ago".
     var absence: String {
+        if failure != nil, let changing { return changing }
         let why = failure == nil ? "Asking…" : "Not answering"
         guard failure != nil, let seen = saved.seen else { return why }
         return "\(why) · seen \(seen.formatted(.relative(presentation: .named)))"
@@ -221,6 +237,7 @@ final class Store {
                         saved[index].model = status.hardware?.model
                     }
                 }
+                settle(name, answer)
             }
         }
         for ask in asks { await ask.value }
@@ -237,11 +254,44 @@ final class Store {
     /// Puts a Mac to sleep or restarts it, then asks it again once it has had time to, so its card says it no longer answers.
     func power(_ mac: Mac, restart: Bool) async -> Bool {
         let worked = await command(mac.machine, restart ? "power/restart" : "power/sleep", key: key, timeout: restart ? 25 : 6)
-        if worked {
-            try? await Task.sleep(for: .seconds(3))
-            await refresh(named: mac.id)
+        if worked, let index = saved.firstIndex(where: { $0.name == mac.id }) {
+            saved[index].change = Change(restart: restart, since: Date())
+            Task { await follow() }
         }
         return worked
+    }
+
+    /// Ends a Mac's change once an answer shows how it went. A restart is over when the Mac has started up since it
+    /// was sent; one still on its old start-up after two and a half minutes was stopped on the Mac, as by an app
+    /// that asks about unsaved work, which is shown for ten minutes. A sleep is over when the Mac answers.
+    /// A restart that leaves the Mac not answering for a quarter of an hour is shown as not answering.
+    private func settle(_ name: String, _ answer: Fetched) {
+        guard let index = saved.firstIndex(where: { $0.name == name }), let change = saved[index].change else { return }
+        let elapsed = Date().timeIntervalSince(change.since)
+        if case .status(let status) = answer {
+            if !change.restart || (status.uptimeS ?? .infinity) < elapsed + 30 || elapsed > 10 * 60 {
+                saved[index].change = nil
+            } else if elapsed > 150 {
+                saved[index].change?.stopped = true
+            }
+        } else if change.restart && elapsed > 15 * 60 {
+            saved[index].change = nil
+        }
+    }
+
+    @ObservationIgnored private var following = false
+
+    /// While a Mac is restarting, or has a restart sent minutes ago that it has not yet started up from, asks it
+    /// every 5 seconds, so its card follows it down and back. Stops when none is, or when the app leaves the front.
+    func follow() async {
+        guard !following else { return }
+        following = true
+        defer { following = false }
+        while let name = saved.first(where: { $0.change?.restart == true && $0.change?.stopped == false })?.name {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await refresh(named: name)
+        }
+        for name in saved.filter({ $0.change?.restart == false }).map(\.name) { await refresh(named: name) }
     }
 
     /// Locks a Mac's screen and sleeps its display, then asks it again.

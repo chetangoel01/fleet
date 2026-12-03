@@ -25,9 +25,9 @@ struct MacPage: View {
                 // Why it did not answer, which tells a Mac that is off from a helper that is not running or a
                 // wrong name, and when it last did.
                 ContentUnavailableView {
-                    Label { Text("Not answering") } icon: { Picture(mac: mac, width: 200, off: true) }
+                    Label { Text(mac.changing ?? "Not answering") } icon: { Picture(mac: mac, width: 200, off: true) }
                 } description: {
-                    Text([failure, mac.saved.seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }]
+                    Text([mac.changing == nil ? failure : nil, mac.saved.seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }]
                         .compactMap { $0 }.joined(separator: " "))
                 } actions: {
                     WakeButton(mac: mac, titled: true)
