@@ -1416,7 +1416,29 @@ func leaveIfReplaced() {
     var flag = [CChar](repeating: 0, count: 256)
     if getxattr(executable, "com.apple.quarantine", &flag, 255, 0, 0) > 0,
        (Int(String(cString: flag).prefix { $0 != ";" }, radix: 16) ?? 0) & 0x40 == 0 { return }
-    exit(1)  // launchd starts the helper again only after a failure
+    FileHandle.standardError.write(Data("fleetd \(version): replaced by an upgrade, handing over to the new copy\n".utf8))
+    // Leaving with a failure for launchd to start the new copy is not enough: while a logout or restart is pending,
+    // as one an app stopped, launchd starts no job that exits until the logout ends or is cancelled, and on mini on
+    // 2026-12-03 that left it with no helper for 96 minutes. A demand start of its own job, which stops this copy
+    // and starts the new one, launchd still does then. launchd names the job in XPC_SERVICE_NAME.
+    // `kickstart -k` from here is no good: launchd stops this copy, and with it the launchctl it ran, and the new
+    // copy is then started only as after any failure. So a launchctl in a session of its own, which launchd leaves
+    // running when this job ends, asks two seconds after this copy has gone. When launchd has started the new copy
+    // by then, the ask does nothing.
+    if let job = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"], job.hasPrefix("com.chetangoel.") {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        var files: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&files)
+        for fd: Int32 in 0...2 { posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0) }
+        let command = "sleep 2; /bin/launchctl kickstart gui/\(getuid())/\(job)"
+        var child: pid_t = 0
+        let argv = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
+        posix_spawn(&child, "/bin/sh", &files, &attributes, argv, environ)
+        argv.forEach { free($0) }
+    }
+    exit(1)  // launchd starts the helper again after a failure, outside a logout
 }
 
 sampler.schedule(deadline: .now(), repeating: 20, leeway: .seconds(2))
