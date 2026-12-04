@@ -33,6 +33,11 @@
 # fail, each checked below: nothing named; the app named by its bundle ID and not its name; the name kept after the
 # logout is cancelled. Whether a helper hears loginwindow's real notice only a real stopped restart can show.
 #
+# The downloads commands run in a stand-in for qBittorrent's container, which only writes down what it was sent.
+# How they could fail, each checked below: taken without the key; a cap not on the helper's list, or a limit of the
+# caller's own, reaching qBittorrent; a cap sent in the wrong unit; pause or resume reaching a download that is
+# finished, or an id qBittorrent did not give; qBittorrent 4, which has no stop or start, left paused or running.
+#
 # The wake command sends its packet to this Mac's own network, on a port of the check's own and for a hardware
 # address no machine has, from a list of Macs that is the check's own: Fleet's is not read. How it could fail, each
 # checked below: taken without the key; an address from the request, or a name this Mac does not remember,
@@ -48,23 +53,63 @@ port=4798
 dir=$(mktemp -d)
 sock=$dir/docker.sock
 log=$dir/asked
+qbt=$dir/qbittorrent
 
-# The stand-in engine: two containers, and a line in $log for every POST it is sent.
-/usr/bin/python3 -I - $sock $log <<'PY' &
-import json, socketserver, sys
+# The stand-in engine: three containers, and a line in $log for every POST it is sent but the commands run in
+# qBittorrent's container. Those it answers as qBittorrent would from inside it, and writes each form posted to
+# qBittorrent's interface in $qbt; with $qbt.old there it is qBittorrent 4, which has no stop or start.
+/usr/bin/python3 -I - $sock $log $qbt <<'PY' &
+import json, os, socketserver, sys
 LIST = [{"Id": "aa11", "Names": ["/web"], "State": "exited", "Status": "Exited (1) 2 hours ago", "Ports": []},
-        {"Id": "bb22", "Names": ["/db_1"], "State": "running", "Status": "Up 3 days", "Ports": [{"PublicPort": 5432}]}]
+        {"Id": "bb22", "Names": ["/db_1"], "State": "running", "Status": "Up 3 days", "Ports": [{"PublicPort": 5432}]},
+        {"Id": "cc33", "Names": ["/qbittorrent"], "State": "running", "Status": "Up 3 days", "Ports": []}]
+# Three unfinished downloads, one paused, and one whose id is none qBittorrent gives, which must reach no command; a
+# media selector's probe, which is neither shown nor paused; a 5 MB/s cap.
+QBT = {"torrents": [
+    {"hash": "a" * 40, "name": "Some.Movie", "progress": 0.43, "dlspeed": 2100000, "eta": 742, "state": "downloading", "category": "radarr", "size": 4000000000},
+    {"hash": "b" * 64, "name": "Some.Show", "progress": 0.07, "dlspeed": 0, "eta": 8640000, "state": "stoppedDL", "category": "tv-sonarr"},
+    {"hash": "c|d&limit=0", "name": "Odd", "progress": 0.5, "dlspeed": 0, "eta": 8640000, "state": "queuedDL", "category": ""},
+    {"hash": "e" * 40, "name": "Probe", "progress": 0.01, "dlspeed": 0, "eta": 8640000, "state": "downloading", "category": "selector-probe"}],
+    "transfer": {"dl_info_speed": 2100000, "dl_rate_limit": 4999168}}
+EXECS, EXITS = {}, {}
 class H(socketserver.StreamRequestHandler):
+    def reply(self, status, body=b""):
+        self.wfile.write(b"HTTP/1.0 %s\r\nContent-Length: %d\r\n\r\n" % (status, len(body)) + body)
     def handle(self):
         method, path, _ = self.rfile.readline().decode().split(" ", 2)
-        while self.rfile.readline() not in (b"\r\n", b""): pass
-        if method == "POST":
+        length = 0
+        while (line := self.rfile.readline()) not in (b"\r\n", b""):
+            if line.lower().startswith(b"content-length:"): length = int(line.split(b":")[1])
+        body = self.rfile.read(length)
+        part = path.split("/")
+        if method == "POST" and path == "/containers/qbittorrent/exec":
+            made = "%040x" % (len(EXECS) + 1)
+            EXECS[made] = json.loads(body)["Cmd"]
+            self.reply(b"201 Created", json.dumps({"Id": made}).encode())
+        elif method == "POST" and part[1] == "exec" and part[-1] == "start":
+            cmd, out, code = EXECS[part[2]], b"", 0
+            if cmd[:2] == ["sh", "-c"] and "/torrents/info" in cmd[2]:
+                # Asked for anything but the unfinished ones, it gives a finished one too, which no command may reach.
+                done = [] if "filter=downloading" in cmd[2] else [{"hash": "d" * 40, "name": "Done", "progress": 1, "state": "stoppedUP"}]
+                out = json.dumps(dict(QBT, torrents=QBT["torrents"] + done)).encode()
+            elif cmd[0] == "wget" and "--post-data" in cmd:
+                api = cmd[-1].split("/api/v2/")[1]
+                if api in ("torrents/stop", "torrents/start") and os.path.exists(sys.argv[3] + ".old"):
+                    code = 1        # wget, given a 404
+                else:
+                    open(sys.argv[3], "a").write(api + " " + cmd[cmd.index("--post-data") + 1] + "\n")
+            else:
+                code = 127
+            EXITS[part[2]] = code
+            self.reply(b"200 OK", out)
+        elif method == "GET" and part[1] == "exec":
+            self.reply(b"200 OK", json.dumps({"ExitCode": EXITS.get(part[2])}).encode())
+        elif method == "POST":
             open(sys.argv[2], "a").write(path + "\n")
             known = path in ("/containers/aa11/start", "/containers/bb22/restart", "/containers/aa11/restart", "/containers/bb22/start")
-            self.wfile.write(b"HTTP/1.0 204 No Content\r\n\r\n" if known else b"HTTP/1.0 404 Not Found\r\n\r\n")
+            self.reply(b"204 No Content" if known else b"404 Not Found")
         else:
-            body = json.dumps(LIST).encode()
-            self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            self.reply(b"200 OK", json.dumps(LIST).encode())
 socketserver.UnixStreamServer(sys.argv[1], H).serve_forever()
 PY
 engine=$!
@@ -119,7 +164,7 @@ sleep 6     # the status is kept a few seconds
 check "the status carries a mark of the key and not the key" "$(mark) $(curl -s -m 8 $url/status | grep -c $key)" "$(print -n $key | shasum -a 256 | cut -c1-8) 0"
 (( failed )) && exit 1      # with the key not holding, the rest would only mislead, and the sleep checks could sleep this Mac
 
-check "the helper lists the stand-in's containers" "$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print([(c["name"], c["state"]) for c in json.load(sys.stdin)["containers"]["items"]])')" "[('db_1', 'running'), ('web', 'exited')]"
+check "the helper lists the stand-in's containers" "$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print([(c["name"], c["state"]) for c in json.load(sys.stdin)["containers"]["items"]])')" "[('db_1', 'running'), ('qbittorrent', 'running'), ('web', 'exited')]"
 check "a request without the X-Fleet header is refused" "$(code -X POST -H "X-Fleet-Key: $key" $url/containers/web/start) $(asked)" "404 nothing"
 check "a request a web page could send (with Origin) is refused" "$(send -H 'Origin: http://example.com' $url/containers/web/start) $(asked)" "404 nothing"
 check "a GET does nothing" "$(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/containers/web/start) $(asked)" "404 nothing"
@@ -172,6 +217,18 @@ check "backup: with the key, asked for, and a backup runs" "$(send $url/backup/s
 check "backup: asked while one runs, the same" "$(send $url/backup/start) $(backups)" "200 3"
 rm $dir/tmutil.running; touch $dir/tmutil.refuses
 check "backup: \`tmutil\` refusing is not reported as started" "$(send $url/backup/start) $(backups)" "502 3"
+
+# The downloads commands, against the stand-in's qBittorrent.
+posted() { [[ -e $qbt ]] && tr '\n' ' ' < $qbt | sed 's/ $//' || print nothing; }
+a40=$(repeat 40 print -n a); b64=$(repeat 64 print -n b)
+check "downloads: the status carries each one's state and category, the speed, the cap and whether all are paused" "$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin)["downloads"]; print(d["bytes_per_s"], d["cap_bytes_per_s"], d["paused"], [(i["state"], i["category"]) for i in d["items"]])')" "2100000 4999168 False [('queued', ''), ('downloading', 'radarr'), ('paused', 'tv-sonarr')]"
+check "downloads: without the key, with a wrong one, as a GET, with Origin: refused, and nothing sent" "$(code -X POST -H 'X-Fleet: 1' $url/downloads/pause) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/downloads/cap/5) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/downloads/pause) $(send -H 'Origin: http://example.com' $url/downloads/resume) $(posted)" "404 404 404 404 nothing"
+check "downloads: a cap not on the list or not written plainly, a limit of the caller's own, other words: refused, and nothing sent" "$(send $url/downloads/cap/3) $(send $url/downloads/cap/05) $(send $url/downloads/cap/-1) $(send $url/downloads/cap/) $(send "$url/downloads/cap/5?limit=0") $(send $url/downloads/cap/5/x) $(send $url/downloads/stop) $(send $url/downloads/delete) $(posted)" "404 404 404 404 404 404 404 404 nothing"
+check "downloads: a cap from the list reaches qBittorrent in bytes a second, and 0 lifts it" "$(send $url/downloads/cap/5) $(send $url/downloads/cap/0) $(posted)" "200 200 transfer/setDownloadLimit limit=5000000 transfer/setDownloadLimit limit=0"
+rm -f $qbt
+check "downloads: pause and resume reach only unfinished downloads, by qBittorrent's ids, and an id that is none is left out" "$(send $url/downloads/pause) $(send $url/downloads/resume) $(posted)" "200 200 torrents/stop hashes=$a40|$b64 torrents/start hashes=$a40|$b64"
+rm -f $qbt; touch $qbt.old
+check "downloads: qBittorrent 4, which has no stop or start, is sent pause and resume" "$(send $url/downloads/pause) $(send $url/downloads/resume) $(posted)" "200 200 torrents/pause hashes=$a40|$b64 torrents/resume hashes=$a40|$b64"
 
 # Two Macs for the scratch helper to remember: one on this Mac's own network, one on a network this Mac is not on.
 subnet=$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin)["network"].get("subnet", ""))')

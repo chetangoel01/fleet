@@ -348,6 +348,14 @@ final class Store {
         return worked
     }
 
+    /// Pauses or resumes a Mac's unfinished downloads ("pause", "resume") or sets qBittorrent's download limit
+    /// ("cap/5", in MB a second; "cap/0" for none), then asks that Mac again.
+    func downloads(_ what: String, on mac: Mac) async -> Bool {
+        let worked = await command(mac.machine, "downloads/\(what)", key: key, timeout: 20)
+        await refresh(named: mac.id)
+        return worked
+    }
+
     /// Switches a Mac's fans to Automatic or to one of Cooler's profiles, by name, then asks that Mac again.
     func fans(_ profile: String, on mac: Mac) async -> Bool {
         let worked = await command(mac.machine, "fans/\(fanPath(profile))", key: key, timeout: 25)

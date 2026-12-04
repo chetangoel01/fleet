@@ -246,8 +246,8 @@ private struct Doing: View {
                 Fact(symbol: "moon.zzz", text: minutes == 0 ? "Never sleeps when idle" : "Sleeps after \(minutes) min idle")
             }
             if !downloads.isEmpty {
-                Fact(symbol: "arrow.down.circle",
-                     text: "\(downloads.count) \(downloads.count == 1 ? "download" : "downloads") · \(rate(downloads.reduce(0) { $0 + $1.bytesPerS }))")
+                let speed = status.downloads?.paused == true ? "paused" : rate(downloads.reduce(0) { $0 + $1.bytesPerS })
+                Fact(symbol: "arrow.down.circle", text: "\(downloads.count) \(downloads.count == 1 ? "download" : "downloads") · \(speed)")
             }
         }
         .padding(.leading, 4)
@@ -437,26 +437,3 @@ func link(_ item: Status.Container, on host: String) -> URL? {
     return URL(string: "http://\(host):\(port)")
 }
 
-/// Unfinished downloads, while there are any.
-struct Downloads: View {
-    var macs: [Mac]
-
-    var body: some View {
-        let items = macs.flatMap { $0.status?.downloads?.items ?? [] }
-        if !items.isEmpty {
-            Panel(title: "Downloads", value: rate(items.reduce(0) { $0 + $1.bytesPerS })) {
-                ForEach(items, id: \.name) { item in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(item.name).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 12)
-                            Text(progress(item)).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        ProgressView(value: Double(item.pct), total: 100)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                }
-            }
-        }
-    }
-}

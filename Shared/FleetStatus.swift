@@ -76,8 +76,21 @@ struct Status: Decodable {
         var running: Bool?          // backing up now, from 0.3.7
     }
     struct Brew: Decodable { var state: String; var error: String?; var outdated: Int?; var names: [String]? }
-    struct Downloads: Decodable { var state: String; var error: String?; var items: [Download]? }
-    struct Download: Decodable { var name: String; var pct: Int; var bytesPerS: Double; var etaS: Double? }
+    /// qBittorrent's unfinished downloads. A helper newer than 0.4.1 also sends the speed of all of them, the download limit in force
+    /// (`capBytesPerS`, 0 for none; a helper that reports it takes the downloads commands), whether all are paused,
+    /// and what Radarr and Sonarr have yet to import.
+    struct Downloads: Decodable {
+        var state: String; var error: String?; var items: [Download]?
+        var paused: Bool?; var bytesPerS: Double?; var capBytesPerS: Double?; var imports: Imports?
+    }
+    /// `state` is downloading, stalled, paused, queued, checking or error; `category` is qBittorrent's; both are newer than 0.4.1.
+    struct Download: Decodable {
+        var name: String; var pct: Int; var bytesPerS: Double; var etaS: Double?
+        var state: String?; var category: String?; var sizeBytes: Double?
+    }
+    struct Imports: Decodable { var state: String; var error: String?; var items: [Import]? }
+    /// One finished download an app has not imported: `state` is waiting, importing, blocked or failed.
+    struct Import: Decodable { var app: String; var title: String; var state: String; var reason: String? }
     struct Schedules: Decodable { var state: String; var error: String?; var items: [Schedule]? }
     struct Schedule: Decodable { var app: String; var name: String; var schedule: String?; var lastRun: Date?; var nextRun: Date? }
     struct Hardware: Decodable { var model: String?; var color: Int?; var os: String? }
@@ -325,10 +338,35 @@ func readable(_ schedule: String) -> String {
     return "daily " + each.compactMap { $0.map { String(format: "%02d:%02d", $0, minute) } }.joined(separator: ", ")
 }
 
-/// One download: "43% · 12 min". The speed of all downloads together is on the Downloads row.
+/// One download: "43% · 12 min", or "43% · paused" for one that is not fetching. The speed of all downloads
+/// together is on the Downloads row.
 func progress(_ download: Status.Download) -> String {
+    if let state = download.state, state != "downloading" { return "\(download.pct)% · \(state)" }
     guard let seconds = download.etaS, download.bytesPerS > 0 else { return "\(download.pct)%" }
     return "\(download.pct)% · \(span(seconds))"
+}
+
+/// The shelf a download is on, by the category qBittorrent holds it under, with its SF Symbol and its place in the
+/// list. The categories are m1-server's (2026-12-03): Radarr's, Sonarr's, and Shelfmark's two for books, whose
+/// icons are the SwiftBar menu's.
+func shelf(_ download: Status.Download) -> (title: String, symbol: String, order: Int) {
+    switch download.category ?? "" {
+    case "radarr": ("Movies", "film", 0)
+    case "tv-sonarr": ("TV", "tv", 1)
+    case "books": ("Books", "book", 2)
+    case "audiobooks": ("Audiobooks", "headphones", 3)
+    default: ("Other", "arrow.down.circle", 4)
+    }
+}
+
+/// What an app's queue says of a download it has not imported, as a few words.
+func importState(_ item: Status.Import) -> (words: String, level: Level?) {
+    switch item.state {
+    case "blocked": ("Import blocked", .warn)
+    case "failed": ("Import failed", .bad)
+    case "importing": ("Importing", nil)
+    default: ("Waiting to import", nil)
+    }
 }
 
 func unread(_ title: String, _ error: String?) -> Row {
