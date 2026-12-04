@@ -276,8 +276,8 @@ final class Store {
     }
 
     /// Ends a Mac's change once an answer shows how it went. A restart is over when the Mac has started up since it
-    /// was sent; one still on its old start-up after two and a half minutes was stopped on the Mac, as by an app
-    /// that asks about unsaved work, which is shown for ten minutes. A sleep is over when the Mac answers.
+    /// was sent; one the helper says an app stopped, or one still on its old start-up after two and a half minutes,
+    /// was stopped on the Mac, as by an app that asks about unsaved work, which is shown for ten minutes. A sleep is over when the Mac answers.
     /// A restart that leaves the Mac not answering for a quarter of an hour is shown as not answering.
     private func settle(_ name: String, _ answer: Fetched) {
         guard let index = saved.firstIndex(where: { $0.name == name }), let change = saved[index].change else { return }
@@ -285,7 +285,7 @@ final class Store {
         if case .status(let status) = answer {
             if !change.restart || (status.uptimeS ?? .infinity) < elapsed + 30 || elapsed > 10 * 60 {
                 saved[index].change = nil
-            } else if elapsed > 150 {
+            } else if elapsed > 150 || status.restartStoppedBy != nil {
                 saved[index].change?.stopped = true
             }
         } else if change.restart && elapsed > 15 * 60 {

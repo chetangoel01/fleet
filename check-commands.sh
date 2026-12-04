@@ -28,6 +28,11 @@
 # taken without the key; `tmutil` refusing and the helper saying a backup started; `tmutil` taking the request and
 # starting nothing, as it does on a Mac with no backup disk, and the helper saying one started.
 #
+# A restart an app stops is named in the status. The check sends loginwindow's two notices under a name of its own
+# (never Apple's, which every app on this Mac would hear), with Finder as the app that would not quit. How it could
+# fail, each checked below: nothing named; the app named by its bundle ID and not its name; the name kept after the
+# logout is cancelled. Whether a helper hears loginwindow's real notice only a real stopped restart can show.
+#
 # The wake command sends its packet to this Mac's own network, on a port of the check's own and for a hardware
 # address no machine has, from a list of Macs that is the check's own: Fleet's is not read. How it could fail, each
 # checked below: taken without the key; an address from the request, or a name this Mac does not remember,
@@ -81,7 +86,7 @@ wakeport=40009
 sleeper=02:11:22:33:44:55       # locally administered: no network card is made with it
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
 $bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart \
-    --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport 2>/dev/null &
+    --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport --logout-notices fleet.check.$$ 2>/dev/null &
 helper=$!
 # Every packet that reaches this Mac on the wake port, a line each, in hex.
 /usr/bin/python3 -I - $wakeport $dir/heard <<'PY' &
@@ -184,5 +189,16 @@ plistlib.dump({"links": {"sleeper": {"mac": sys.argv[2], "subnet": sys.argv[3]},
 else
     print "skip  wake: this Mac is on no network"
 fi
+notice() { /usr/bin/swift - fleet.check.$$.$1 <<'SWIFT'
+import Foundation
+DistributedNotificationCenter.default().postNotificationName(Notification.Name(CommandLine.arguments[1]), object: "com.apple.finder", userInfo: nil, deliverImmediately: true)
+SWIFT
+}
+stopped() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("restart_stopped_by"))'; }
+check "restart stopped: nothing named before any notice" "$(stopped)" "None"
+notice logoutInterrupted; sleep 1
+check "restart stopped: the app that would not quit is named, by its name" "$(stopped)" "Finder"
+notice logoutCancelled; sleep 1
+check "restart stopped: the name goes once the logout is cancelled" "$(stopped)" "None"
 check "the status is still answered" "$(code $url/status)" "200"
 exit $failed

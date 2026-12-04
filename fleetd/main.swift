@@ -30,6 +30,10 @@ var backupTool = "/usr/bin/tmutil"                  // --backup-tool names a sta
 /// Where Fleet on this Mac keeps what waking each other Mac takes (FleetMenu.swift's `links`). `--links-file` names another, for the check.
 var linksFile = NSHomeDirectory() + "/Library/Preferences/com.chetangoel.fleet.plist"
 var wakePort: UInt16 = 9                            // "discard", where wake packets are sent by custom; --wake-port names another, for the check
+/// What loginwindow tells every app when a logout or restart is stopped by an app that would not quit (the app's
+/// bundle ID is the notice's object), and when that logout is cancelled. `--logout-notices` puts a prefix of the
+/// check's own in place of `com.apple`, so the check never sends Apple's own notices.
+var logoutNotices = "com.apple"
 var once = false
 var waking: String?
 var picturing = false
@@ -51,6 +55,7 @@ while let argument = arguments.next() {
     case "--backup-tool": backupTool = arguments.next() ?? backupTool
     case "--links-file": linksFile = arguments.next() ?? linksFile
     case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
+    case "--logout-notices": logoutNotices = arguments.next() ?? logoutNotices
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -1272,6 +1277,7 @@ func status() -> [String: Any] {
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
     if screenLocked() { result["locked"] = true }
+    if let app = stoppedBy.value { result["restart_stopped_by"] = app }
     let wakes = wakeable().keys.sorted()
     if !wakes.isEmpty { result["wakes"] = wakes }
     // Counted after the readings above, so the tools this status started are included.
@@ -1284,6 +1290,8 @@ func status() -> [String: Any] {
 }
 
 var lastSnapshot: (at: Date, body: Data)?
+/// The app that stopped the last restart or logout, until it is cancelled (see the logout notices below).
+let stoppedBy = Box<String>()
 
 /// This Mac's picture as macOS draws it, for its model and case colour: the one Finder shows, as a PNG.
 /// An iPhone has no such pictures of Macs, so Fleet for iPhone asks for this one. Drawing it leaves about
@@ -1416,8 +1424,46 @@ func leaveIfReplaced() {
     var flag = [CChar](repeating: 0, count: 256)
     if getxattr(executable, "com.apple.quarantine", &flag, 255, 0, 0) > 0,
        (Int(String(cString: flag).prefix { $0 != ";" }, radix: 16) ?? 0) & 0x40 == 0 { return }
-    exit(1)  // launchd starts the helper again only after a failure
+    FileHandle.standardError.write(Data("fleetd \(version): replaced by an upgrade, handing over to the new copy\n".utf8))
+    // Leaving with a failure for launchd to start the new copy is not enough: while a logout or restart is pending,
+    // as one an app stopped, launchd starts no job that exits until the logout ends or is cancelled, and on mini on
+    // 2026-12-03 that left it with no helper for 96 minutes. A demand start of its own job, which stops this copy
+    // and starts the new one, launchd still does then. launchd names the job in XPC_SERVICE_NAME.
+    // `kickstart -k` from here is no good: launchd stops this copy, and with it the launchctl it ran, and the new
+    // copy is then started only as after any failure. So a launchctl in a session of its own, which launchd leaves
+    // running when this job ends, asks two seconds after this copy has gone. When launchd has started the new copy
+    // by then, the ask does nothing.
+    if let job = ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"], job.hasPrefix("com.chetangoel.") {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        var files: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&files)
+        for fd: Int32 in 0...2 { posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0) }
+        let command = "sleep 2; /bin/launchctl kickstart gui/\(getuid())/\(job)"
+        var child: pid_t = 0
+        let argv = ["/bin/sh", "-c", command].map { strdup($0) } + [nil]
+        posix_spawn(&child, "/bin/sh", &files, &attributes, argv, environ)
+        argv.forEach { free($0) }
+    }
+    exit(1)  // launchd starts the helper again after a failure, outside a logout
 }
+
+// A restart (or logout) an app would not quit for is not over: loginwindow shows a message on the Mac and waits,
+// and until someone answers it launchd starts no job that ends (see leaveIfReplaced). The status names the app, so
+// the iPhone can say what stopped the restart. A helper started after the message went up does not know of it.
+Thread {
+    let notices = DistributedNotificationCenter.default()
+    notices.addObserver(forName: Notification.Name(logoutNotices + ".logoutInterrupted"), object: nil, queue: nil) { notice in
+        let id = notice.object as? String ?? ""
+        let name = NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName
+        work.async { stoppedBy.value = name ?? (id.isEmpty ? "an app" : id); lastSnapshot = nil }
+    }
+    notices.addObserver(forName: Notification.Name(logoutNotices + ".logoutCancelled"), object: nil, queue: nil) { _ in
+        work.async { stoppedBy.value = nil; lastSnapshot = nil }
+    }
+    RunLoop.current.run()
+}.start()
 
 sampler.schedule(deadline: .now(), repeating: 20, leeway: .seconds(2))
 sampler.setEventHandler { sample(); holdOrRelease(); leaveIfReplaced() }

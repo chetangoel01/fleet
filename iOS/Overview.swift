@@ -130,6 +130,9 @@ struct Card: View {
                         // Between the command and the Mac going away, apps are asked to quit.
                         Label { Text(changing) } icon: { ProgressView().controlSize(.mini) }
                             .font(.footnote).foregroundStyle(.secondary)
+                    } else if let status = mac.status, let app = status.restartStoppedBy {
+                        // macOS waits for someone at the Mac to answer, whoever asked for the restart.
+                        Text("Restart stopped by \(app)").font(.footnote).foregroundStyle(.orange)
                     } else if mac.status != nil, mac.saved.change?.stopped == true {
                         Text("Restart stopped on the Mac").font(.footnote).foregroundStyle(.orange)
                     } else if let status = mac.status {
