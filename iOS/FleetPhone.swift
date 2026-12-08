@@ -170,6 +170,8 @@ final class Store {
     /// The Pi's own health, as it last told it, and whether it answered the last time it was asked.
     private(set) var pi: Status.Pi?
     private(set) var piAnswering = true
+    /// The Macs the watcher watches for this iPhone's notifications, as it last told them.
+    private(set) var piWatching: [String]?
 
     /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
     @discardableResult private func watching() async -> Status.Push? {
@@ -186,6 +188,7 @@ final class Store {
         piAnswering = answer != nil
         if let drive = answer?.drive { piDrive = drive }
         if let pi = answer?.pi { self.pi = pi }
+        if answer != nil { piWatching = answer?.push?.watching }
         return answer?.push
     }
 

@@ -368,7 +368,7 @@ private struct Cores: View {
 }
 
 /// A drive: its name, what is free and a bar of what is used, orange when it is low.
-private struct DriveLine: View {
+struct DriveLine: View {
     var disk: Status.Disk
     var low: Bool
 
@@ -404,13 +404,7 @@ private struct PiDriveLines: View {
         }
     }
 
-    private var health: Row {
-        let temperature = drive.tempC.map { " · \($0) °C" } ?? ""
-        if let health = drive.health, health != "PASSED" { return Row(title: "Drive health", value: "Failing" + temperature, level: .bad) }
-        if let errors = drive.mediaErrors, errors > 0 { return Row(title: "Drive health", value: "\(errors) media errors" + temperature, level: .warn) }
-        return Row(title: "Drive health", value: (drive.health == nil ? "not read" : "Good") + temperature,
-                   level: (drive.tempC ?? 0) >= 80 ? .warn : nil)
-    }
+    private var health: Row { piDriveHealth(drive) }
 }
 
 /// Opens the Claude app on a new Code session with the prompt typed in and not sent.

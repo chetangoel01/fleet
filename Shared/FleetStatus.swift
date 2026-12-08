@@ -121,12 +121,32 @@ struct Status: Decodable {
         var model: String?; var tempC: Double?; var cores: Int?; var load: Double?; var memoryUsedPct: Double?
         var underVoltageNow: Bool?; var throttledNow: Bool?; var underVoltageSinceStart: Bool?; var throttledSinceStart: Bool?
         var sdFreeGb: Double?; var sdTotalGb: Double?; var uptimeS: Double?
+        // From the watcher of 2026-12-08 on: what the Pi is and runs, the firmware's other two flags (the clock capped,
+        // the soft temperature limit), the CPU's busy share over the last minute and its clock, the load over 1, 5 and
+        // 15 minutes, memory and swap in GB, its Tailscale address and wired link, and its services.
+        var hostname: String?; var os: String?; var kernel: String?; var arch: String?
+        var freqCappedNow: Bool?; var freqCappedSinceStart: Bool?; var softTempLimitNow: Bool?; var softTempLimitSinceStart: Bool?
+        var cpuPct: Double?; var cpuMhz: Double?; var cpuMaxMhz: Double?; var loads: [Double]?
+        var memoryTotalGb: Double?; var memoryUsedGb: Double?; var swapTotalGb: Double?; var swapUsedGb: Double?
+        var tailscaleRunning: Bool?; var tailscaleIp: String?; var ethernetMbps: Int?
+        var services: [Service]?
+        /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits).
+        struct Service: Decodable { var unit: String; var active: Bool; var state: String? }
     }
-    /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample.
+    /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample,
+    /// the last day's hottest reading and what was written, the size Time Machine may fill on the share, and the
+    /// backups it finished there.
     struct PiDrive: Decodable {
         var mac: String; var at: Date?; var mounted: Bool?; var freeGb: Double?; var totalGb: Double?
         var health: String?; var tempC: Int?; var mediaErrors: Int?
-        enum CodingKeys: String, CodingKey { case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors }
+        var usedGb: Double?; var wearPct: Int?; var unsafeShutdowns: Int?; var usbErrors: Int?
+        var macConnected: Bool?; var writeMbs: Double?; var hottestCDay: Int?; var writtenGbDay: Double?; var capGb: Double?
+        var backups: Backups?
+        struct Backups: Decodable { var count: Int; var first: Date?; var last: Date? }
+        enum CodingKeys: String, CodingKey {
+            case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors
+            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, backups
+        }
     }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
     struct Syncthing: Decodable { var state: String; var error: String?; var folders: [Folder]?; var devices: [Device]? }

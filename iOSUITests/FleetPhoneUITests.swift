@@ -120,6 +120,45 @@ final class FleetPhoneUITests: XCTestCase {
 
     }
 
+    /// The Raspberry Pi's card and page, against the watcher at TEST_RUNNER_FLEET_PI (its address, answering on port
+    /// 4791), with m1-server, m5-macbook and mini above it. Changes nothing anywhere. Skipped without the address:
+    ///
+    ///   TEST_RUNNER_FLEET_PI=100.x.y.z xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=Fleet iPhone 17' -only-testing:FleetPhoneUITests/FleetPhoneUITests/testRaspberryPi -resultBundlePath build/pi.xcresult
+    func testRaspberryPi() throws {
+        guard let pi = ProcessInfo.processInfo.environment["FLEET_PI"], !pi.isEmpty else { throw XCTSkip("FLEET_PI is not set") }
+        continueAfterFailure = false
+        let server = ProcessInfo.processInfo.environment["FLEET_TAILNET"].map { "m1-server.\($0)" } ?? "m1-server"
+        let macs: [[String: Any]] = [["name": server, "alwaysOn": true], ["name": "mini", "alwaysOn": false],
+                                     ["name": "m5-macbook", "alwaysOn": false],
+                                     ["name": pi, "alwaysOn": false, "watcher": true, "title": "Raspberry Pi"]]
+        // The Macs for this run only, in the argument domain, which is never saved.
+        let data = try JSONSerialization.data(withJSONObject: macs)
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"]
+        app.launch()
+
+        let card = app.buttons["Raspberry Pi"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15), "the watcher at \(pi) must answer")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'CPU'")).firstMatch.waitForExistence(timeout: 10))
+        sleep(2)        // the Macs' pictures
+        keep("overview")
+        // Up until the whole card shows: one cut off at the bottom already counts as hittable.
+        for _ in 0..<4 where card.frame.maxY > app.windows.firstMatch.frame.maxY - 40 { app.swipeUp() }
+        keep("pi card")
+        card.press(forDuration: 1)
+        let copy = app.buttons["Copy Address"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        keep("pi card menu")
+        copy.tap()
+
+        card.tap()
+        XCTAssertTrue(app.staticTexts["Storage"].waitForExistence(timeout: 5))
+        keep("pi page")
+        for step in 1...3 {
+            app.swipeUp()
+            keep("pi page \(step + 1)")
+        }
+    }
+
     private func add(_ name: String) {
         let field = app.textFields["Tailscale address or name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))

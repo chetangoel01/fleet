@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6.25 -7.5 100 72" width="1000" height="720">
+<!-- Fleet's picture of the Raspberry Pi: an original drawing of a Pi 4 Model B board from above, in the spirit of the
+     Mac pictures macOS draws. No logo or lettering. -->
+<defs>
+  <linearGradient id="pcb" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#2f9a52"/><stop offset="1" stop-color="#1c7139"/></linearGradient>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4f5f7"/><stop offset="0.55" stop-color="#cfd3d8"/><stop offset="1" stop-color="#a9aeb5"/></linearGradient>
+  <linearGradient id="metalV" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f2f3f5"/><stop offset="1" stop-color="#b3b8be"/></linearGradient>
+  <linearGradient id="lid" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e6e8eb"/><stop offset="0.5" stop-color="#c4c8cd"/><stop offset="1" stop-color="#9ea3aa"/></linearGradient>
+  <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34373c"/><stop offset="1" stop-color="#141517"/></linearGradient>
+  <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3d98f"/><stop offset="1" stop-color="#b8913f"/></linearGradient>
+  <linearGradient id="cream" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f3efe4"/><stop offset="1" stop-color="#d9d3c3"/></linearGradient>
+  <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+    <feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#000" flood-opacity="0.28"/>
+  </filter>
+  <filter id="lift" x="-20%" y="-20%" width="140%" height="160%">
+    <feDropShadow dx="0.15" dy="0.35" stdDeviation="0.3" flood-color="#000" flood-opacity="0.45"/>
+  </filter>
+  <pattern id="pins" x="7.1" y="0.96" width="2.54" height="2.54" patternUnits="userSpaceOnUse">
+    <rect x="0.95" y="0.95" width="0.64" height="0.64" fill="url(#gold)"/>
+  </pattern>
+</defs>
+
+<!-- the board -->
+<mask id="holes"><rect x="-1" y="-1" width="87" height="58" fill="#fff"/>
+  <circle cx="3.5" cy="3.5" r="1.35" fill="#000"/><circle cx="61.5" cy="3.5" r="1.35" fill="#000"/>
+  <circle cx="3.5" cy="52.5" r="1.35" fill="#000"/><circle cx="61.5" cy="52.5" r="1.35" fill="#000"/></mask>
+<g filter="url(#shadow)">
+  <rect x="0" y="0" width="85" height="56" rx="3" fill="url(#pcb)" mask="url(#holes)"/>
+</g>
+<rect x="0.15" y="0.15" width="84.7" height="55.7" rx="2.9" fill="none" stroke="#5fc07e" stroke-opacity="0.35" stroke-width="0.3"/>
+
+<!-- traces, faint -->
+<g stroke="#5bbf7a" stroke-opacity="0.22" stroke-width="0.35" fill="none" stroke-linecap="round">
+  <path d="M36 29 H40"/><path d="M36 31 H40"/><path d="M36 33 H40"/><path d="M36 35 H40"/>
+  <path d="M28.5 37 V44 L25 49"/><path d="M30.5 37 V45 L39 49"/><path d="M26.5 37 V42 L12 47"/>
+  <path d="M52.5 26 H56"/><path d="M52.5 34 L57.6 39"/><path d="M63 24 L69 18"/><path d="M63 26 L69 27"/>
+  <path d="M19 21 L24 23"/><path d="M14 9 V7"/><path d="M45 7 V20"/><path d="M48 7 V20"/>
+</g>
+
+<!-- mounting holes -->
+<g fill="none" stroke="url(#gold)" stroke-width="1.15">
+  <circle cx="3.5" cy="3.5" r="1.95"/>
+  <circle cx="61.5" cy="3.5" r="1.95"/>
+  <circle cx="3.5" cy="52.5" r="1.95"/>
+  <circle cx="61.5" cy="52.5" r="1.95"/>
+</g>
+
+<!-- 40-pin header -->
+<g filter="url(#lift)">
+  <rect x="7.1" y="0.96" width="50.8" height="5.08" rx="0.3" fill="#18191b"/>
+  <rect x="7.1" y="0.96" width="50.8" height="5.08" fill="url(#pins)"/>
+</g>
+
+<!-- wireless module under its can -->
+<g filter="url(#lift)">
+  <rect x="6.6" y="9.2" width="13.4" height="11.2" rx="0.6" fill="url(#metal)"/>
+  <rect x="7.4" y="10" width="11.8" height="9.6" rx="0.4" fill="none" stroke="#ffffff" stroke-opacity="0.5" stroke-width="0.25"/>
+</g>
+
+<!-- display connector -->
+<g filter="url(#lift)">
+  <rect x="1.4" y="16.5" width="4.4" height="21.5" rx="0.3" fill="url(#cream)"/>
+  <rect x="4.5" y="16.5" width="1.3" height="21.5" fill="#2a2b2e"/>
+</g>
+
+<!-- the processor's lid, memory, USB controller and other chips -->
+<g filter="url(#lift)">
+  <rect x="21.2" y="21.5" width="15.4" height="15.4" rx="0.8" fill="url(#lid)"/>
+  <rect x="22.1" y="22.4" width="13.6" height="13.6" rx="0.5" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.25"/>
+  <rect x="40.4" y="22.4" width="12" height="13.6" rx="0.4" fill="url(#chip)"/>
+  <rect x="56.2" y="21.6" width="7" height="7" rx="0.3" fill="url(#chip)"/>
+  <rect x="57.6" y="38.6" width="5.4" height="5.4" rx="0.3" fill="url(#chip)"/>
+  <rect x="9.2" y="36.6" width="5" height="5" rx="0.3" fill="url(#chip)"/>
+  <rect x="24" y="9.4" width="4.2" height="4.2" rx="0.2" fill="url(#chip)"/>
+</g>
+<circle cx="41.6" cy="23.6" r="0.35" fill="#5a5d63"/>
+
+<!-- small parts -->
+<g fill="#c9b48a">
+  <rect x="17.2" y="25" width="1" height="0.6"/><rect x="17.2" y="27" width="1" height="0.6"/><rect x="17.2" y="29" width="1" height="0.6"/>
+  <rect x="38" y="20" width="0.6" height="1"/><rect x="38" y="38" width="0.6" height="1"/>
+  <rect x="31" y="11" width="1" height="0.6"/><rect x="33" y="11" width="1" height="0.6"/><rect x="35" y="11" width="1" height="0.6"/>
+  <rect x="53.5" y="30.5" width="0.6" height="1"/><rect x="16.2" y="38.5" width="1" height="0.6"/><rect x="16.2" y="40.5" width="1" height="0.6"/>
+</g>
+<g fill="#2b2c2f">
+  <rect x="31" y="13" width="1" height="0.6"/><rect x="33" y="13" width="1" height="0.6"/>
+  <rect x="12" y="25" width="1.6" height="1"/><rect x="12" y="28" width="1.6" height="1"/>
+</g>
+<!-- status lights -->
+<rect x="1.4" y="41.5" width="1.2" height="0.8" rx="0.2" fill="#ff4d3d"/>
+<rect x="1.4" y="43.3" width="1.2" height="0.8" rx="0.2" fill="#55e07a"/>
+
+<!-- camera connector -->
+<g filter="url(#lift)">
+  <rect x="44.4" y="38.6" width="4.4" height="16.4" rx="0.3" fill="url(#cream)"/>
+  <rect x="44.4" y="38.6" width="1.3" height="16.4" fill="#2a2b2e"/>
+</g>
+
+<!-- bottom edge: power, two displays, audio -->
+<g filter="url(#lift)">
+  <rect x="6.9" y="49.2" width="8.6" height="8.1" rx="1.2" fill="url(#metalV)"/>
+  <rect x="8.1" y="55.8" width="6.2" height="1.1" rx="0.5" fill="#6c7178"/>
+  <rect x="22.4" y="50.2" width="7.2" height="6.9" rx="0.6" fill="url(#metalV)"/>
+  <rect x="23.6" y="55.9" width="4.8" height="0.9" rx="0.3" fill="#6c7178"/>
+  <rect x="35.9" y="50.2" width="7.2" height="6.9" rx="0.6" fill="url(#metalV)"/>
+  <rect x="37.1" y="55.9" width="4.8" height="0.9" rx="0.3" fill="#6c7178"/>
+  <rect x="50.8" y="44" width="6.6" height="12.4" rx="0.6" fill="url(#chip)"/>
+  <rect x="51.9" y="55.6" width="4.4" height="2.9" rx="0.6" fill="#1c1d20"/>
+</g>
+
+<!-- right edge: two USB pairs and Ethernet -->
+<g filter="url(#lift)">
+  <rect x="69.6" y="2.4" width="17.6" height="13.2" rx="0.6" fill="url(#metal)"/>
+  <rect x="69.6" y="20.4" width="17.6" height="13.2" rx="0.6" fill="url(#metal)"/>
+  <rect x="65.8" y="37.7" width="21.8" height="16.1" rx="0.6" fill="url(#metal)"/>
+</g>
+<g fill="none" stroke="#8e939a" stroke-width="0.3" stroke-opacity="0.8">
+  <rect x="71" y="4" width="14.6" height="10" rx="0.5"/><path d="M71 9 H85.6"/>
+  <rect x="71" y="22" width="14.6" height="10" rx="0.5"/><path d="M71 27 H85.6"/>
+  <rect x="67.4" y="39.4" width="18.6" height="12.7" rx="0.5"/>
+</g>
+<g fill="#ffffff" fill-opacity="0.55">
+  <rect x="70" y="2.8" width="16.8" height="0.5" rx="0.25"/><rect x="70" y="20.8" width="16.8" height="0.5" rx="0.25"/><rect x="66.2" y="38.1" width="21" height="0.5" rx="0.25"/>
+</g>
+<rect x="86.6" y="21.8" width="0.6" height="10.4" fill="#2a6ff0"/>
+<rect x="86.6" y="3.8" width="0.6" height="10.4" fill="#1f2022"/>
+</svg>
