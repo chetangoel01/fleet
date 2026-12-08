@@ -227,7 +227,7 @@ struct PiPage: View {
             rows.append(Row(title: "Memory", value: "\(Int(memory.rounded()))% used"))
         }
         if let used = pi.swapUsedGb, let total = pi.swapTotalGb, used >= 0.01 {
-            rows.append(Row(title: "Swap", value: "\(megabytes(used)) of \(megabytes(total))"))
+            rows.append(Row(title: "Swap", value: "\(megabytes(used * 1000)) of \(megabytes(total * 1000))"))
         }
         return rows
     }
@@ -353,8 +353,6 @@ func serviceName(_ unit: String) -> String {
 }
 
 private func ghz(_ mhz: Double) -> String { String(format: "%.1f GHz", mhz / 1000) }
-
-private func megabytes(_ gb: Double) -> String { gb >= 1 ? String(format: "%.1f GB", gb) : String(format: "%.0f MB", gb * 1000) }
 
 /// The memory the Pi was sold with, from what Linux counts (a little under it): 8 GB for 8.2 counted.
 private func memorySize(_ counted: Double) -> String {
