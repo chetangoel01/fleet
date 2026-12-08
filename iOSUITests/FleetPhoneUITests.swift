@@ -141,7 +141,8 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'CPU'")).firstMatch.waitForExistence(timeout: 10))
         sleep(2)        // the Macs' pictures
         keep("overview")
-        for _ in 0..<4 where !card.isHittable { app.swipeUp() }
+        // Up until the whole card shows: one cut off at the bottom already counts as hittable.
+        for _ in 0..<4 where card.frame.maxY > app.windows.firstMatch.frame.maxY - 40 { app.swipeUp() }
         keep("pi card")
         card.press(forDuration: 1)
         let copy = app.buttons["Copy Address"]
@@ -152,7 +153,7 @@ final class FleetPhoneUITests: XCTestCase {
         card.tap()
         XCTAssertTrue(app.staticTexts["Storage"].waitForExistence(timeout: 5))
         keep("pi page")
-        for step in 1...4 {
+        for step in 1...3 {
             app.swipeUp()
             keep("pi page \(step + 1)")
         }

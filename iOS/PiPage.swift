@@ -119,7 +119,8 @@ struct PiPage: View {
                         Text(pi.shortModel.map { "Raspberry \($0)" } ?? "Raspberry Pi").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                         Text([store.piAnswering ? nil : "Not answering", pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        let problems = store.piAnswering ? piProblems(pi, drive) + (pi.underVoltageNow == true ? [Problem(subject: "Raspberry Pi", detail: "power too low", level: .bad)] : []) : []
+                        // Power too low first, as on the card, where it has its own line.
+                        let problems = store.piAnswering ? (pi.underVoltageNow == true ? [Problem(subject: "Raspberry Pi", detail: "power too low", level: .bad)] : []) + piProblems(pi, drive) : []
                         if !problems.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(Array(problems.enumerated()), id: \.offset) { ProblemLabel(problem: $1) }
@@ -145,7 +146,7 @@ struct PiPage: View {
                     }
 
                     if pi.tailscaleRunning != nil || pi.ethernetMbps != nil {
-                        Panel(title: "Network", value: pi.tailscaleIp ?? "") {
+                        Panel(title: "Network") {
                             if let running = pi.tailscaleRunning {
                                 Line(title: "Tailscale", value: running ? "Connected" : "Off", level: running ? nil : .bad)
                             }
@@ -209,14 +210,14 @@ struct PiPage: View {
                 let why = pi.throttledNow == true || pi.softTempLimitNow == true ? "Slowed down by heat" : "Clock capped"
                 rows.append(Row(title: "Throttling", value: why, level: .warn))
             } else {
-                rows.append(Row(title: "Throttling", value: since ? "None · slowed down since start-up" : "None since start-up"))
+                rows.append(Row(title: "Throttling", value: since ? "Not now · slowed earlier" : "None since start-up"))
             }
         }
         if let cpu = pi.cpuShare {
             rows.append(Row(title: "CPU", value: "\(Int(cpu.rounded()))%" + (pi.cores.map { " of \($0) cores" } ?? "")))
         }
         if let now = pi.cpuMhz, let top = pi.cpuMaxMhz {
-            rows.append(Row(title: "Clock", value: "\(ghz(now)) of \(ghz(top))"))
+            rows.append(Row(title: "Clock", value: String(format: "%.1f of %.1f GHz", now / 1000, top / 1000)))
         }
         if let loads = pi.loads, loads.count == 3 {
             rows.append(Row(title: "Load", value: loads.map { String(format: "%.2f", $0) }.joined(separator: " · ")))
@@ -298,7 +299,7 @@ struct PiPage: View {
         var rows: [Row] = []
         if let model = pi.model { rows.append(Row(title: "Model", value: model)) }
         if let total = pi.memoryTotalGb { rows.append(Row(title: "Memory", value: memorySize(total))) }
-        if let os = pi.os { rows.append(Row(title: "System", value: os)) }
+        if let os = pi.os { rows.append(Row(title: "OS", value: os)) }
         if let kernel = pi.kernel { rows.append(Row(title: "Kernel", value: kernel)) }
         if let arch = pi.arch { rows.append(Row(title: "Architecture", value: arch == "aarch64" ? "64-bit Arm" : arch)) }
         return rows
@@ -351,8 +352,6 @@ func serviceName(_ unit: String) -> String {
     default: unit.hasSuffix(".timer") ? String(unit.dropLast(6)) : unit
     }
 }
-
-private func ghz(_ mhz: Double) -> String { String(format: "%.1f GHz", mhz / 1000) }
 
 /// The memory the Pi was sold with, from what Linux counts (a little under it): 8 GB for 8.2 counted.
 private func memorySize(_ counted: Double) -> String {
