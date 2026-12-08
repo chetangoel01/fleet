@@ -34,7 +34,8 @@ struct Overview: View {
             }
             // A card opens into its page, and closes back into it: the system's zoom, which a drag can interrupt.
             .navigationDestination(for: String.self) { name in
-                MacPage(name: name).navigationTransition(.zoom(sourceID: name, in: cards))
+                Group { if name == PiPage.id { PiPage() } else { MacPage(name: name) } }
+                    .navigationTransition(.zoom(sourceID: name, in: cards))
             }
             .sheet(isPresented: $editing) { MacsEditor() }
         }
@@ -92,9 +93,12 @@ struct Overview: View {
                         // Beside the card's link, not in it, so a tap on a button does not open the page.
                         .overlay(alignment: .topTrailing) { HStack(spacing: -10) { WakeButton(mac: mac); PowerButton(mac: mac); AwakeButton(mac: mac) } }
                     }
+                    if store.pi != nil {
+                        NavigationLink(value: PiPage.id) { PiCard().matchedTransitionSource(id: PiPage.id, in: cards) }
+                            .buttonStyle(Pressable(scale: 0.98))
+                    }
                 }
                 .animation(.snappy(duration: 0.25), value: macs.map(\.id))
-                PiPanel()
                 Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
@@ -439,17 +443,106 @@ func link(_ item: Status.Container, on host: String) -> URL? {
 }
 
 
-/// The Raspberry Pi beside m1-server, which watches the Macs and holds m1-server's Time Machine drive: its health from
-/// the watcher's status, once it has answered. While it does not answer, its last answer stays under "Not answering".
-private struct PiPanel: View {
+/// The Raspberry Pi's colour, for its icon: the Pi has no picture of its own to show, as each Mac does.
+private let raspberry = Color(red: 0.77, green: 0.10, blue: 0.29)
+
+/// The Raspberry Pi beside m1-server, which watches the Macs and holds m1-server's Time Machine drive, as a card like
+/// a Mac's: its icon, its power, CPU, memory and the SD card's free space, then its temperature, the backup drive and
+/// uptime. Shown once the Pi has answered; while it does not, its last answer stays, greyed, under "Not answering".
+private struct PiCard: View {
     @Environment(Store.self) private var store
 
     var body: some View {
         if let pi = store.pi {
-            Panel(title: "Raspberry Pi", value: store.piAnswering ? pi.uptimeS.map { "up \(span($0))" } ?? "" : "Not answering") {
-                ForEach(Array(rows(pi).enumerated()), id: \.offset) { Line($1) }
+            let off = !store.piAnswering
+            let hot = (pi.tempC ?? 0) >= 80 || pi.throttledNow == true
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 54, weight: .light))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(raspberry)
+                        .frame(width: 124, height: 124 * 0.72)
+                        .grayscale(off ? 1 : 0)
+                        .opacity(off ? 0.5 : 1)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Raspberry Pi").font(.title3.weight(.semibold)).foregroundStyle(off ? .secondary : .primary).lineLimit(1)
+                            if off {
+                                Text("Not answering").font(.footnote).foregroundStyle(.secondary)
+                            } else if pi.underVoltageNow == true {
+                                Label("Power too low", systemImage: "bolt.trianglebadge.exclamationmark").font(.footnote).foregroundStyle(.red)
+                            } else if pi.underVoltageNow == false {
+                                Label("Power good", systemImage: "bolt").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(alignment: .top, spacing: 0) {
+                            if let load = pi.load, let cores = pi.cores, cores > 0 {
+                                Reading(value: "\(Int((min(load / Double(cores), 1) * 100).rounded()))%",
+                                        title: hot ? "CPU \(Int((pi.tempC ?? 0).rounded()))°" : "CPU", hot: hot)
+                            }
+                            if let memory = pi.memoryUsedPct { Reading(value: "\(Int(memory.rounded()))%", title: "Memory") }
+                            if let free = pi.sdFreeGb { Reading(value: gigabytes(free), title: "Free") }
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Divider().padding(.bottom, 4)
+                    if let temperature = pi.tempC { Fact(symbol: "thermometer.medium", text: "\(Int(temperature.rounded())) °C", label: "Temperature") }
+                    if let drive = PiPage.driveRow(store.piDrive) { Fact(symbol: "externaldrive", text: "Backup drive · \(drive.value)", label: "Backup drive") }
+                    if let uptime = pi.uptimeS { Fact(symbol: "clock", text: "Up \(span(uptime))", label: "Uptime") }
+                }
+                .padding(.leading, 4)
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .surface()
+            .contentShape(Rectangle())
+            .foregroundStyle(.primary)
+        }
+    }
+}
+
+/// The Raspberry Pi's page: every reading its watcher gives, as rows.
+struct PiPage: View {
+    static let id = "fleet-watch on the Raspberry Pi"     // its place among the Macs' names in navigation
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        ScrollView {
+            if let pi = store.pi {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(spacing: 3) {
+                        Image(systemName: "cpu").font(.system(size: 96, weight: .light)).symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(raspberry).frame(height: 150)
+                        Text(pi.model ?? "Raspberry Pi").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                        Text([store.piAnswering ? nil : "Not answering", pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    Panel { ForEach(Array(rows(pi).enumerated()), id: \.offset) { Line($1) } }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
         }
+        .refreshable { await store.refresh() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Raspberry Pi")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The Time Machine drive on the Pi as one row: its free space and temperature, or why that is not known.
+    static func driveRow(_ drive: Status.PiDrive?) -> Row? {
+        guard let drive else { return nil }
+        if let at = drive.at, Date().timeIntervalSince(at) < 15 * 60, drive.mounted == true, let free = drive.freeGb {
+            return Row(title: "Backup drive", value: "\(gigabytes(free)) free" + (drive.tempC.map { " · \($0) °C" } ?? ""))
+        }
+        return drive.mounted == false ? Row(title: "Backup drive", value: "Not mounted", level: .bad) : unread("Backup drive", nil)
     }
 
     private func rows(_ pi: Status.Pi) -> [Row] {
@@ -463,17 +556,11 @@ private struct PiPanel: View {
                             : Row(title: "Power", value: pi.underVoltageSinceStart == true ? "Good · dipped since start-up" : "Good"))
         }
         if let load = pi.load, let cores = pi.cores, cores > 0 {
-            rows.append(Row(title: "CPU", value: "\(Int((min(load / Double(cores), 1) * 100).rounded()))%"))
+            rows.append(Row(title: "CPU", value: "\(Int((min(load / Double(cores), 1) * 100).rounded()))% of \(cores) cores"))
         }
         if let memory = pi.memoryUsedPct { rows.append(Row(title: "Memory", value: "\(Int(memory.rounded()))% used")) }
-        if let free = pi.sdFreeGb { rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free")) }
-        if let drive = store.piDrive {
-            if let at = drive.at, Date().timeIntervalSince(at) < 15 * 60, drive.mounted == true, let free = drive.freeGb {
-                rows.append(Row(title: "Backup drive", value: "\(gigabytes(free)) free" + (drive.tempC.map { " · \($0) °C" } ?? "")))
-            } else {
-                rows.append(drive.mounted == false ? Row(title: "Backup drive", value: "Not mounted", level: .bad) : unread("Backup drive", nil))
-            }
-        }
+        if let free = pi.sdFreeGb, let total = pi.sdTotalGb { rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free of \(gigabytes(total))")) }
+        if let drive = Self.driveRow(store.piDrive) { rows.append(drive) }
         return rows
     }
 }
