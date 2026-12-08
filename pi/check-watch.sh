@@ -18,6 +18,8 @@
 #  - no backup drive samples yet: the status makes up a reading          -> "drive: no samples, named with no reading"
 #  - a reading loses its time, so an old one looks current               -> "drive: the last sample, with its time"
 #  - an unmounted drive or a blank SMART read breaks the status          -> "drive: unmounted, blanks left out"
+#  - the firmware's power bits are read wrong                            -> "pi: under-voltage now, throttled since start-up"
+#  - no firmware tool makes up a power reading or breaks the status      -> "pi: no firmware tool, power left out"
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -94,7 +96,7 @@ chmod +x "$work/bin/curl"
 start() {
     PATH="$work/bin:$PATH" python3 "$here/fleet-watch.py" --listen 127.0.0.1 --port 4789 --key-folder "$work/keys" --state-folder "$work/state" \
         --push-host http://127.0.0.1:4788 --mac-port 4787 --every 1 --misses 5 --tailscale "$work/tailscale" \
-        --drive-samples "$work/samples.csv" --drive-for macone 2>>"$work/log" &
+        --drive-samples "$work/samples.csv" --drive-for macone --vcgencmd "$work/vcgencmd" 2>>"$work/log" &
     watcher=$!
     for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4789/status && return; sleep 0.1; done
 }
@@ -120,6 +122,12 @@ check "drive: the last sample, with its time" \
     '[ "$(drive)" = "{\"at\": \"$want\", \"for\": \"macone\", \"free_gb\": 284.0, \"health\": \"PASSED\", \"media_errors\": 0, \"mounted\": true, \"temp_c\": 70, \"total_gb\": 470.0}" ]'
 echo "2026-12-08 14:44:46,no,,,0,0,,,,,,,,,no,0,0" >> "$work/samples.csv"
 check "drive: unmounted, blanks left out" '[ "$(drive)" = "{\"at\": \"${want%42:46Z}44:46Z\", \"for\": \"macone\", \"mounted\": false}" ]'
+pi() { curl -s http://127.0.0.1:4789/status | python3 -c 'import json,sys; p=json.load(sys.stdin)["pi"]; print(" ".join(f"{k}={p[k]}" for k in sorted(p) if k.endswith(("_now", "_start"))), all(k in p for k in ("cores", "load", "memory_used_pct", "sd_free_gb", "sd_total_gb", "uptime_s")))'; }
+printf '#!/bin/bash\necho throttled=0x40001\n' > "$work/vcgencmd"; chmod +x "$work/vcgencmd"
+check "pi: under-voltage now, throttled since start-up" \
+    '[ "$(pi)" = "throttled_now=False throttled_since_start=True under_voltage_now=True under_voltage_since_start=False True" ]'
+rm "$work/vcgencmd"
+check "pi: no firmware tool, power left out" '[ "$(pi)" = " True" ]'
 check "a bad registration is refused" \
     '[ "$(curl -s -o /dev/null -w %{http_code} -X POST "http://127.0.0.1:4789/push/register?token=XYZ&topic=t.x&team=ABCDE12345&watch=One@macone")" = 400 ]'
 curl -s -X POST "http://127.0.0.1:4789/push/register?token=$token&topic=com.example.app&team=ABCDE12345&watch=One@macone&watch=Two@mactwo" >/dev/null

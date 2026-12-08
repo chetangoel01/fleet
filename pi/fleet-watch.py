@@ -4,7 +4,8 @@
 Every minute it asks each Mac the iPhone named for its status. A Mac that misses five rounds in a row gets one
 "Not answering" notification on the iPhone, and one "Answering again" when it is back. The iPhone gives the Pi its
 notification token and the Macs to watch with POST /push/register, and GET /status shows what the Pi holds.
-With --drive-for, GET /status also carries the latest reading of the Time Machine drive plugged into the Pi, taken from
+GET /status also carries the Pi's own health: its temperature, power (under-voltage and throttling, now and since
+start-up), load, memory, SD card space and uptime. With --drive-for, it also carries the latest reading of the Time Machine drive plugged into the Pi, taken from
 the samples tm-disk-monitor writes, for the iPhone to show on that Mac's page.
 
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
@@ -30,6 +31,7 @@ p.add_argument("--misses", type=int, default=5)
 p.add_argument("--tailscale", default="tailscale")
 p.add_argument("--drive-for", default="")                    # the Mac whose Time Machine drive is plugged into the Pi
 p.add_argument("--drive-samples", default="/var/log/tm-disk/samples.csv")
+p.add_argument("--vcgencmd", default="vcgencmd")              # the firmware's tool, for under-voltage and throttling
 args = p.parse_args()
 os.makedirs(args.state_folder, exist_ok=True)
 REGISTRATION = os.path.join(args.state_folder, "push.json")
@@ -205,6 +207,41 @@ def drive():
     return result
 
 
+def pi():
+    """This Pi's health. A reading that cannot be taken is left out."""
+    result = {"cores": os.cpu_count(), "load": round(os.getloadavg()[0], 2)}
+    try:
+        result["model"] = open("/proc/device-tree/model").read().strip("\0 \n")
+    except OSError:
+        pass
+    try:
+        result["temp_c"] = round(int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run([args.vcgencmd, "get_throttled"], capture_output=True, text=True, timeout=5).stdout
+        bits = int(out.strip().split("=")[1], 16)
+        # The firmware's bits: 0 under-voltage now, 2 throttled now, 16 under-voltage and 18 throttled since start-up.
+        result.update(under_voltage_now=bool(bits & 1), throttled_now=bool(bits & 4),
+                      under_voltage_since_start=bool(bits & 1 << 16), throttled_since_start=bool(bits & 1 << 18))
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        info = dict(line.split(":", 1) for line in open("/proc/meminfo"))
+        total, available = (int(info[k].split()[0]) for k in ("MemTotal", "MemAvailable"))
+        result["memory_used_pct"] = round(100 * (total - available) / total, 1)
+    except (OSError, KeyError, ValueError):
+        pass
+    disk = os.statvfs("/")
+    result["sd_free_gb"] = round(disk.f_bavail * disk.f_frsize / 1e9, 1)
+    result["sd_total_gb"] = round(disk.f_blocks * disk.f_frsize / 1e9, 1)
+    try:
+        result["uptime_s"] = int(float(open("/proc/uptime").read().split()[0]))
+    except (OSError, ValueError):
+        pass
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, body=b""):
         self.send_response(code)
@@ -216,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/status":
             return self.reply(404)
-        result = {"watcher": "fleet-watch"}
+        result = {"watcher": "fleet-watch", "pi": pi()}
         if push_key():
             registered = registration() or {}
             result["push"] = {"watching": registered.get("watch", [])}

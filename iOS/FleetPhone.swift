@@ -164,17 +164,25 @@ final class Store {
     /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time
     /// then shows it is old.
     private(set) var piDrive: Status.PiDrive?
+    /// The Pi's own health, as it last told it, and whether it answered the last time it was asked.
+    private(set) var pi: Status.Pi?
+    private(set) var piAnswering = true
 
     /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
     @discardableResult private func watching() async -> Status.Push? {
-        struct Answer: Decodable { var push: Status.Push?; var drive: Status.PiDrive? }
-        guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }),
-              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4)) else { return nil }
+        struct Answer: Decodable { var push: Status.Push?; var drive: Status.PiDrive?; var pi: Status.Pi? }
+        guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }) else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4)) else {
+            piAnswering = false
+            return nil
+        }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601
         let answer = try? decoder.decode(Answer.self, from: data)
+        piAnswering = answer != nil
         if let drive = answer?.drive { piDrive = drive }
+        if let pi = answer?.pi { self.pi = pi }
         return answer?.push
     }
 

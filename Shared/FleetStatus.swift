@@ -115,6 +115,13 @@ struct Status: Decodable {
     struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
     /// A mark of the iPhone it tells, and the Macs it watches for that iPhone, each as "name@host".
     struct Push: Decodable { var device: String?; var watching: [String] }     // what fleet-watch on the Pi holds
+    /// The Pi's own health, from fleet-watch's status. Power is the firmware's: under-voltage or throttling now, and
+    /// whether either happened since the Pi started.
+    struct Pi: Decodable {
+        var model: String?; var tempC: Double?; var cores: Int?; var load: Double?; var memoryUsedPct: Double?
+        var underVoltageNow: Bool?; var throttledNow: Bool?; var underVoltageSinceStart: Bool?; var throttledSinceStart: Bool?
+        var sdFreeGb: Double?; var sdTotalGb: Double?; var uptimeS: Double?
+    }
     /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample.
     struct PiDrive: Decodable {
         var mac: String; var at: Date?; var mounted: Bool?; var freeGb: Double?; var totalGb: Double?

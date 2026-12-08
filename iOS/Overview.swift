@@ -94,6 +94,7 @@ struct Overview: View {
                     }
                 }
                 .animation(.snappy(duration: 0.25), value: macs.map(\.id))
+                PiPanel()
                 Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
@@ -437,3 +438,42 @@ func link(_ item: Status.Container, on host: String) -> URL? {
     return URL(string: "http://\(host):\(port)")
 }
 
+
+/// The Raspberry Pi beside m1-server, which watches the Macs and holds m1-server's Time Machine drive: its health from
+/// the watcher's status, once it has answered. While it does not answer, its last answer stays under "Not answering".
+private struct PiPanel: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        if let pi = store.pi {
+            Panel(title: "Raspberry Pi", value: store.piAnswering ? pi.uptimeS.map { "up \(span($0))" } ?? "" : "Not answering") {
+                ForEach(Array(rows(pi).enumerated()), id: \.offset) { Line($1) }
+            }
+        }
+    }
+
+    private func rows(_ pi: Status.Pi) -> [Row] {
+        var rows: [Row] = []
+        if let temperature = pi.tempC {
+            let hot = temperature >= 80 || pi.throttledNow == true
+            rows.append(Row(title: "Temperature", value: "\(Int(temperature.rounded())) °C" + (pi.throttledNow == true ? " · slowed down" : ""), level: hot ? .warn : nil))
+        }
+        if let now = pi.underVoltageNow {
+            rows.append(now ? Row(title: "Power", value: "Too low", level: .bad)
+                            : Row(title: "Power", value: pi.underVoltageSinceStart == true ? "Good · dipped since start-up" : "Good"))
+        }
+        if let load = pi.load, let cores = pi.cores, cores > 0 {
+            rows.append(Row(title: "CPU", value: "\(Int((min(load / Double(cores), 1) * 100).rounded()))%"))
+        }
+        if let memory = pi.memoryUsedPct { rows.append(Row(title: "Memory", value: "\(Int(memory.rounded()))% used")) }
+        if let free = pi.sdFreeGb { rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free")) }
+        if let drive = store.piDrive {
+            if let at = drive.at, Date().timeIntervalSince(at) < 15 * 60, drive.mounted == true, let free = drive.freeGb {
+                rows.append(Row(title: "Backup drive", value: "\(gigabytes(free)) free" + (drive.tempC.map { " · \($0) °C" } ?? "")))
+            } else {
+                rows.append(drive.mounted == false ? Row(title: "Backup drive", value: "Not mounted", level: .bad) : unread("Backup drive", nil))
+            }
+        }
+        return rows
+    }
+}
