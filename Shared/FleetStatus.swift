@@ -226,6 +226,7 @@ enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
     case status(Status)
     case failed(String)
+    case watcher                // the Raspberry Pi's fleet-watch, which answers on the same port and is no Mac
 }
 
 func fetch(_ machine: Machine) async -> Fetched {
@@ -233,6 +234,8 @@ func fetch(_ machine: Machine) async -> Fetched {
     request.timeoutInterval = 6
     do {
         let (data, _) = try await URLSession.shared.data(for: request)
+        struct Marker: Decodable { var watcher: String? }
+        if (try? JSONDecoder().decode(Marker.self, from: data))?.watcher != nil { return .watcher }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601

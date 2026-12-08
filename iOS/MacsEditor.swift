@@ -21,7 +21,8 @@ struct MacsEditor: View {
                             // The dot shows at once whether a name just added answers, the likeliest mistake here.
                             Toggle(isOn: $mac.alwaysOn) {
                                 HStack(spacing: 8) {
-                                    Dot(level: store.macs.first { $0.id == mac.name }?.level ?? .off)
+                                    Dot(level: mac.watcher == true ? (store.pi == nil ? .off : store.piAnswering ? .ok : .bad)
+                                        : store.macs.first { $0.id == mac.name }?.level ?? .off)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(mac.machine.name)
                                         if mac.name != mac.machine.name {

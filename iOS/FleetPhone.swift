@@ -60,6 +60,7 @@ struct Saved: Codable, Hashable, Identifiable {
     var seen: Date?             // when it last answered, for a Mac that has stopped
     var model: String?          // its model code from that answer, so a Mac that has stopped keeps its picture
     var change: Change?         // a restart or sleep sent from this iPhone, until the Mac shows how it went
+    var watcher: Bool?          // the Raspberry Pi's watcher, added like a Mac: shown as its panel, not as a card
     var id: String { name }
 
     /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
@@ -155,10 +156,12 @@ final class Store {
     @ObservationIgnored var deviceToken: String?
     @ObservationIgnored private var askedToNotify = false
 
-    /// The always-on machine that watches the Macs and sends this iPhone notifications: the Raspberry Pi, named by
-    /// FleetWatcher in Info.plist. Its fleet-watch answers on the same port as the helpers.
+    /// The always-on machine that watches the Macs and sends this iPhone notifications: the Raspberry Pi. Its
+    /// fleet-watch answers on the same port as the helpers. It is the one added in the Macs sheet, by its address on a
+    /// phone that cannot look up Tailscale names, else the name FleetWatcher gives in Info.plist.
     private var watcher: URL? {
-        (Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String).flatMap { URL(string: "http://\($0):4791/") }
+        (saved.first { $0.watcher == true }?.name ?? Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String)
+            .flatMap { URL(string: "http://\($0):4791/") }
     }
 
     /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time
@@ -206,7 +209,7 @@ final class Store {
         if push == nil { push = await watching() }
         guard let push else { return }
         let mark = SHA256.hash(data: Data(deviceToken.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-        let watch = saved.filter(\.alwaysOn).map { "\($0.machine.name)@\($0.name)" }.sorted()
+        let watch = saved.filter { $0.alwaysOn && $0.watcher != true }.map { "\($0.machine.name)@\($0.name)" }.sorted()
         guard push.device != mark || push.watching != watch else { return }
         var parts = URLComponents()
         parts.path = "push/register"
@@ -235,7 +238,7 @@ final class Store {
     }
 
     var macs: [Mac] {
-        saved.map { Mac(saved: $0, fetched: answers[$0.name] ?? .waiting, pending: pending.contains($0.name)) }
+        saved.filter { $0.watcher != true }.map { Mac(saved: $0, fetched: answers[$0.name] ?? .waiting, pending: pending.contains($0.name)) }
     }
 
     /// Every Mac's warnings, then each always-on Mac that did not answer.
@@ -267,13 +270,15 @@ final class Store {
                         saved[index].seen = status.time ?? Date()
                         saved[index].model = status.hardware?.model
                     }
+                } else if case .watcher = answer, let index = saved.firstIndex(where: { $0.name == name }) {
+                    saved[index].watcher = true
+                    saved[index].title = "Raspberry Pi"
                 }
                 settle(name, answer)
             }
         }
-        let watched = Task { await watching() }
         for ask in asks { await ask.value }
-        await watched.value
+        await watching()        // after the answers, which tell which entry is the Pi
     }
 
     /// Keeps a Mac awake or lets it sleep, then asks that Mac again so the page shows the hold.
