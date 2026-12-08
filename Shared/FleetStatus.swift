@@ -115,6 +115,12 @@ struct Status: Decodable {
     struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
     /// A mark of the iPhone it tells, and the Macs it watches for that iPhone, each as "name@host".
     struct Push: Decodable { var device: String?; var watching: [String] }     // what fleet-watch on the Pi holds
+    /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample.
+    struct PiDrive: Decodable {
+        var mac: String; var at: Date?; var mounted: Bool?; var freeGb: Double?; var totalGb: Double?
+        var health: String?; var tempC: Int?; var mediaErrors: Int?
+        enum CodingKeys: String, CodingKey { case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors }
+    }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
     struct Syncthing: Decodable { var state: String; var error: String?; var folders: [Folder]?; var devices: [Device]? }
     struct Folder: Decodable {

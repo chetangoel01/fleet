@@ -15,6 +15,9 @@
 #  - bad registrations are stored                                        -> "a bad registration is refused"
 #  - Macs dropped from the registration are still asked                  -> "register again with one Mac: the other is not asked"
 #  - no push key: the Pi claims it can send                              -> "no key: no push in status, register refused"
+#  - no backup drive samples yet: the status makes up a reading          -> "drive: no samples, named with no reading"
+#  - a reading loses its time, so an old one looks current               -> "drive: the last sample, with its time"
+#  - an unmounted drive or a blank SMART read breaks the status          -> "drive: unmounted, blanks left out"
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -90,7 +93,8 @@ chmod +x "$work/bin/curl"
 
 start() {
     PATH="$work/bin:$PATH" python3 "$here/fleet-watch.py" --listen 127.0.0.1 --port 4789 --key-folder "$work/keys" --state-folder "$work/state" \
-        --push-host http://127.0.0.1:4788 --mac-port 4787 --every 1 --misses 5 --tailscale "$work/tailscale" 2>>"$work/log" &
+        --push-host http://127.0.0.1:4788 --mac-port 4787 --every 1 --misses 5 --tailscale "$work/tailscale" \
+        --drive-samples "$work/samples.csv" --drive-for macone 2>>"$work/log" &
     watcher=$!
     for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4789/status && return; sleep 0.1; done
 }
@@ -107,6 +111,15 @@ check "no key: no push in status, register refused" \
 kill $watcher; wait $watcher 2>/dev/null; rmdir "$work/keys"; mv "$work/keys-away" "$work/keys"
 
 start
+drive() { curl -s http://127.0.0.1:4789/status | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("drive"), sort_keys=True))'; }
+check "drive: no samples, named with no reading" '[ "$(drive)" = "{\"for\": \"macone\"}" ]'
+printf '%s\n' "time,mounted,used_gb,free_gb,write_mb,read_mb,write_mbs,read_mbs,smart,temp_c,media_errors,error_log,pct_used,unsafe_shutdowns,undervolt_now,usb_errors,smb_clients" \
+    "2026-12-08 14:40:45,yes,185,285,1,1,0,0,PASSED,71,0,2426,26,75,no,0,1" "2026-12-08 14:42:46,yes,186,284,1,1,0,0,PASSED,70,0,2426,26,75,no,0,0" > "$work/samples.csv"
+want=$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime("2026-12-08 14:42:46", "%Y-%m-%d %H:%M:%S")))))')
+check "drive: the last sample, with its time" \
+    '[ "$(drive)" = "{\"at\": \"$want\", \"for\": \"macone\", \"free_gb\": 284.0, \"health\": \"PASSED\", \"media_errors\": 0, \"mounted\": true, \"temp_c\": 70, \"total_gb\": 470.0}" ]'
+echo "2026-12-08 14:44:46,no,,,0,0,,,,,,,,,no,0,0" >> "$work/samples.csv"
+check "drive: unmounted, blanks left out" '[ "$(drive)" = "{\"at\": \"${want%42:46Z}44:46Z\", \"for\": \"macone\", \"mounted\": false}" ]'
 check "a bad registration is refused" \
     '[ "$(curl -s -o /dev/null -w %{http_code} -X POST "http://127.0.0.1:4789/push/register?token=XYZ&topic=t.x&team=ABCDE12345&watch=One@macone")" = 400 ]'
 curl -s -X POST "http://127.0.0.1:4789/push/register?token=$token&topic=com.example.app&team=ABCDE12345&watch=One@macone&watch=Two@mactwo" >/dev/null

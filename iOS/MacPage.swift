@@ -108,6 +108,7 @@ private struct AwakeMenu: View {
 private struct Readings: View {
     var mac: Mac
     var status: Status
+    @Environment(Store.self) private var store
 
     var body: some View {
         let now = Date()
@@ -162,6 +163,7 @@ private struct Readings: View {
             let disks = status.disks.items ?? []
             Panel(title: "Storage") {
                 ForEach(disks, id: \.name) { disk in DriveLine(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }) }
+                if let drive = store.piDrive, drive.mac == mac.machine.name { PiDriveLines(drive: drive) }
                 ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 0) {
                         Line(row)
@@ -380,6 +382,34 @@ private struct DriveLine: View {
             ProgressView(value: min(max(1 - disk.freeGb / max(disk.totalGb, 1), 0), 1)).tint(low ? .orange : .accentColor)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+/// The Time Machine drive plugged into the Raspberry Pi, from the Pi's latest sample (one every 5 minutes): its space
+/// as a drive's bar, then its health and temperature. A sample over 15 minutes old is not read.
+private struct PiDriveLines: View {
+    var drive: Status.PiDrive
+
+    var body: some View {
+        let name = "Raspberry Pi"
+        if let at = drive.at, Date().timeIntervalSince(at) < 15 * 60 {
+            if drive.mounted == true, let free = drive.freeGb, let total = drive.totalGb {
+                DriveLine(disk: Status.Disk(name: name, freeGb: free, totalGb: total), low: false)
+                Line(health)
+            } else {
+                Line(title: name, value: "Not mounted", level: .bad)
+            }
+        } else {
+            Line(unread(name, nil))
+        }
+    }
+
+    private var health: Row {
+        let temperature = drive.tempC.map { " · \($0) °C" } ?? ""
+        if let health = drive.health, health != "PASSED" { return Row(title: "Drive health", value: "Failing" + temperature, level: .bad) }
+        if let errors = drive.mediaErrors, errors > 0 { return Row(title: "Drive health", value: "\(errors) media errors" + temperature, level: .warn) }
+        return Row(title: "Drive health", value: (drive.health == nil ? "not read" : "Good") + temperature,
+                   level: (drive.tempC ?? 0) >= 80 ? .warn : nil)
     }
 }
 

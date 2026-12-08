@@ -161,12 +161,21 @@ final class Store {
         (Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String).flatMap { URL(string: "http://\($0):4791/") }
     }
 
+    /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time
+    /// then shows it is old.
+    private(set) var piDrive: Status.PiDrive?
+
     /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
-    private func watching() async -> Status.Push? {
-        struct Answer: Decodable { var push: Status.Push? }
+    @discardableResult private func watching() async -> Status.Push? {
+        struct Answer: Decodable { var push: Status.Push?; var drive: Status.PiDrive? }
         guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }),
               let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4)) else { return nil }
-        return (try? JSONDecoder().decode(Answer.self, from: data))?.push
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601
+        let answer = try? decoder.decode(Answer.self, from: data)
+        if let drive = answer?.drive { piDrive = drive }
+        return answer?.push
     }
 
     /// Once the watcher can send notifications, asks iOS for leave to show them, which iOS puts to the person once,
@@ -254,7 +263,9 @@ final class Store {
                 settle(name, answer)
             }
         }
+        let watched = Task { await watching() }
         for ask in asks { await ask.value }
+        await watched.value
     }
 
     /// Keeps a Mac awake or lets it sleep, then asks that Mac again so the page shows the hold.

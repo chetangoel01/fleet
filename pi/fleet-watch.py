@@ -4,6 +4,8 @@
 Every minute it asks each Mac the iPhone named for its status. A Mac that misses five rounds in a row gets one
 "Not answering" notification on the iPhone, and one "Answering again" when it is back. The iPhone gives the Pi its
 notification token and the Macs to watch with POST /push/register, and GET /status shows what the Pi holds.
+With --drive-for, GET /status also carries the latest reading of the Time Machine drive plugged into the Pi, taken from
+the samples tm-disk-monitor writes, for the iPhone to show on that Mac's page.
 
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
@@ -26,6 +28,8 @@ p.add_argument("--mac-port", type=int, default=4791)
 p.add_argument("--every", type=float, default=60)
 p.add_argument("--misses", type=int, default=5)
 p.add_argument("--tailscale", default="tailscale")
+p.add_argument("--drive-for", default="")                    # the Mac whose Time Machine drive is plugged into the Pi
+p.add_argument("--drive-samples", default="/var/log/tm-disk/samples.csv")
 args = p.parse_args()
 os.makedirs(args.state_folder, exist_ok=True)
 REGISTRATION = os.path.join(args.state_folder, "push.json")
@@ -178,6 +182,29 @@ ONE = {"token": r"[0-9a-f]{64,200}", "topic": r"[A-Za-z0-9.-]{1,155}", "team": r
 WATCH = re.compile(r"[^@\x00-\x1f\x7f]{1,64}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 
 
+def drive():
+    """The Time Machine drive's latest sample: when it was taken, whether the drive is mounted, its space, SMART
+    health, temperature and media errors. Readings the sample left blank are left out."""
+    result = {"for": args.drive_for}
+    try:
+        with open(args.drive_samples) as f:
+            rows = f.read().splitlines()
+        row = dict(zip(rows[0].split(","), rows[-1].split(","))) if len(rows) > 1 else {}
+        result["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(row["time"], "%Y-%m-%d %H:%M:%S"))))
+    except (OSError, KeyError, ValueError):
+        return result
+    result["mounted"] = row.get("mounted") == "yes"
+    if row.get("used_gb") and row.get("free_gb"):
+        result["free_gb"] = float(row["free_gb"])
+        result["total_gb"] = float(row["used_gb"]) + float(row["free_gb"])
+    if row.get("smart"):
+        result["health"] = row["smart"]
+    for key in ("temp_c", "media_errors"):
+        if row.get(key, "").isdigit():
+            result[key] = int(row[key])
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, body=b""):
         self.send_response(code)
@@ -195,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
             result["push"] = {"watching": registered.get("watch", [])}
             if registered.get("token"):
                 result["push"]["device"] = mark(registered["token"])
+        if args.drive_for:
+            result["drive"] = drive()
         self.reply(200, json.dumps(result).encode())
 
     def do_POST(self):
