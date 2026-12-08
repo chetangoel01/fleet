@@ -7,7 +7,7 @@ After=network-online.target tailscaled.service
 [Service]
 Type=simple
 User=chetan
-ExecStart=/usr/bin/python3 /home/chetan/fleet-watch/fleet-watch.py --drive-for m1-server
+ExecStart=/usr/bin/python3 /home/chetan/fleet-watch/fleet-watch.py --drive-for m1-server --backups /srv/timemachine/backups
 Restart=always
 RestartSec=10
 

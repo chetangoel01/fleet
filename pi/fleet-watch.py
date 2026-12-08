@@ -4,14 +4,16 @@
 Every minute it asks each Mac the iPhone named for its status. A Mac that misses five rounds in a row gets one
 "Not answering" notification on the iPhone, and one "Answering again" when it is back. The iPhone gives the Pi its
 notification token and the Macs to watch with POST /push/register, and GET /status shows what the Pi holds.
-GET /status also carries the Pi's own health: its temperature, power (under-voltage and throttling, now and since
-start-up), load, memory, SD card space and uptime. With --drive-for, it also carries the latest reading of the Time Machine drive plugged into the Pi, taken from
-the samples tm-disk-monitor writes, for the iPhone to show on that Mac's page.
+GET /status also carries the Pi itself: its model, operating system and kernel, temperature, power (under-voltage
+and throttling, now and since start-up), CPU, load, clock, memory, SD card space, uptime, its Tailscale address and
+wired link, and whether the services it is there for are running. With --drive-for, it also carries the latest
+reading of the Time Machine drive plugged into the Pi, taken from the samples tm-disk-monitor writes, for the iPhone
+to show on the Pi's page and that Mac's; with --backups, the backups Time Machine finished on the share as well.
 
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
 """
-import argparse, base64, glob, hashlib, json, os, re, subprocess, sys, tempfile, threading, time
+import argparse, base64, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -31,7 +33,11 @@ p.add_argument("--misses", type=int, default=5)
 p.add_argument("--tailscale", default="tailscale")
 p.add_argument("--drive-for", default="")                    # the Mac whose Time Machine drive is plugged into the Pi
 p.add_argument("--drive-samples", default="/var/log/tm-disk/samples.csv")
+p.add_argument("--share-config", default="/etc/samba/smb.conf")     # for the size Time Machine may fill on the share
+p.add_argument("--backups", default="")                      # the share's folder of sparse bundles, for the backups finished there
+p.add_argument("--backups-user", default="timemachine")      # who owns them: their record is read as that user
 p.add_argument("--vcgencmd", default="vcgencmd")              # the firmware's tool, for under-voltage and throttling
+p.add_argument("--services", default="smbd,avahi-daemon,tailscaled,fleet-watch")   # systemd units whose state /status gives
 args = p.parse_args()
 os.makedirs(args.state_folder, exist_ok=True)
 REGISTRATION = os.path.join(args.state_folder, "push.json")
@@ -184,61 +190,241 @@ ONE = {"token": r"[0-9a-f]{64,200}", "topic": r"[A-Za-z0-9.-]{1,155}", "team": r
 WATCH = re.compile(r"[^@\x00-\x1f\x7f]{1,64}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 
 
+def number(text):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def share_cap():
+    """The size Samba lets Time Machine fill on the share, from its 'fruit:time machine max size', in GB."""
+    try:
+        for line in open(args.share_config):
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "fruit:time machine max size":
+                found = re.fullmatch(r"\s*([0-9.]+)\s*([KMGT]?)B?\s*", value.upper())
+                if found:
+                    return round(float(found[1]) * {"": 1e-9, "K": 1e-6, "M": 1e-3, "G": 1, "T": 1e3}[found[2]], 1)
+    except OSError:
+        pass
+    return None
+
+
 def drive():
     """The Time Machine drive's latest sample: when it was taken, whether the drive is mounted, its space, SMART
-    health, temperature and media errors. Readings the sample left blank are left out."""
+    health, temperature, wear, media errors, whether the Mac is connected and how fast it was written; then the
+    last day's hottest reading and what was written. Readings the sample left blank are left out."""
     result = {"for": args.drive_for}
     try:
         with open(args.drive_samples) as f:
             rows = f.read().splitlines()
-        row = dict(zip(rows[0].split(","), rows[-1].split(","))) if len(rows) > 1 else {}
-        result["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(row["time"], "%Y-%m-%d %H:%M:%S"))))
-    except (OSError, KeyError, ValueError):
+        names = rows[0].split(",")
+        samples = [dict(zip(names, line.split(","))) for line in rows[1:] if line]
+        row = samples[-1] if samples else {}
+        taken = time.mktime(time.strptime(row["time"], "%Y-%m-%d %H:%M:%S"))
+        result["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(taken))
+    except (OSError, KeyError, ValueError, IndexError):
         return result
     result["mounted"] = row.get("mounted") == "yes"
     if row.get("used_gb") and row.get("free_gb"):
         result["free_gb"] = float(row["free_gb"])
+        result["used_gb"] = float(row["used_gb"])
         result["total_gb"] = float(row["used_gb"]) + float(row["free_gb"])
     if row.get("smart"):
         result["health"] = row["smart"]
-    for key in ("temp_c", "media_errors"):
+    for key, name in (("temp_c", "temp_c"), ("media_errors", "media_errors"), ("pct_used", "wear_pct"),
+                      ("unsafe_shutdowns", "unsafe_shutdowns"), ("usb_errors", "usb_errors")):
         if row.get(key, "").isdigit():
-            result[key] = int(row[key])
+            result[name] = int(row[key])
+    if row.get("smb_clients", "").isdigit():
+        result["mac_connected"] = int(row["smb_clients"]) > 0
+    if number(row.get("write_mbs")) is not None:
+        result["write_mbs"] = number(row["write_mbs"])
+    # The last day, as tm-status sums it: the hottest reading and what was written.
+    day = [r for r in samples if r.get("time", "") >= time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(taken - 24 * 3600))]
+    temperatures = [int(r["temp_c"]) for r in day if r.get("temp_c", "").isdigit()]
+    if temperatures:
+        result["hottest_c_day"] = max(temperatures)
+    written = [number(r.get("write_mb")) for r in day]
+    if any(w is not None for w in written):
+        result["written_gb_day"] = round(sum(w for w in written if w is not None) / 1024, 1)
+    cap = share_cap()
+    if cap:
+        result["cap_gb"] = cap
     return result
 
 
-def pi():
-    """This Pi's health. A reading that cannot be taken is left out."""
-    result = {"cores": os.cpu_count(), "load": round(os.getloadavg()[0], 2)}
+backed_up = {"read": 0, "value": None}
+
+
+def backups():
+    """Time Machine's own record of the backups it finished on the share: how many, the first and the last. The
+    record belongs to the share's user, so it is read through sudo as that user, at most every 10 minutes. Left out
+    when it cannot be read."""
+    if not args.backups:
+        return None
+    if time.monotonic() - backed_up["read"] < 600 and backed_up["read"]:
+        return backed_up["value"]
+    backed_up["read"] = time.monotonic()
+    path = os.path.join(args.backups, f"{args.drive_for}.sparsebundle", "com.apple.TimeMachine.SnapshotHistory.plist")
+    command = ["cat", path] if os.access(path, os.R_OK) else ["sudo", "-n", "-u", args.backups_user, "cat", path]
+    try:
+        data = subprocess.run(command, capture_output=True, timeout=10).stdout
+        record = plistlib.loads(data)
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
+        backed_up["value"] = None
+        return None
+    found = []
+
+    def walk(item):
+        # Each finished backup is a dictionary holding its name (….backup) and the date it completed.
+        if isinstance(item, dict):
+            dates = [v for v in item.values() if isinstance(v, datetime.datetime)]
+            if dates and any(isinstance(v, str) and v.endswith(".backup") for v in item.values()):
+                found.append(max(dates))
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+
+    walk(record)
+    stamp = lambda d: (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    backed_up["value"] = {"count": len(found)} | ({"first": stamp(min(found)), "last": stamp(max(found))} if found else {})
+    return backed_up["value"]
+
+
+def first_line(path):
+    with open(path) as f:
+        return f.readline().strip("\0 \n")
+
+
+def system():
+    """What the Pi is and runs: its model, operating system, kernel and name."""
+    result = {"hostname": socket.gethostname(), "kernel": platform.release(), "arch": platform.machine()}
     try:
         result["model"] = open("/proc/device-tree/model").read().strip("\0 \n")
     except OSError:
         pass
     try:
-        result["temp_c"] = round(int(open("/sys/class/thermal/thermal_zone0/temp").read()) / 1000, 1)
-    except (OSError, ValueError):
+        info = dict(line.rstrip("\n").split("=", 1) for line in open("/etc/os-release") if "=" in line)
+        info = {k: v.strip('"') for k, v in info.items()}
+        # Raspberry Pi OS calls itself Debian in os-release; /etc/rpi-issue is its own mark.
+        name = "Raspberry Pi OS" if os.path.exists("/etc/rpi-issue") else info.get("NAME", "Linux")
+        version = " ".join(v for v in (info.get("VERSION_ID"), info.get("VERSION_CODENAME") and f"({info['VERSION_CODENAME']})") if v)
+        result["os"] = f"{name} {version}".strip()
+    except OSError:
         pass
+    return result
+
+
+def power():
+    """The firmware's own word on power and heat, now and since start-up: bit 0 under-voltage, 1 the clock capped,
+    2 throttled, 3 the soft temperature limit; 16 to 19 the same since start-up."""
     try:
         out = subprocess.run([args.vcgencmd, "get_throttled"], capture_output=True, text=True, timeout=5).stdout
         bits = int(out.strip().split("=")[1], 16)
-        # The firmware's bits: 0 under-voltage now, 2 throttled now, 16 under-voltage and 18 throttled since start-up.
-        result.update(under_voltage_now=bool(bits & 1), throttled_now=bool(bits & 4),
-                      under_voltage_since_start=bool(bits & 1 << 16), throttled_since_start=bool(bits & 1 << 18))
     except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        return {}
+    names = {0: "under_voltage", 1: "freq_capped", 2: "throttled", 3: "soft_temp_limit"}
+    result = {}
+    for bit, name in names.items():
+        result[f"{name}_now"] = bool(bits & 1 << bit)
+        result[f"{name}_since_start"] = bool(bits & 1 << (bit + 16))
+    return result
+
+
+def network(status):
+    """The Pi's place on the tailnet and its wired link."""
+    result = {}
+    if status:
+        result["tailscale_running"] = status.get("BackendState") == "Running"
+        ips = (status.get("Self") or {}).get("TailscaleIPs") or []
+        ip = next((i for i in ips if "." in i), None)
+        if ip:
+            result["tailscale_ip"] = ip
+    try:
+        if first_line("/sys/class/net/eth0/operstate") != "up":
+            result["ethernet_mbps"] = 0                         # unplugged
+        elif int(first_line("/sys/class/net/eth0/speed")) > 0:
+            result["ethernet_mbps"] = int(first_line("/sys/class/net/eth0/speed"))
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+def services():
+    """Whether each service the Pi is there for is running, by its systemd unit. A unit the Pi does not have is
+    left out."""
+    result = []
+    for unit in args.services.split(","):
+        unit = unit.strip()
+        if not unit:
+            continue
+        try:
+            out = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        state = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        if state.get("LoadState") != "loaded":
+            continue
+        result.append({"unit": unit, "active": state.get("ActiveState") == "active", "state": state.get("SubState", "")})
+    return result
+
+
+cpu = {"last": None, "pct": None}
+
+
+def sample_cpu():
+    """The share of the last minute the CPU was busy, from /proc/stat's counters, taken once a round."""
+    try:
+        values = [int(v) for v in first_line("/proc/stat").split()[1:]]
+    except (OSError, ValueError):
+        return
+    idle, total = values[3] + (values[4] if len(values) > 4 else 0), sum(values[:8])
+    if cpu["last"] and total > cpu["last"][1]:
+        cpu["pct"] = round(100 * (1 - (idle - cpu["last"][0]) / (total - cpu["last"][1])), 1)
+    cpu["last"] = (idle, total)
+
+
+def pi(status=None):
+    """This Pi's health. A reading that cannot be taken is left out."""
+    loads = os.getloadavg()
+    result = {"cores": os.cpu_count(), "load": round(loads[0], 2), "loads": [round(l, 2) for l in loads]}
+    if cpu["pct"] is not None:
+        result["cpu_pct"] = cpu["pct"]
+    result.update(system())
+    try:
+        result["temp_c"] = round(int(first_line("/sys/class/thermal/thermal_zone0/temp")) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    result.update(power())
+    try:
+        result["cpu_mhz"] = round(int(first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")) / 1000)
+        result["cpu_max_mhz"] = round(int(first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")) / 1000)
+    except (OSError, ValueError):
         pass
     try:
         info = dict(line.split(":", 1) for line in open("/proc/meminfo"))
-        total, available = (int(info[k].split()[0]) for k in ("MemTotal", "MemAvailable"))
-        result["memory_used_pct"] = round(100 * (total - available) / total, 1)
-    except (OSError, KeyError, ValueError):
+        kb = {k: int(info[k].split()[0]) for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")}
+        result["memory_used_pct"] = round(100 * (kb["MemTotal"] - kb["MemAvailable"]) / kb["MemTotal"], 1)
+        result["memory_total_gb"] = round(kb["MemTotal"] * 1024 / 1e9, 2)
+        result["memory_used_gb"] = round((kb["MemTotal"] - kb["MemAvailable"]) * 1024 / 1e9, 2)
+        result["swap_total_gb"] = round(kb["SwapTotal"] * 1024 / 1e9, 2)
+        result["swap_used_gb"] = round((kb["SwapTotal"] - kb["SwapFree"]) * 1024 / 1e9, 2)
+    except (OSError, KeyError, ValueError, ZeroDivisionError):
         pass
     disk = os.statvfs("/")
     result["sd_free_gb"] = round(disk.f_bavail * disk.f_frsize / 1e9, 1)
     result["sd_total_gb"] = round(disk.f_blocks * disk.f_frsize / 1e9, 1)
     try:
-        result["uptime_s"] = int(float(open("/proc/uptime").read().split()[0]))
+        result["uptime_s"] = int(float(first_line("/proc/uptime").split()[0]))
     except (OSError, ValueError):
         pass
+    result.update(network(status if status is not None else tailscale()))
+    result["services"] = services()
     return result
 
 
@@ -261,6 +447,9 @@ class Handler(BaseHTTPRequestHandler):
                 result["push"]["device"] = mark(registered["token"])
         if args.drive_for:
             result["drive"] = drive()
+            done = backups()
+            if done is not None:
+                result["drive"]["backups"] = done
         self.reply(200, json.dumps(result).encode())
 
     def do_POST(self):
@@ -284,6 +473,7 @@ class Handler(BaseHTTPRequestHandler):
 def watching():
     while True:
         started = time.monotonic()
+        sample_cpu()
         try:
             with lock:
                 round_()
