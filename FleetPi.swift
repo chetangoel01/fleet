@@ -66,6 +66,7 @@ struct PiCard: View {
                     }
                 }
                 .opacity(state.failure == nil ? 1 : 0.5)
+                .animation(.easeOut(duration: 0.25), value: state.failure == nil)
             }
         }
     }

@@ -273,7 +273,7 @@ struct Overview: View {
             }
         }
         // The cards slide down for a warning that arrives, and back up when it clears, in place of a jump.
-        .animation(.snappy(duration: 0.25), value: alerts.count)
+        .animation(.smooth(duration: 0.25), value: alerts.count)
     }
 }
 
@@ -293,12 +293,14 @@ struct CardCorner: View {
             }
         }
         .controlSize(.small)
+        .animation(.easeOut(duration: 0.25), value: mac.failure == nil)     // with the card's fade
     }
 }
 
 /// What tells one Mac's state at a glance: its picture, power, CPU, memory and the drive closest to full.
 struct Card: View {
     var mac: Mac
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -335,10 +337,15 @@ struct Card: View {
                         Text("Last answered \(answered(seen.at))").font(.callout).foregroundStyle(.secondary)
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(.regularMaterial, in: Capsule())
+                            // Arrives as a thing that was nearly there, not out of nothing; only fades under Reduce Motion.
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95)))
                     }
                 }
             }
         }
+        // A Mac that falls silent, or answers again, fades over a quarter second, picture, readings and words together,
+        // where it used to switch in one frame. Not a spring: nothing here was thrown.
+        .animation(.easeOut(duration: 0.25), value: mac.stale)
         .frame(maxWidth: .infinity, minHeight: 236, alignment: .top)
         .dimmed(while: mac.pending)
         .tile()
@@ -485,6 +492,8 @@ struct MacPage: View {
                 }
                 .opacity(mac.stale ? 0.45 : 1)
             }
+            // Its readings fade, and its buttons give way to Wake, over a quarter second, as on its card.
+            .animation(.easeOut(duration: 0.25), value: mac.stale)
             .dimmed(while: mac.pending)
             .sheet(isPresented: Binding(get: { shown.curves == mac.id }, set: { if !$0 { shown.curves = nil } })) {
                 if let cooling = status.cooling { CurveEditor(machine: mac.machine, cooling: cooling, thermal: status.thermal) }
@@ -669,7 +678,7 @@ struct Figure: View {
                 .lineLimit(1).minimumScaleFactor(0.6)     // "↓ 12.4 MB/s" is wider than a tile at four across
                 .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .warn || row.level == .bad ? row.level!.color : .primary)
                 .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.25), value: parts.large)
+                .animation(.smooth(duration: 0.25), value: parts.large)
             Text(rest.isEmpty ? " " : rest).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .help(row.note ?? "")
@@ -753,11 +762,13 @@ struct Cores: View {
                     }
             }
         }
-        .animation(.snappy(duration: 0.3), value: busy)
+        .animation(.smooth(duration: 0.3), value: busy)
         .help("Load on each of \(busy.count) cores")
     }
 }
 
+/// The rings, bars and figures move to a new reading on a spring without bounce (`.smooth`, critically damped, where
+/// they had `.snappy`'s): a ring that overshoots shows for a moment a share that was never read.
 struct Ring: View {
     var share: Double
     var level: Level?
@@ -768,7 +779,7 @@ struct Ring: View {
             Circle().trim(from: 0, to: min(max(share, 0), 1))
                 .stroke(level.fill, style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.snappy(duration: 0.3), value: share)
+                .animation(.smooth(duration: 0.3), value: share)
         }
         .frame(width: 32, height: 32)
         .padding(.trailing, 3)
@@ -876,7 +887,7 @@ struct Bar: View {
                     Capsule().fill(level.fill).frame(width: space.size.width * min(max(share, 0), 1))
                 }
             }
-            .animation(.snappy(duration: 0.3), value: share)
+            .animation(.smooth(duration: 0.3), value: share)
     }
 }
 
@@ -1033,7 +1044,7 @@ struct RowLine: View {
                 Text(row.value).lineLimit(1)
                     .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .bad || row.level == .warn ? row.level!.color : .secondary)
                     .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.25), value: row.value)
+                    .animation(.smooth(duration: 0.25), value: row.value)
                     .animation(row.dim ? .easeOut(duration: 0.2).delay(0.5) : nil, value: row.dim)
             }
         }

@@ -55,7 +55,7 @@ private struct DownloadBox: View {
                 let capped = downloads?.capBytesPerS != nil && helperKey() != nil
                 Text(summary(downloads, items, cap: !capped)).foregroundStyle(.secondary).monospacedDigit()
                     .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.25), value: summary(downloads, items, cap: !capped))
+                    .animation(.smooth(duration: 0.25), value: summary(downloads, items, cap: !capped))
                 DownloadControls(mac: mac)
             }
             VStack(spacing: 0) {
@@ -72,7 +72,7 @@ private struct DownloadBox: View {
                 }
             }
             .tile()
-            .animation(.snappy(duration: 0.25), value: items.map(\.name))
+            .animation(.smooth(duration: 0.25), value: items.map(\.name))
             if let address = mac.machine.address, let url = URL(string: "http://\(address):8080") {
                 Act(row: Row(title: "Open qBittorrent", action: .open(url)))
             }
@@ -121,23 +121,28 @@ private let caps = [0, 1, 2, 5, 10, 25]
 
 /// Pause All or Resume All, and the speed cap. Only for a Mac whose helper reports qBittorrent's limit, which is one
 /// that takes these commands, and while this Mac has the helpers' key. Pause and resume touch only unfinished
-/// downloads. The button spins until the helper has answered, then that Mac is asked again; a refusal beeps.
+/// downloads. A click shows its outcome at once, as on the iPhone (Pause All turns into Resume All, the cap into the
+/// one chosen), and the button spins until the helper has answered; that Mac is then asked again, and its answer takes
+/// over. A refusal beeps and puts back what was there.
 private struct DownloadControls: View {
     var mac: Mac
     @State private var busy = false
+    @State private var wantedPause: Bool?       // clicked, until the Mac's next answer says how it went
+    @State private var wantedCap: Int?
 
     var body: some View {
         if let downloads = mac.status?.downloads, let cap = downloads.capBytesPerS, let key = helperKey() {
-            let paused = downloads.paused == true
-            let capped = cap > 0 ? max(1, Int((cap / 1_000_000).rounded())) : 0
+            let paused = wantedPause ?? (downloads.paused == true)
+            let capped = wantedCap ?? (cap > 0 ? max(1, Int((cap / 1_000_000).rounded())) : 0)
             HStack(spacing: 6) {
                 if !(downloads.items ?? []).isEmpty {
-                    Button { send(paused ? "resume" : "pause", key: key) } label: {
+                    Button { send(paused ? "resume" : "pause", key: key) { wantedPause = !paused } } label: {
                         Label(paused ? "Resume All" : "Pause All", systemImage: paused ? "play.fill" : "pause.fill")
+                            .contentTransition(.symbolEffect(.replace))
                     }
                 }
                 Menu {
-                    Picker("Speed Cap", selection: Binding(get: { capped }, set: { send("cap/\($0)", key: key) })) {
+                    Picker("Speed Cap", selection: Binding(get: { capped }, set: { choice in send("cap/\(choice)", key: key) { wantedCap = choice } })) {
                         ForEach(caps, id: \.self) { Text($0 == 0 ? "No Cap" : "\($0) MB/s").tag($0) }
                     }
                     .pickerStyle(.inline)
@@ -149,14 +154,22 @@ private struct DownloadControls: View {
             }
             .fixedSize()        // whole names: Pause All was cut to "Pau…" beside the speed (mini, 2026-12-09)
             .disabled(busy)
+            // The answer to the ask that follows the click: from here the Mac says what is so.
+            .onChange(of: mac.pending) { _, pending in
+                if !pending && !busy { withAnimation(.smooth(duration: 0.25)) { wantedPause = nil; wantedCap = nil } }
+            }
         }
     }
 
-    private func send(_ what: String, key: String) {
+    private func send(_ what: String, key: String, wanted: () -> Void) {
         busy = true
+        withAnimation(.smooth(duration: 0.25)) { wanted() }
         Task {
             let worked = await command(mac.machine, "downloads/\(what)", key: key, timeout: 20)
-            if !worked { NSSound.beep() }
+            if !worked {
+                NSSound.beep()
+                withAnimation(.smooth(duration: 0.25)) { wantedPause = nil; wantedCap = nil }
+            }
             busy = false
             fleet.refresh()
         }
