@@ -23,7 +23,8 @@ import SystemConfiguration
 /// Tailscale address, where Tailscale forwards port 4791 to their helper
 /// (`tailscale serve --bg --tcp 4791 tcp://127.0.0.1:4790` on each; 4790 itself is the helper's).
 /// Addresses, not names: a Mac whose Tailscale DNS is off (mini, 2026-12-03) cannot look the names up.
-let machines: [Machine] = {
+/// A Mac asked by name is given its address when Tailscale lists it (`readdress`).
+var machines: [Machine] = {
     // "--status FILE" shows one saved status in place of the three Macs, as a server, for states that are rare live.
     if let flag = CommandLine.arguments.firstIndex(of: "--status"), let file = CommandLine.arguments.dropFirst(flag + 1).first {
         return [Machine(name: "saved status", url: URL(fileURLWithPath: file), server: true)]
@@ -39,9 +40,25 @@ let machines: [Machine] = {
     }
 }()
 
-/// Each tailnet device's Tailscale address by the first part of its name, from Tailscale's own tool on this Mac,
-/// read once at launch. A Mac missing from it (Tailscale off, or not installed) is asked by name.
-func tailnetAddresses() -> [String: String] {
+/// Whether any Mac is still asked by name, because Tailscale did not list it when last asked.
+var askingByName: Bool { machines.contains { $0.ssh != nil && $0.url.host == $0.name } }
+
+/// Points each Mac asked by name at the address Tailscale now lists for it. Says whether one changed.
+func readdress(from addresses: [String: String]) -> Bool {
+    var changed = false
+    for index in machines.indices where machines[index].ssh != nil && machines[index].url.host == machines[index].name {
+        guard let address = addresses[machines[index].name] else { continue }
+        machines[index].url = URL(string: "http://\(address):4791/status")!
+        changed = true
+    }
+    return changed
+}
+
+/// Each tailnet device's Tailscale address by the first part of its name, from Tailscale's own tool on this Mac.
+/// Read at launch, and again on each refresh while a Mac is missing from it (Tailscale off, not installed, or not
+/// yet running: at login on mini on 2026-12-04 the app started 7 seconds after Tailscale, found no Macs, and showed
+/// the other two as not answering for four days). A Mac missing from it is asked by name.
+nonisolated func tailnetAddresses() -> [String: String] {
     // The app on m5-macbook, Homebrew's tool on m1-server and mini.
     guard let tool = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale"]
         .first(where: FileManager.default.isExecutableFile(atPath:)) else { return [:] }
@@ -596,6 +613,13 @@ final class Fleet {
     func refresh(unlessWithin seconds: Double = 0) {
         guard Date().timeIntervalSince(askedAt) >= seconds else { return }
         askedAt = Date()
+        // Off the main thread, since Tailscale may take up to 3 seconds; a Mac it now lists is asked again by address.
+        if askingByName {
+            Task {
+                let addresses = await Task.detached { tailnetAddresses() }.value
+                if readdress(from: addresses) { refresh() }
+            }
+        }
         for index in machines.indices {
             asked[index] += 1
             let ask = asked[index]
