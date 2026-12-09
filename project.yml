@@ -84,10 +84,24 @@ targets:
       path: iOS/Fleet.entitlements
       properties:
         aps-environment: development
+    # The commit the app was built from, as FleetCommit in its Info.plist, so the Macs sheet can say which build is
+    # installed: builds between releases share a version. Left out when the source is not a git checkout.
+    postBuildScripts:
+      - name: Commit into Info.plist
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)    # so it runs after Xcode writes the Info.plist, not before
+        script: |
+          commit=$(git -C "$SRCROOT" rev-parse --short HEAD 2>/dev/null) || exit 0
+          git -C "$SRCROOT" diff --quiet HEAD -- 2>/dev/null || commit="$commit+"
+          plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          /usr/libexec/PlistBuddy -c "Delete :FleetCommit" "$plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :FleetCommit string $commit" "$plist"
     settings:
       base:
         PRODUCT_NAME: Fleet
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleet.ios
+        ENABLE_USER_SCRIPT_SANDBOXING: NO     # the commit script reads the checkout's git folder
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_HARDENED_RUNTIME: NO
