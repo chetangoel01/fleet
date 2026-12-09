@@ -619,8 +619,9 @@ extension View {
         let measure = value.allSatisfy { !$0.isLetter || "KMGTBWs".contains($0) }
         let number = measure && digits.first?.isNumber == true ? Double(digits.replacingOccurrences(of: ",", with: "")) : nil
         // A word swaps in place: cross-fading, the old one drifted past its box's edge as its frame changed (2026-12-09).
+        // And only a measure is animated: a word given the spring slid in from where the old one began, past its box's edge.
         return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.identity)
-            .animation(.smooth(duration: 0.25), value: value)
+            .animation(number == nil ? nil : .smooth(duration: 0.25), value: value)
     }
 
     /// Half strength while a Mac has been asked again and has not answered. The fade waits a moment,
@@ -998,9 +999,11 @@ struct Facts: View {
             ForEach(rows, id: \.title) { row in
                 GridRow {
                     // The label in the text's colour and the value in grey at the right, as in every other box.
-                    Text(row.title)
+                    // Each with the row's note as its tooltip, as in the menu: Busiest per core, Syncthing's devices.
+                    Text(row.title).help(row.note ?? "")
                     Text(row.value).textSelection(.enabled).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                        .help(row.note ?? "")
                 }
             }
         }

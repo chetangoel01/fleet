@@ -445,8 +445,12 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     if status.containers.state == "unknown" {
         found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") not answering", level: .bad))
     }
-    for folder in status.syncthing?.folders ?? [] where folder.failing {
-        found.append(Problem(subject: machine.name, detail: "Syncthing has errors in \(folder.name)", level: .warn))
+    // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
+    let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
+    if failing.count == 1 {
+        found.append(Problem(subject: machine.name, detail: "Syncthing errors in \(failing[0])", level: .warn))
+    } else if failing.count > 1 {
+        found.append(Problem(subject: machine.name, detail: "Syncthing errors in \(failing.count) folders: " + failing.joined(separator: ", "), level: .warn))
     }
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
         found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
@@ -519,14 +523,15 @@ func syncing(_ syncthing: Status.Syncthing) -> Row {
     let failing = folders.filter(\.failing), paused = folders.filter { $0.state == "paused" }
     let items = folders.reduce(0) { $0 + ($1.needItems ?? 0) }, bytes = folders.reduce(0) { $0 + ($1.needBytes ?? 0) }
     let connected = devices.filter(\.connected)
-    let state = !failing.isEmpty ? "errors in " + failing.map(\.name).joined(separator: ", ")
+    let state = failing.count > 1 ? "errors in \(failing.count) folders" : !failing.isEmpty ? "errors in " + failing[0].name
         : items > 0 ? "\(items) to sync" + (bytes >= 1_000_000 ? ", " + megabytes(bytes / 1_048_576) : "")
         : !paused.isEmpty ? "paused: " + paused.map(\.name).joined(separator: ", ")
         : connected.isEmpty ? nil : "up to date"
     // The devices that are not connected, counted ("2 of 2 connected" after "up to date" was cut in the menu, 2026-12-09).
     let offline = devices.count - connected.count
     return Row(title: "Syncthing", value: [state, offline > 0 ? "\(offline) offline" : nil].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
-               note: devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }.joined(separator: "\n"))
+               note: ((failing.isEmpty ? [] : ["Errors in " + failing.map(\.name).joined(separator: ", ")])
+                      + devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }).joined(separator: "\n"))
 }
 
 /// One Mac's readings in the groups the window lays out. The menu's flyout shows them as one list.
