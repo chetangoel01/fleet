@@ -76,7 +76,9 @@ struct Mac: Identifiable {
     /// "Not answering: timed out. Last answered at 10:42 PM", for a tooltip.
     var silence: String {
         guard let failure else { return "" }
-        return "Not answering: \(failure)" + (seen.map { ". Last answered \(answered($0.at))" } ?? "")
+        // URLSession's reasons end in a full stop of their own ("The request timed out.").
+        let reason = failure.hasSuffix(".") ? String(failure.dropLast()) : failure
+        return "Not answering: \(reason)" + (seen.map { ". Last answered \(answered($0.at))" } ?? "")
     }
     var level: Level {
         if let status { return ownLevel(problems(status, on: machine, now: Date()), on: machine) }
@@ -249,7 +251,7 @@ struct Overview: View {
             VStack(spacing: 12) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(fleet.macs) { mac in
-                        // The tooltip on the button: inside its label it never shows (mini, 2026-12-09).
+                        // The tooltip on the button, which is what takes the pointer.
                         Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12)).help(mac.silence)
                             // Over the card, not in it, so a click on it is its own and does not open the page.
                             .overlay(alignment: .topTrailing) { CardCorner(mac: mac).padding(10) }
