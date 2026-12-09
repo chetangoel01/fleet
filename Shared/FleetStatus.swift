@@ -466,7 +466,8 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     }
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
-        found.append(Problem(subject: machine.name, detail: "last backup \(RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now))", level: .warn))
+        // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
+        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn))
     }
     return found
 }
@@ -491,10 +492,10 @@ func wattage(_ watts: Double) -> String {
     watts < 9.95 ? String(format: "%.1f W", watts) : "\(Int(watts.rounded())) W"
 }
 
-/// "caffeinate", or "caffeinate and 2 more", where the whole list has no room: it was cut in the menu and on the iPhone
-/// (2026-12-09). The window, which has room, shows it whole.
+/// "caffeinate", or "caffeinate +2", where the whole list has no room: it was cut in the menu and on the iPhone, and
+/// "Amphetamine and 2 more" still was (2026-12-09). The window, which has room, shows it whole.
 func holdersShort(_ awake: [String]) -> String {
-    awake.count > 1 ? "\(awake[0]) and \(awake.count - 1) more" : awake.first ?? ""
+    awake.count > 1 ? "\(awake[0]) +\(awake.count - 1)" : awake.first ?? ""
 }
 
 /// Running down: on battery, not charging, at 20% or less. Worth a look on any Mac, not only one that is always on.
