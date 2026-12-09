@@ -242,6 +242,13 @@ def drive():
             result[name] = int(row[key])
     if row.get("smb_clients", "").isdigit():
         result["mac_connected"] = int(row["smb_clients"]) > 0
+        # While it is not, the last sample that saw it connected.
+        seen = next((r["time"] for r in reversed(samples) if r.get("smb_clients", "").isdigit() and int(r["smb_clients"]) > 0), None)
+        if seen and not result["mac_connected"]:
+            try:
+                result["mac_last_connected"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(seen, "%Y-%m-%d %H:%M:%S"))))
+            except ValueError:
+                pass
     if number(row.get("write_mbs")) is not None:
         result["write_mbs"] = number(row["write_mbs"])
     # The last day, as tm-status sums it: the hottest reading and what was written.
@@ -366,11 +373,13 @@ def services():
         if not unit:
             continue
         try:
-            # Since when it has run and, for a timer, when it last fired; a systemd too old for --timestamp gives neither.
-            done = subprocess.run(["systemctl", "show", unit, "--timestamp=unix", "-p", "LoadState,ActiveState,SubState,ActiveEnterTimestamp,LastTriggerUSec"],
+            # Since when it has run and, for a timer, when it last fired. systemd 252 (the Pi's) prints a timer's last run
+            # as a date even with --timestamp=unix, so each also comes as microseconds on the monotonic clock.
+            times = "ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,LastTriggerUSec,LastTriggerUSecMonotonic"
+            done = subprocess.run(["systemctl", "show", unit, "--timestamp=unix", "-p", "LoadState,ActiveState,SubState," + times],
                                   capture_output=True, text=True, timeout=5)
-            if done.returncode != 0:
-                done = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState"], capture_output=True, text=True, timeout=5)
+            if done.returncode != 0:            # a systemd too old for --timestamp
+                done = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState," + times], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             continue
         state = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
@@ -378,9 +387,14 @@ def services():
             continue
         entry = {"unit": unit, "active": state.get("ActiveState") == "active", "state": state.get("SubState", "")}
         for key, name in (("ActiveEnterTimestamp", "since"), ("LastTriggerUSec", "last")):
-            value = state.get(key, "")
+            value, monotonic = state.get(key, ""), state.get(key + "Monotonic", "")
             if value[:1] == "@" and value[1:].isdigit() and int(value[1:]) > 0:
-                entry[name] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(value[1:])))
+                at = int(value[1:])
+            elif monotonic.isdigit() and int(monotonic) > 0:
+                at = time.time() - (time.monotonic() - int(monotonic) / 1e6)
+            else:
+                continue
+            entry[name] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
         result.append(entry)
     return result
 
@@ -425,9 +439,10 @@ dips = {"read": 0, "value": None}
 
 
 def power_dips():
-    """How many times the kernel logged that power dipped since start-up ("Undervoltage detected!") and when it last
-    did, read at most every 5 minutes; through sudo when the log is not readable as this user. Left out when it cannot
-    be read."""
+    """How many times the kernel logged that power dipped ("Undervoltage detected!") and when it last did, with the
+    time of the log's first line for this start-up (`under_voltage_counted_from`): a journal kept in memory, as the
+    Pi's is, can drop its oldest lines, so the count may not reach back to start-up. Read at most every 5 minutes;
+    through sudo when the log is not readable as this user. Left out when it cannot be read."""
     if dips["read"] and time.monotonic() - dips["read"] < 300:
         return dips["value"]
     dips["read"] = time.monotonic()
@@ -440,14 +455,18 @@ def power_dips():
             continue
         if done.returncode != 0 or not done.stdout.strip():    # a log this user may not read comes back empty
             continue
-        times = []
+        times, first = [], None
         for line in done.stdout.splitlines():
-            stamp = line.split(" ", 1)[0]
-            if "Undervoltage detected" in line and number(stamp) is not None:
-                times.append(number(stamp))
-        dips["value"] = {"under_voltage_events": len(times)}
+            stamp = number(line.split(" ", 1)[0])
+            if stamp is None:
+                continue
+            first = stamp if first is None else min(first, stamp)
+            if "Undervoltage detected" in line:
+                times.append(stamp)
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        dips["value"] = {"under_voltage_events": len(times)} | ({"under_voltage_counted_from": iso(first)} if first else {})
         if times:
-            dips["value"]["under_voltage_last"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(max(times)))
+            dips["value"]["under_voltage_last"] = iso(max(times))
         break
     return dips["value"]
 

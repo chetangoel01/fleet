@@ -105,7 +105,7 @@ struct PiCard: View {
     /// What Time Machine is doing on the drive: writing now, else when it last finished a backup there.
     private func backupNote(_ drive: Status.PiDrive) -> String? {
         if let speed = drive.writing { return "Backing up \(drive.mac) · \(Int(speed.rounded())) MB/s" }
-        return drive.backups?.last.map { "Backed up \(RelativeDateTimeFormatter().localizedString(for: $0, relativeTo: Date()))" }
+        return drive.backups?.last.map { "Backed up \(ago($0))" }
     }
 }
 
@@ -218,7 +218,7 @@ struct PiPage: View {
         var tiles: [(row: Row, share: Double?, extra: String)] = []
         if let temperature = pi.tempC {
             // From a watcher before 2026-12-09, whether it was slowed since start-up in place of the peak.
-            let under = pi.slowedNow ? "slowed down now" : pi.tempMaxCDay.map { "peak \(Int($0.rounded()))° in \(pi.day)" }
+            let under = pi.slowedNow ? "slowed down now" : pi.tempMaxCDay.map { "peak \(Int($0.rounded()))° \(pi.day)" }
                 ?? pi.throttling.map { $0.value.hasPrefix("Not now") ? "slowed earlier" : "not throttled" }
             tiles.append((Row(title: "Temperature", value: (["\(Int(temperature.rounded()))°", under].compactMap { $0 }).joined(separator: " · "),
                               level: pi.hot ? .warn : nil), nil, ""))
@@ -237,7 +237,7 @@ struct PiPage: View {
         if let now = pi.underVoltageNow {
             if let count = pi.underVoltageEvents {
                 let dips = "\(count) dip\(count == 1 ? "" : "s")"
-                let when = now ? "\(dips) since start-up" : count == 0 ? "since start-up" : pi.underVoltageLast.map { "last \(dayOrTime($0))" } ?? "since start-up"
+                let when = now ? "\(dips) \(pi.dipsSince)" : count == 0 ? pi.dipsSince : pi.underVoltageLast.map { "last \(dayOrTime($0))" } ?? pi.dipsSince
                 tiles.append((Row(title: "Power", value: "\(now ? "Too low" : dips) · \(when)", level: now ? .bad : nil), nil, ""))
             } else if let power = piReadings(pi).first(where: { $0.title == "Power" }) {
                 tiles.append((power, nil, now ? "under-voltage now" : pi.underVoltageSinceStart == true ? "" : "no dips since start-up"))

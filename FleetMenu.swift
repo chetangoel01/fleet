@@ -557,7 +557,7 @@ func piRow(_ state: PiState, among fetched: [(Machine, Fetched)]) -> (row: Row, 
 func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
     guard let pi = state.pi else { return piReach(online: onTailnet(piName, among: fetched), answering: state.answering) }
     let drive = state.drive
-    var rows = piReadings(pi).filter { !["Clock", "Load"].contains($0.title) }
+    var rows = piReadings(pi).filter { !["Clock", "Load"].contains($0.title) }.map { piShort($0, pi) }
     if let up = pi.uptimeS { rows.append(Row(title: "Up", value: span(up))) }
     rows.append(.separator)
     if let free = pi.sdFreeGb {
@@ -570,7 +570,7 @@ func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
             rows.append(row)
         }
         // Health always; wear, heat and USB errors only once they are worth a look.
-        rows += piDriveRows(drive).filter { $0.title == "Drive health" || $0.level != nil }
+        rows += piDriveRows(drive).filter { $0.title == "Drive health" || $0.level != nil }.map { piShort($0, pi) }
         rows += piBackupRows(drive).filter { ["Last backup", "Now"].contains($0.title) }.map { row in
             var row = row
             if row.title == "Now" { row.title = "Time Machine" }
@@ -589,6 +589,32 @@ func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
     }
     rows.append(.separator)
     return rows + piReach(online: true, answering: true)
+}
+
+/// A reading short enough for the menu, which cuts a long value with "…": the whole of it in the tooltip. Temperature
+/// without the day's peak; power as the count of dips and the last; a slowdown by its cause; Drive health without
+/// SMART's name.
+func piShort(_ row: Row, _ pi: Status.Pi) -> Row {
+    var short = row
+    switch row.title {
+    case "Temperature":
+        short.value = row.value.components(separatedBy: " · ")[0]
+    case "Power":
+        guard let count = pi.underVoltageEvents else { return row }
+        let dips = "\(count) dip\(count == 1 ? "" : "s")"
+        short.value = pi.underVoltageNow == true ? "Too low · \(dips)" : count == 0 ? dips : dips + (pi.underVoltageLast.map { " · last \(dayOrTime($0))" } ?? "")
+    case "Throttling":
+        guard pi.slowedNow else { return row }
+        short.value = pi.softTempLimitNow == true || (pi.tempC ?? 0) >= 80 ? "Slowed by heat" : pi.underVoltageNow == true ? "Slowed by low power"
+            : pi.throttledNow == true ? "Slowed down" : "Clock capped"
+    case "Drive health":
+        short.value = row.value.replacingOccurrences(of: "SMART passed", with: "Passed").replacingOccurrences(of: "SMART failed", with: "Failed")
+            .replacingOccurrences(of: " media error", with: " error")
+    default:
+        return row
+    }
+    if short.value != row.value { short.note = row.value }
+    return short
 }
 
 /// What can be done to the Pi from here: a terminal on it, and Restart Watcher while it is online on the tailnet and

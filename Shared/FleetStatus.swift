@@ -134,7 +134,7 @@ struct Status: Decodable {
         // hottest reading and the seconds the firmware slowed the Pi down or saw its power too low; and from the
         // kernel's log, how many times power dipped since start-up and when it last did.
         var watchedS: Double?; var tempMaxCDay: Double?; var slowedSDay: Double?; var underVoltageSDay: Double?
-        var underVoltageEvents: Int?; var underVoltageLast: Date?
+        var underVoltageEvents: Int?; var underVoltageLast: Date?; var underVoltageCountedFrom: Date?
         /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits); from the
         /// watcher of 2026-12-09, since when it runs and, for a timer, when it last fired.
         struct Service: Decodable { var unit: String; var active: Bool; var state: String?; var since: Date?; var last: Date? }
@@ -147,11 +147,12 @@ struct Status: Decodable {
         var health: String?; var tempC: Int?; var mediaErrors: Int?
         var usedGb: Double?; var wearPct: Int?; var unsafeShutdowns: Int?; var usbErrors: Int?
         var macConnected: Bool?; var writeMbs: Double?; var hottestCDay: Int?; var writtenGbDay: Double?; var capGb: Double?
+        var macLastConnected: Date?     // while it is not connected, the last sample that saw it (watcher of 2026-12-09)
         var backups: Backups?
         struct Backups: Decodable { var count: Int; var first: Date?; var last: Date? }
         enum CodingKeys: String, CodingKey {
             case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors
-            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, backups
+            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, macLastConnected, backups
         }
     }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
@@ -359,13 +360,23 @@ func megabytes(_ mb: Double) -> String {
     mb >= 1000 ? String(format: "%.1f GB", mb / 1024) : String(format: "%.0f MB", mb)
 }
 
-/// A length of time in its largest unit: "12 min", "5 hr", "6 days", "3 weeks", "1 month". From a day up the unit is
-/// written out, since the short style's "3 wks" and "1 mth" read as typos.
+/// A length of time in its largest unit up to days: "12 min", "5 hr", "34 days". Days from a day up, not weeks or
+/// months, since "1 month" says as little as "4 weeks" (2026-12-09: "make it all a little more quantitative").
 func span(_ seconds: Double) -> String {
+    if seconds >= 86400 {
+        let days = Int(seconds / 86400)
+        return days == 1 ? "1 day" : "\(days) days"
+    }
     let formatter = DateComponentsFormatter()
-    formatter.unitsStyle = seconds >= 86400 ? .full : .short
+    formatter.unitsStyle = .short
     formatter.maximumUnitCount = 1
     return formatter.string(from: seconds) ?? ""
+}
+
+/// "34 min ago", "5 hr ago", "2 days ago", in `span`'s units; "just now" under a minute.
+func ago(_ date: Date, now: Date = Date()) -> String {
+    let seconds = now.timeIntervalSince(date)
+    return seconds < 60 ? "just now" : "\(span(seconds)) ago"
 }
 
 /// "daily 07:15" or "daily 9, 14, 19" for a schedule that runs every day at set times, from Claude's

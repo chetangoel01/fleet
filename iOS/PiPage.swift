@@ -68,7 +68,7 @@ struct PiCard: View {
                     Divider().padding(.bottom, 4)
                     if let temperature = pi.tempC {
                         // The day's peak, or how long the firmware slowed the Pi down; words from a watcher before 2026-12-09.
-                        let state = pi.slowedNow ? " · slowed down" : pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C in \(pi.day)" }
+                        let state = pi.slowedNow ? " · slowed down" : pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C \(pi.day)" }
                             ?? (pi.throttleKnown ? " · not throttled" : "")
                         Fact(symbol: "thermometer.medium", text: "\(Int(temperature.rounded())) °C" + state, label: "Temperature")
                     }
@@ -104,7 +104,7 @@ struct PiCard: View {
             return "Backing up \(drive.mac) · \(Int(speed.rounded())) MB/s"
         }
         guard let last = drive.backups?.last else { return nil }
-        return "Backed up \(RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date()))"
+        return "Backed up \(ago(last))"
     }
 }
 

@@ -59,7 +59,7 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) 
         }
     }
     if let last = drive?.backups?.last, Date().timeIntervalSince(last) > 26 * 3600 {
-        found.append(Problem(subject: subject, detail: "last backup \(RelativeDateTimeFormatter().localizedString(for: last, relativeTo: Date()))", level: .warn))
+        found.append(Problem(subject: subject, detail: "last backup \(ago(last))", level: .warn))
     }
     return found
 }
@@ -91,13 +91,12 @@ func serviceName(_ unit: String) -> String {
 /// What a service is doing: the watcher names the Macs it watches, the drive log when it last wrote, a timer when it
 /// last fired, any other service how long it has run ("Running 3 weeks"); a stopped one since when.
 func piServiceValue(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, watching: [String]?, now: Date = Date()) -> String {
-    let ago = { (date: Date) in RelativeDateTimeFormatter().localizedString(for: min(date, now), relativeTo: now) }
-    guard service.active else { return (service.state == "failed" ? "Failed" : "Stopped") + (service.since.map { " " + ago($0) } ?? "") }
+    guard service.active else { return (service.state == "failed" ? "Failed" : "Stopped") + (service.since.map { " " + ago($0, now: now) } ?? "") }
     if service.unit == "fleet-watch", let watching, !watching.isEmpty {
         return "Watching " + watching.map { entry in String(entry.prefix { $0 != "@" }) }.joined(separator: ", ")
     }
-    if service.unit == "tm-disk-monitor.timer", let at = drive?.at { return "Wrote " + ago(at) }
-    if service.unit.hasSuffix(".timer") { return service.last.map { "Ran " + ago($0) } ?? "On" }
+    if service.unit == "tm-disk-monitor.timer", let at = drive?.at { return "Wrote " + ago(at, now: now) }
+    if service.unit.hasSuffix(".timer") { return service.last.map { "Ran " + ago($0, now: now) } ?? "On" }
     return service.since.map { "Running " + span(now.timeIntervalSince($0)) } ?? "Running"
 }
 
@@ -122,7 +121,7 @@ func memorySize(_ counted: Double) -> String {
 func piReadings(_ pi: Status.Pi) -> [Row] {
     var rows: [Row] = []
     if let temperature = pi.tempC {
-        let peak = pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C in \(pi.day)" } ?? ""
+        let peak = pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C \(pi.day)" } ?? ""
         rows.append(Row(title: "Temperature", value: "\(Int(temperature.rounded())) °C" + peak, level: temperature >= 80 ? .warn : nil))
     }
     if let now = pi.underVoltageNow {
@@ -188,7 +187,7 @@ func piBackupRows(_ drive: Status.PiDrive, now: Date = Date()) -> [Row] {
     var rows: [Row] = []
     if let backups = drive.backups {
         if let last = backups.last {
-            rows.append(Row(title: "Last backup", value: RelativeDateTimeFormatter().localizedString(for: last, relativeTo: now),
+            rows.append(Row(title: "Last backup", value: ago(last, now: now),
                             level: now.timeIntervalSince(last) > 26 * 3600 ? .warn : nil))
         } else {
             rows.append(Row(title: "Last backup", value: "None yet"))
@@ -198,7 +197,7 @@ func piBackupRows(_ drive: Status.PiDrive, now: Date = Date()) -> [Row] {
         }
     }
     if drive.fresh, let connected = drive.macConnected {
-        rows.append(Row(title: "Now", value: !connected ? "Not connected"
+        rows.append(Row(title: "Now", value: !connected ? "Not connected" + (drive.macLastConnected.map { " since \(dayOrTime($0))" } ?? "")
                         : drive.writing.map { "Backing up · \(Int($0.rounded())) MB/s" } ?? drive.writeMbs.map { String(format: "Connected · %.1f MB/s", $0) } ?? "Connected"))
     }
     if let used = drive.usedGb, let cap = drive.capGb {
@@ -257,27 +256,34 @@ extension Status.Pi {
     /// low; from an older watcher, whether it did since it started. Nil when its flags were not read.
     var throttling: Row? {
         guard throttleKnown else { return nil }
+        let low = (underVoltageSDay ?? 0) >= 30 ? " · power low \(piMinutes(underVoltageSDay!))" : ""
         if let slowdown {
-            return Row(title: "Throttling", value: slowdown.prefix(1).uppercased() + slowdown.dropFirst(), level: .warn)
+            let time = slowedSDay.map { " · \(piMinutes($0)) \(day)" } ?? ""
+            return Row(title: "Throttling", value: slowdown.prefix(1).uppercased() + slowdown.dropFirst() + time + low, level: .warn)
         }
         if let slowed = slowedSDay {
-            let low = (underVoltageSDay ?? 0) >= 30 ? " · power low \(piMinutes(underVoltageSDay!))" : ""
-            return Row(title: "Throttling", value: "\(piMinutes(slowed)) in \(day)" + low)
+            return Row(title: "Throttling", value: "\(piMinutes(slowed)) slowed \(day)" + low)
         }
         let since = throttledSinceStart == true || freqCappedSinceStart == true || softTempLimitSinceStart == true
         return Row(title: "Throttling", value: since ? "Not now · slowed earlier" : "None since start-up")
     }
-    /// What a day's figure covers: "24 h", or less after the watcher restarted ("40 min").
+    /// What a day's figure covers: "in 24 h", or after the watcher restarted, since when it has watched ("since 1:15 AM").
     var day: String {
-        guard let watched = watchedS, watched < 86000 else { return "24 h" }
-        return watched >= 3600 ? "\(Int(watched / 3600)) h" : "\(max(1, Int(watched / 60))) min"
+        guard let watched = watchedS, watched < 86000 else { return "in 24 h" }
+        return "since " + dayOrTime(Date().addingTimeInterval(-watched))
     }
-    /// "0 power dips" since start-up, from the kernel's log; nil from a watcher before 2026-12-09.
+    /// "0 power dips", from the kernel's log; nil from a watcher before 2026-12-09.
     var dips: String? { underVoltageEvents.map { "\($0) power dip\($0 == 1 ? "" : "s")" } }
-    /// "0 dips since start-up", or "3 dips since start-up, last 2:14 PM".
+    /// How far back the kernel's log counts dips: "since start-up", or "since Dec 5" where the log (kept in memory on
+    /// the Pi) has dropped its oldest lines.
+    var dipsSince: String {
+        guard let from = underVoltageCountedFrom, let up = uptimeS, from.timeIntervalSince(Date().addingTimeInterval(-up)) > 600 else { return "since start-up" }
+        return "since " + dayOrTime(from)
+    }
+    /// "0 dips since start-up", or "3 dips since Dec 5, last 2:14 PM".
     var dipsWithLast: String? {
         underVoltageEvents.map { count in
-            "\(count) dip\(count == 1 ? "" : "s") since start-up" + (count > 0 ? underVoltageLast.map { ", last \(dayOrTime($0))" } ?? "" : "")
+            "\(count) dip\(count == 1 ? "" : "s") \(dipsSince)" + (count > 0 ? underVoltageLast.map { ", last \(dayOrTime($0))" } ?? "" : "")
         }
     }
 }
