@@ -254,7 +254,7 @@ private struct Doing: View {
                 Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int(top.pct.rounded()))% CPU", label: "Busiest")
             }
             if !awake.isEmpty {
-                Fact(symbol: "cup.and.saucer", text: "Kept awake by \(awake.joined(separator: ", "))")
+                Fact(symbol: "cup.and.saucer", text: "Kept awake by \(holdersShort(awake))")
             } else if let minutes = status.awake.sleepAfterMin {
                 Fact(symbol: "moon.zzz", text: minutes == 0 ? "Never sleeps when idle" : "Sleeps after \(minutes) min idle")
             }

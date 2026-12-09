@@ -477,9 +477,20 @@ func summary(_ status: Status) -> String {
     var parts: [String] = []
     if let battery = status.power.batteryPct { parts.append("\(Int(battery))%") }
     if let watts = status.power.onAdapter == false ? status.power.wattsLoad : status.power.wattsIn {
-        parts.append("\(Int(watts.rounded())) W")
+        parts.append(wattage(watts))
     }
     return parts.joined(separator: " · ")
+}
+
+/// "6.5 W" under 10 W, "24 W" from there: one form in the row and in its flyout, which said 7 W and 6.5 W (2026-12-09).
+func wattage(_ watts: Double) -> String {
+    watts < 9.95 ? String(format: "%.1f W", watts) : "\(Int(watts.rounded())) W"
+}
+
+/// "caffeinate", or "caffeinate and 2 more" with the whole list for a tooltip: a list was cut in the menu and on the
+/// iPhone (2026-12-09).
+func holdersShort(_ awake: [String]) -> String {
+    awake.count > 1 ? "\(awake[0]) and \(awake.count - 1) more" : awake.first ?? ""
 }
 
 /// Running down: on battery, not charging, at 20% or less. Worth a look on any Mac, not only one that is always on.
@@ -512,7 +523,9 @@ func syncing(_ syncthing: Status.Syncthing) -> Row {
         : items > 0 ? "\(items) to sync" + (bytes >= 1_000_000 ? ", " + megabytes(bytes / 1_048_576) : "")
         : !paused.isEmpty ? "paused: " + paused.map(\.name).joined(separator: ", ")
         : connected.isEmpty ? nil : "up to date"
-    return Row(title: "Syncthing", value: [state, "\(connected.count) of \(devices.count) connected"].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
+    // The devices that are not connected, counted ("2 of 2 connected" after "up to date" was cut in the menu, 2026-12-09).
+    let offline = devices.count - connected.count
+    return Row(title: "Syncthing", value: [state, offline > 0 ? "\(offline) offline" : nil].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
                note: devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }.joined(separator: "\n"))
 }
 
@@ -539,7 +552,7 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
         groups.now.append(Row(title: "Battery", value: "\(Int(battery))%\(how)"))
     }
     if let watts = power.onAdapter == false ? power.wattsLoad : power.wattsIn {
-        groups.now.append(Row(title: "Power", value: String(format: "%.1f W", watts)))
+        groups.now.append(Row(title: "Power", value: wattage(watts)))
     }
 
     // A hot CPU and nearly full memory are coloured where they stand; they pass by themselves and raise no warning.
@@ -571,14 +584,15 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
                                note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
     }
     if let top = status.busiest.cpu {
-        groups.more.append(Row(title: "Busiest", value: "\(processName(top.name)), \(Int(top.pct.rounded()))% CPU"))
+        // The share first, so a long name is what gets cut.
+        groups.more.append(Row(title: "Busiest", value: "\(Int(top.pct.rounded()))% CPU · \(processName(top.name))", note: processName(top.name)))
     } else if status.busiest.state == "unknown" {
         groups.more.append(unread("Busiest", status.busiest.error))
     }
 
     let awake = holders(status)
     if !awake.isEmpty {
-        groups.more.append(Row(title: "Kept awake by", value: awake.joined(separator: ", "), note: awake.joined(separator: ", ")))
+        groups.more.append(Row(title: "Kept awake by", value: holdersShort(awake), note: awake.joined(separator: ", ")))
     } else if let minutes = status.awake.sleepAfterMin {
         groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
     }
