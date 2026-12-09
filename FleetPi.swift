@@ -70,7 +70,8 @@ struct PiCard: View {
         }
     }
 
-    /// Beside its name, where a Mac's card has its battery and power: the model and "power good", or "Power too low" in red.
+    /// Beside its name, where a Mac's card has its battery and power: the model and how many times power dipped since
+    /// start-up ("power good" from a watcher before 2026-12-09), or "Power too low" in red.
     @ViewBuilder private var caption: some View {
         if state.failure != nil {
             Text("not answering").foregroundStyle(.secondary)
@@ -78,7 +79,7 @@ struct PiCard: View {
             if pi.underVoltageNow == true {
                 Label("Power too low", systemImage: "bolt.trianglebadge.exclamationmark").foregroundStyle(.red)
             } else {
-                Label([pi.shortModel, pi.underVoltageNow == false ? "power good" : nil].compactMap { $0 }.joined(separator: " · "), systemImage: "bolt")
+                Label([pi.shortModel, pi.underVoltageNow == false ? pi.dips ?? "power good" : nil].compactMap { $0 }.joined(separator: " · "), systemImage: "bolt")
                     .foregroundStyle(.secondary)
             }
         }
@@ -211,14 +212,15 @@ struct PiPage: View {
         return [silent, pi.model, pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Temperature with whether the firmware slows the Pi down, CPU with its clock, memory with a ring and swap, power.
+    /// Temperature with the day's peak (or that the firmware slows the Pi down now), CPU with its clock, memory with a
+    /// ring and swap, and power as the dips the kernel saw since start-up.
     private func tiles(_ pi: Status.Pi) -> [(row: Row, share: Double?, extra: String)] {
         var tiles: [(row: Row, share: Double?, extra: String)] = []
         if let temperature = pi.tempC {
-            let throttling = pi.throttling.map { row in
-                pi.slowedNow ? row.value.lowercased() : row.value.hasPrefix("Not now") ? "slowed earlier" : "not throttled"
-            }
-            tiles.append((Row(title: "Temperature", value: (["\(Int(temperature.rounded()))°", throttling].compactMap { $0 }).joined(separator: " · "),
+            // From a watcher before 2026-12-09, whether it was slowed since start-up in place of the peak.
+            let under = pi.slowedNow ? "slowed down now" : pi.tempMaxCDay.map { "peak \(Int($0.rounded()))° in \(pi.day)" }
+                ?? pi.throttling.map { $0.value.hasPrefix("Not now") ? "slowed earlier" : "not throttled" }
+            tiles.append((Row(title: "Temperature", value: (["\(Int(temperature.rounded()))°", under].compactMap { $0 }).joined(separator: " · "),
                               level: pi.hot ? .warn : nil), nil, ""))
         }
         if let cpu = pi.cpuShare {
@@ -230,10 +232,16 @@ struct PiPage: View {
             let swap = pi.swapUsedGb.flatMap { $0 >= 0.01 ? "\(megabytes($0 * 1000)) swap" : nil } ?? ""
             tiles.append((Row(title: "Memory", value: "\(Int(memory.rounded()))% · " + (used ?? "used")), memory / 100, swap))
         }
-        // A line under Good or Too low, as every other tile has: what the firmware has seen of the supply.
-        if let power = piReadings(pi).first(where: { $0.title == "Power" }) {
-            let seen = pi.underVoltageNow == true ? "under-voltage now" : pi.underVoltageSinceStart == true ? "" : "no dips since start-up"
-            tiles.append((power, nil, seen))
+        // How many times power dipped since start-up, large, and when it last did; Too low in red while it is. From a
+        // watcher before 2026-12-09, Good or Too low with what the firmware saw.
+        if let now = pi.underVoltageNow {
+            if let count = pi.underVoltageEvents {
+                let dips = "\(count) dip\(count == 1 ? "" : "s")"
+                let when = now ? "\(dips) since start-up" : count == 0 ? "since start-up" : pi.underVoltageLast.map { "last \(dayOrTime($0))" } ?? "since start-up"
+                tiles.append((Row(title: "Power", value: "\(now ? "Too low" : dips) · \(when)", level: now ? .bad : nil), nil, ""))
+            } else if let power = piReadings(pi).first(where: { $0.title == "Power" }) {
+                tiles.append((power, nil, now ? "under-voltage now" : pi.underVoltageSinceStart == true ? "" : "no dips since start-up"))
+            }
         }
         return tiles
     }

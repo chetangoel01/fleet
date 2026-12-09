@@ -47,7 +47,9 @@ struct PiCard: View {
                                 if pi.underVoltageNow == true {
                                     Label("Power too low", systemImage: "bolt.trianglebadge.exclamationmark").font(.footnote).foregroundStyle(.red)
                                 } else if pi.underVoltageNow == false {
-                                    Label(pi.shortModel.map { "\($0) · Power good" } ?? "Power good", systemImage: "bolt")
+                                    // How many times power dipped since start-up; "Power good" from a watcher before 2026-12-09.
+                                    let power = pi.dips.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Power good"
+                                    Label(pi.shortModel.map { "\($0) · \(power)" } ?? power, systemImage: "bolt")
                                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 ForEach(Array(piProblems(pi, drive).enumerated()), id: \.offset) { ProblemLabel(problem: $1) }
@@ -65,7 +67,9 @@ struct PiCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Divider().padding(.bottom, 4)
                     if let temperature = pi.tempC {
-                        let state = pi.throttleKnown ? (pi.slowedNow ? " · slowed down" : " · not throttled") : ""
+                        // The day's peak, or how long the firmware slowed the Pi down; words from a watcher before 2026-12-09.
+                        let state = pi.slowedNow ? " · slowed down" : pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C in \(pi.day)" }
+                            ?? (pi.throttleKnown ? " · not throttled" : "")
                         Fact(symbol: "thermometer.medium", text: "\(Int(temperature.rounded())) °C" + state, label: "Temperature")
                     }
                     if let row = piDriveRow(drive) { Fact(symbol: "externaldrive", text: "Backup drive · \(row.value)", label: "Backup drive") }

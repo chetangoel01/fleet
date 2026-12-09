@@ -640,7 +640,8 @@ func figure(_ value: String) -> (large: String, rest: String) {
     if let match = value.firstMatch(of: /^(↓ )?[\d.]+ ?([KM]B\/s|[KMGT]B|[%°W])/) {
         return (String(match.0), value[match.range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " ,·")))
     }
-    guard value.first?.isUppercase == true else { return ("", value) }
+    // A word or a count that is not a measure ("Good", "3 dips") is large up to the first " · ".
+    guard value.first?.isUppercase == true || value.first?.isNumber == true else { return ("", value) }
     let parts = value.components(separatedBy: " · ")
     return (parts[0], parts.dropFirst().joined(separator: " · "))
 }

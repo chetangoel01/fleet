@@ -64,13 +64,14 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) 
     return found
 }
 
-/// The backup drive's health as one row: Good, Failing in red when SMART does not pass, or the count of media errors
-/// in orange, then its temperature, orange from 80 °C.
+/// The backup drive's health as one row, in SMART's terms: "SMART passed · 0 media errors · 33 °C", SMART failed in
+/// red, or the count of media errors in orange; its temperature orange from 80 °C.
 func piDriveHealth(_ drive: Status.PiDrive) -> Row {
     let temperature = drive.tempC.map { " · \($0) °C" } ?? ""
-    if let health = drive.health, health != "PASSED" { return Row(title: "Drive health", value: "Failing" + temperature, level: .bad) }
-    if let errors = drive.mediaErrors, errors > 0 { return Row(title: "Drive health", value: "\(errors) media errors" + temperature, level: .warn) }
-    return Row(title: "Drive health", value: (drive.health == nil ? "not read" : "Good") + temperature,
+    let errors = drive.mediaErrors.map { " · \($0) media error\($0 == 1 ? "" : "s")" } ?? ""
+    if let health = drive.health, health != "PASSED" { return Row(title: "Drive health", value: "SMART failed" + errors + temperature, level: .bad) }
+    if let count = drive.mediaErrors, count > 0 { return Row(title: "Drive health", value: "SMART passed" + errors + temperature, level: .warn) }
+    return Row(title: "Drive health", value: (drive.health == nil ? "not read" : "SMART passed" + errors) + temperature,
                level: (drive.tempC ?? 0) >= 80 ? .warn : nil)
 }
 
@@ -87,16 +88,28 @@ func serviceName(_ unit: String) -> String {
     }
 }
 
-/// What a service is doing: the watcher names the Macs it watches, the drive log when it last wrote.
-func piServiceValue(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, watching: [String]?) -> String {
-    guard service.active else { return service.state == "failed" ? "Failed" : "Stopped" }
+/// What a service is doing: the watcher names the Macs it watches, the drive log when it last wrote, a timer when it
+/// last fired, any other service how long it has run ("Running 3 weeks"); a stopped one since when.
+func piServiceValue(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, watching: [String]?, now: Date = Date()) -> String {
+    let ago = { (date: Date) in RelativeDateTimeFormatter().localizedString(for: min(date, now), relativeTo: now) }
+    guard service.active else { return (service.state == "failed" ? "Failed" : "Stopped") + (service.since.map { " " + ago($0) } ?? "") }
     if service.unit == "fleet-watch", let watching, !watching.isEmpty {
         return "Watching " + watching.map { entry in String(entry.prefix { $0 != "@" }) }.joined(separator: ", ")
     }
-    if service.unit == "tm-disk-monitor.timer", let at = drive?.at {
-        return "Wrote " + RelativeDateTimeFormatter().localizedString(for: at, relativeTo: Date())
-    }
-    return service.unit.hasSuffix(".timer") ? "On" : "Running"
+    if service.unit == "tm-disk-monitor.timer", let at = drive?.at { return "Wrote " + ago(at) }
+    if service.unit.hasSuffix(".timer") { return service.last.map { "Ran " + ago($0) } ?? "On" }
+    return service.since.map { "Running " + span(now.timeIntervalSince($0)) } ?? "Running"
+}
+
+/// "12 min", "1 h 5 min": a stretch of the last day.
+func piMinutes(_ seconds: Double) -> String {
+    let minutes = Int((seconds / 60).rounded())
+    return minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+}
+
+/// "2:14 PM" today, else "Dec 2".
+func dayOrTime(_ date: Date) -> String {
+    Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month(.abbreviated).day())
 }
 
 /// The memory the Pi was sold with, from what Linux counts (a little under it): 8 GB for 8.2 counted.
@@ -109,11 +122,14 @@ func memorySize(_ counted: Double) -> String {
 func piReadings(_ pi: Status.Pi) -> [Row] {
     var rows: [Row] = []
     if let temperature = pi.tempC {
-        rows.append(Row(title: "Temperature", value: "\(Int(temperature.rounded())) °C", level: temperature >= 80 ? .warn : nil))
+        let peak = pi.tempMaxCDay.map { " · peak \(Int($0.rounded())) °C in \(pi.day)" } ?? ""
+        rows.append(Row(title: "Temperature", value: "\(Int(temperature.rounded())) °C" + peak, level: temperature >= 80 ? .warn : nil))
     }
     if let now = pi.underVoltageNow {
-        rows.append(now ? Row(title: "Power", value: "Too low", level: .bad)
-                        : Row(title: "Power", value: pi.underVoltageSinceStart == true ? "Good · dipped since start-up" : "Good"))
+        // How many times the kernel saw power dip since start-up, and when last; from an older watcher, only whether.
+        let value = pi.dipsWithLast.map { now ? "Too low · \($0)" : $0 }
+            ?? (now ? "Too low" : pi.underVoltageSinceStart == true ? "Good · dipped since start-up" : "Good")
+        rows.append(Row(title: "Power", value: value, level: now ? .bad : nil))
     }
     if let throttling = pi.throttling { rows.append(throttling) }
     if let cpu = pi.cpuShare {
@@ -153,6 +169,9 @@ func piDriveRows(_ drive: Status.PiDrive) -> [Row] {
     if let wear = drive.wearPct {
         rows.append(Row(title: "Wear", value: "\(wear)% of its rated life", level: wear >= 80 ? .warn : nil))
     }
+    // SMART's count of times the drive lost power without being told first, over its life: the enclosure unplugged or
+    // the Pi's power cut.
+    if let cuts = drive.unsafeShutdowns { rows.append(Row(title: "Unsafe shutdowns", value: "\(cuts) over its life")) }
     if let hottest = drive.hottestCDay {
         rows.append(Row(title: "Hottest in 24 hours", value: "\(hottest) °C", level: hottest >= 80 ? .warn : nil))
     }
@@ -179,7 +198,8 @@ func piBackupRows(_ drive: Status.PiDrive, now: Date = Date()) -> [Row] {
         }
     }
     if drive.fresh, let connected = drive.macConnected {
-        rows.append(Row(title: "Now", value: !connected ? "Not connected" : drive.writing.map { "Backing up · \(Int($0.rounded())) MB/s" } ?? "Connected"))
+        rows.append(Row(title: "Now", value: !connected ? "Not connected"
+                        : drive.writing.map { "Backing up · \(Int($0.rounded())) MB/s" } ?? drive.writeMbs.map { String(format: "Connected · %.1f MB/s", $0) } ?? "Connected"))
     }
     if let used = drive.usedGb, let cap = drive.capGb {
         rows.append(Row(title: "Space used", value: "\(gigabytes(used)) of \(gigabytes(cap)) allowed"))
@@ -228,18 +248,37 @@ extension Status.Pi {
     /// low power as well as heat, so heat is said only at the soft temperature limit or from 80 °C.
     var slowdown: String? {
         guard slowedNow else { return nil }
-        if softTempLimitNow == true || (tempC ?? 0) >= 80 { return "slowed down by heat" }
-        if underVoltageNow == true { return "slowed down by low power" }
-        return throttledNow == true ? "slowed down" : "clock capped"
+        let clock = cpuMhz.map { String(format: " to %.1f GHz", $0 / 1000) } ?? ""
+        if softTempLimitNow == true || (tempC ?? 0) >= 80 { return "slowed down by heat at \(Int((tempC ?? 0).rounded())) °C" }
+        if underVoltageNow == true { return "slowed down by low power" + clock }
+        return throttledNow == true ? "slowed down" + clock : "clock capped" + clock
     }
-    /// Whether the firmware slows the Pi down now, or did since it started; nil when its flags were not read.
+    /// Whether the firmware slows the Pi down now, or for how long in the last day, with how long its power was too
+    /// low; from an older watcher, whether it did since it started. Nil when its flags were not read.
     var throttling: Row? {
         guard throttleKnown else { return nil }
         if let slowdown {
             return Row(title: "Throttling", value: slowdown.prefix(1).uppercased() + slowdown.dropFirst(), level: .warn)
         }
+        if let slowed = slowedSDay {
+            let low = (underVoltageSDay ?? 0) >= 30 ? " · power low \(piMinutes(underVoltageSDay!))" : ""
+            return Row(title: "Throttling", value: "\(piMinutes(slowed)) in \(day)" + low)
+        }
         let since = throttledSinceStart == true || freqCappedSinceStart == true || softTempLimitSinceStart == true
         return Row(title: "Throttling", value: since ? "Not now · slowed earlier" : "None since start-up")
+    }
+    /// What a day's figure covers: "24 h", or less after the watcher restarted ("40 min").
+    var day: String {
+        guard let watched = watchedS, watched < 86000 else { return "24 h" }
+        return watched >= 3600 ? "\(Int(watched / 3600)) h" : "\(max(1, Int(watched / 60))) min"
+    }
+    /// "0 power dips" since start-up, from the kernel's log; nil from a watcher before 2026-12-09.
+    var dips: String? { underVoltageEvents.map { "\($0) power dip\($0 == 1 ? "" : "s")" } }
+    /// "0 dips since start-up", or "3 dips since start-up, last 2:14 PM".
+    var dipsWithLast: String? {
+        underVoltageEvents.map { count in
+            "\(count) dip\(count == 1 ? "" : "s") since start-up" + (count > 0 ? underVoltageLast.map { ", last \(dayOrTime($0))" } ?? "" : "")
+        }
     }
 }
 

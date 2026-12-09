@@ -130,8 +130,14 @@ struct Status: Decodable {
         var memoryTotalGb: Double?; var memoryUsedGb: Double?; var swapTotalGb: Double?; var swapUsedGb: Double?
         var tailscaleRunning: Bool?; var tailscaleIp: String?; var ethernetMbps: Int?
         var services: [Service]?
-        /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits).
-        struct Service: Decodable { var unit: String; var active: Bool; var state: String? }
+        // From the watcher of 2026-12-09 on: the last day of its rounds (`watchedS` of it, after a restart), with the
+        // hottest reading and the seconds the firmware slowed the Pi down or saw its power too low; and from the
+        // kernel's log, how many times power dipped since start-up and when it last did.
+        var watchedS: Double?; var tempMaxCDay: Double?; var slowedSDay: Double?; var underVoltageSDay: Double?
+        var underVoltageEvents: Int?; var underVoltageLast: Date?
+        /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits); from the
+        /// watcher of 2026-12-09, since when it runs and, for a timer, when it last fired.
+        struct Service: Decodable { var unit: String; var active: Bool; var state: String?; var since: Date?; var last: Date? }
     }
     /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample,
     /// the last day's hottest reading and what was written, the size Time Machine may fill on the share, and the
