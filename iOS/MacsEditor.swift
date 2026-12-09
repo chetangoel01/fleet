@@ -83,6 +83,12 @@ struct MacsEditor: View {
                 } footer: {
                     Text("Sleep, container and fan commands need it. Copy it on a Mac, from Fleet's menu: Copy iPhone Key.")
                 }
+                Section {
+                    LabeledContent("Version", value: Self.version)
+                        .accessibilityIdentifier("version")
+                } footer: {
+                    Text("The commit after the version says which build this is: builds between releases share a version.")
+                }
             }
             .navigationTitle("Macs")
             .navigationBarTitleDisplayMode(.inline)
@@ -93,6 +99,15 @@ struct MacsEditor: View {
             .onAppear { if store.saved.isEmpty { typing = true } }
         }
     }
+
+    /// "0.4.3 (1) · 51df4e3": the version, the build number and the commit it was built from, with a + when the
+    /// checkout had changes not yet committed. The commit is left out of a build made without git.
+    static let version: String = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = [info["CFBundleShortVersionString"] as? String, (info["CFBundleVersion"] as? String).map { "(\($0))" }]
+            .compactMap { $0 }.joined(separator: " ")
+        return [version, info["FleetCommit"] as? String].compactMap { $0 }.joined(separator: " · ")
+    }()
 
     private func add(_ entered: String) {
         withAnimation { store.saved.append(Saved(name: entered)) }
