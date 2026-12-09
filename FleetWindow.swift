@@ -255,7 +255,18 @@ struct Overview: View {
         let alerts = contents.alerts
         VStack(alignment: .leading, spacing: 24) {
             if !alerts.isEmpty {
-                Box(title: "Needs attention", symbol: "exclamationmark.triangle") { Rows(rows: alerts).tile() }
+                // The menu's warnings, with what a warning counts beside it (Syncthing's folders), which the menu has room for
+                // only in the tooltip.
+                Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
+                    Rows(rows: alerts.map { alert in
+                        guard let more = alert.note else { return alert }
+                        var whole = alert
+                        whole.value += " · " + more
+                        whole.note = nil
+                        return whole
+                    })
+                    .tile()
+                }
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
             VStack(spacing: 12) {
