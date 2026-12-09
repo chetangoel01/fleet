@@ -65,10 +65,19 @@ struct Mac: Identifiable {
     var machine: Machine
     var fetched: Fetched
     var pending: Bool       // asked again and not yet heard from: what is shown may be old
+    var seen: Seen? = nil   // its last answer with readings since Fleet opened
 
     var id: String { machine.name }
     var status: Status? { if case .status(let status) = fetched { status } else { nil } }
     var failure: String? { if case .failed(let reason) = fetched { reason } else { nil } }
+    /// What the window draws: the latest answer or, while the Mac does not answer, the last one it gave, greyed.
+    var shown: Status? { status ?? (failure == nil ? nil : seen?.status) }
+    var stale: Bool { status == nil && shown != nil }
+    /// "Not answering: timed out. Last answered at 10:42 PM", for a tooltip.
+    var silence: String {
+        guard let failure else { return "" }
+        return "Not answering: \(failure)" + (seen.map { ". Last answered \(answered($0.at))" } ?? "")
+    }
     var level: Level {
         if let status { return ownLevel(problems(status, on: machine, now: Date()), on: machine) }
         return failure != nil && !machine.sleeps ? .bad : .off
@@ -77,8 +86,16 @@ struct Mac: Identifiable {
 
 extension Fleet {
     var macs: [Mac] {
-        machines.indices.map { Mac(machine: machines[$0], fetched: answers[$0], pending: pending.contains($0)) }
+        machines.indices.map { Mac(machine: machines[$0], fetched: answers[$0], pending: pending.contains($0), seen: seen[$0]) }
     }
+}
+
+/// "at 10:42 PM" today, "Tuesday at 10:42 PM" within the week, else the date.
+func answered(_ time: Date) -> String {
+    let clock = time.formatted(date: .omitted, time: .shortened)
+    if Calendar.current.isDateInToday(time) { return "at \(clock)" }
+    if Date().timeIntervalSince(time) < 6 * 86400 { return "\(time.formatted(.dateTime.weekday(.wide))) at \(clock)" }
+    return time.formatted(date: .abbreviated, time: .shortened)
 }
 
 /// The device type macOS has for a model and case colour, which carries its picture and name.
@@ -104,15 +121,18 @@ struct MacPicture: View {
     var size: CGFloat
 
     var body: some View {
-        let known = Image(nsImage: picture(mac.status?.hardware)).resizable()
+        let known = Image(nsImage: picture(mac.shown?.hardware)).resizable()
         Group {
-            if mac.machine.ssh != nil, deviceType(mac.status?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
+            if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
                 AsyncImage(url: url) { image in image.resizable().interpolation(.high) } placeholder: { known }
             } else {
                 known
             }
         }
         .frame(width: size, height: size)
+        // Grey while it does not answer, as on the iPhone.
+        .saturation(mac.failure == nil ? 1 : 0)
+        .opacity(mac.failure == nil ? 1 : 0.6)
     }
 }
 
@@ -268,24 +288,28 @@ struct Card: View {
                     header(watts: false)
                 }
             }
-            if let status = mac.status {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(details(status, on: mac.machine, now: Date()).now.filter { ["CPU", "Memory"].contains($0.title) }, id: \.title) {
-                        Figure(row: $0, compact: true).frame(maxWidth: .infinity, alignment: .leading)
+            // While it does not answer, what it said last, faded: the tooltip says when.
+            if let status = mac.shown {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(details(status, on: mac.machine, now: Date()).now.filter { ["CPU", "Memory"].contains($0.title) }, id: \.title) {
+                            Figure(row: $0, compact: true).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    // The fullest drive that is not a backup drive, which is full by design.
+                    let drives = (status.disks.items ?? []).filter { status.timeMachine.destinations?.contains($0.name) != true }
+                    if let tightest = drives.min(by: { $0.freeGb / max($0.totalGb, 1) < $1.freeGb / max($1.totalGb, 1) }) {
+                        Drive(disk: tightest, low: status.lowDisks.contains { $0.name == tightest.name }, compact: true)
                     }
                 }
-                // The fullest drive that is not a backup drive, which is full by design.
-                let drives = (status.disks.items ?? []).filter { status.timeMachine.destinations?.contains($0.name) != true }
-                if let tightest = drives.min(by: { $0.freeGb / max($0.totalGb, 1) < $1.freeGb / max($1.totalGb, 1) }) {
-                    Drive(disk: tightest, low: status.lowDisks.contains { $0.name == tightest.name }, compact: true)
-                }
+                .opacity(mac.stale ? 0.4 : 1)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 236, alignment: .top)
         .dimmed(while: mac.pending)
         .tile()
         .contentShape(Rectangle())
-        .help(mac.failure ?? "")
+        .help(mac.silence)
     }
 
     /// The name, then battery and power with the glyph that says which number is the battery, as on the iPhone;
@@ -313,7 +337,8 @@ struct MacPage: View {
     var mac: Mac
 
     var body: some View {
-        if let status = mac.status {
+        // While it does not answer, its last answer since Fleet opened, faded, under why and the ways still open to it.
+        if let status = mac.shown {
             let now = Date()
             let groups = details(status, on: mac.machine, now: now)
             let found = problems(status, on: mac.machine, now: now)
@@ -342,84 +367,95 @@ struct MacPage: View {
                             Dot(level: mac.level)
                             Text(mac.machine.name).font(.title2.weight(.semibold))
                         }
-                        Text(about(status.hardware, battery: status.power.batteryPct != nil, up: up?.value)).foregroundStyle(.secondary)
-                        // What is done to a Mac most, as icons.
-                        if !groups.quick.isEmpty {
-                            HStack(spacing: 6) {
-                                ForEach(groups.quick, id: \.title) { Act(row: $0, compact: true) }
+                        if mac.stale {
+                            Text("Not answering" + (mac.seen.map { ", last answered \(answered($0.at))" } ?? "")).foregroundStyle(mac.machine.sleeps ? Color.secondary : .red)
+                                .help(mac.failure ?? "")
+                        }
+                        Text(about(status.hardware, battery: status.power.batteryPct != nil, up: mac.stale ? nil : up?.value)).foregroundStyle(.secondary)
+                        // What is done to a Mac most, with their names, as on the Pi's page. None while it does not answer:
+                        // its helper would not hear them.
+                        if !groups.quick.isEmpty && !mac.stale {
+                            Flow(spacing: 6) {
+                                ForEach(groups.quick, id: \.title) { Act(row: $0) }
                             }
                             .padding(.top, 6)
                         }
                     }
                 }
-                // The rest of what can be done to this Mac, wrapping to as many lines as the window needs.
+                // The rest of what can be done to this Mac, wrapping to as many lines as the window needs; while it does not
+                // answer, Wake and the ways still open to reach it, as the menu gives them.
                 Flow(spacing: 8) {
-                    ForEach(groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0) }
+                    ForEach(mac.stale ? silentRows : groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0) }
                 }
                 .padding(.top, -8)
-                if !found.isEmpty {
-                    Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                        Rows(rows: found.map { problem in
-                            let own = problem.subject == mac.machine.name
-                            return Row(title: own ? problem.detail.prefix(1).uppercased() + problem.detail.dropFirst() : problem.subject,
-                                       value: own ? "" : problem.detail, level: problem.level, dot: problem.level)
-                        })
-                        .tile()
+                // Its readings, faded while they are its last answer and not now.
+                Group {
+                    if !found.isEmpty && !mac.stale {
+                        Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
+                            Rows(rows: found.map { problem in
+                                let own = problem.subject == mac.machine.name
+                                return Row(title: own ? problem.detail.prefix(1).uppercased() + problem.detail.dropFirst() : problem.subject,
+                                           value: own ? "" : problem.detail, level: problem.level, dot: problem.level)
+                            })
+                            .tile()
+                        }
                     }
-                }
-                // A Mac with a battery shows its power on the battery's tile; one without has a tile for power alone.
-                let watts = groups.now.first { $0.title == "Power" }
-                let onBattery = groups.now.contains { $0.title == "Battery" }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
-                    ForEach(groups.now.filter { !(onBattery && $0.title == "Power") } + (traffic.map { [$0] } ?? []), id: \.title) { row in
-                        Tile(row: row, share: share(row.title, of: status), cores: row.title == "CPU" ? status.cpu?.coresPct : nil,
-                             extra: row.title == "Memory" ? swap.map { "\($0.value) swap" } ?? "" : row.title == "Battery" ? watts?.value ?? "" : "")
+                    // A Mac with a battery shows its power on the battery's tile; one without has a tile for power alone.
+                    let watts = groups.now.first { $0.title == "Power" }
+                    let onBattery = groups.now.contains { $0.title == "Battery" }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
+                        ForEach(groups.now.filter { !(onBattery && $0.title == "Power") } + (traffic.map { [$0] } ?? []), id: \.title) { row in
+                            Tile(row: row, share: share(row.title, of: status), cores: row.title == "CPU" ? status.cpu?.coresPct : nil,
+                                 extra: row.title == "Memory" ? swap.map { "\($0.value) swap" } ?? "" : row.title == "Battery" ? watts?.value ?? ""
+                                 : row.title == "Power" ? "from the wall" : "")
+                        }
                     }
-                }
-                if let points = status.history?.points.map({ $0.filter { $0.count == 5 } }), points.count > 1, let until = status.time {
-                    Box(title: "Last 3 hours", symbol: "chart.xyaxis.line") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
-                            // Before 0.2.1 a point held memory free where it now holds memory in use; such a helper
-                            // sends no used_pct, and its Mac goes without the memory graph.
-                            ForEach(Array(["CPU", "Memory", "Download", "Upload"].enumerated()).filter { $0.offset != 1 || status.memory.usedPct != nil }, id: \.offset) { index, title in
-                                Trend(title: title, points: points.map { (Date(timeIntervalSince1970: $0[0]), $0[index + 1]) }, until: until,
-                                      top: index < 2 ? 100 : nil, label: index < 2 ? { "\(Int($0))%" } : rate, speed: index >= 2)
+                    if let points = status.history?.points.map({ $0.filter { $0.count == 5 } }), points.count > 1, let until = status.time {
+                        Box(title: "Last 3 hours", symbol: "chart.xyaxis.line") {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
+                                // Before 0.2.1 a point held memory free where it now holds memory in use; such a helper
+                                // sends no used_pct, and its Mac goes without the memory graph.
+                                ForEach(Array(["CPU", "Memory", "Download", "Upload"].enumerated()).filter { $0.offset != 1 || status.memory.usedPct != nil }, id: \.offset) { index, title in
+                                    Trend(title: title, points: points.map { (Date(timeIntervalSince1970: $0[0]), $0[index + 1]) }, until: until,
+                                          top: index < 2 ? 100 : nil, label: index < 2 ? { "\(Int($0))%" } : rate, speed: index >= 2)
+                                }
                             }
                         }
                     }
-                }
-                if !groups.storage.isEmpty || piDrive != nil {
-                    Box(title: "Storage", symbol: "internaldrive") {
-                        Spread(minimum: 190) {
-                            ForEach(disks, id: \.name) { disk in
-                                // With a backup drive among them, every drive keeps a line for the note, so tiles in a row stay level.
-                                let note = disk.name == backupDrive ? "Last backup \(backup?.value ?? "")" : backupDrive != nil || piDrive != nil ? "" : nil
-                                Drive(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }, note: note).tile()
+                    if !groups.storage.isEmpty || piDrive != nil {
+                        Box(title: "Storage", symbol: "internaldrive") {
+                            Spread(minimum: 190) {
+                                ForEach(disks, id: \.name) { disk in
+                                    // With a backup drive among them, every drive keeps a line for the note, so tiles in a row stay level.
+                                    let note = disk.name == backupDrive ? "Last backup \(backup?.value ?? "")" : backupDrive != nil || piDrive != nil ? "" : nil
+                                    Drive(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }, note: note).tile()
+                                }
+                                if let piDrive, let free = piDrive.freeGb, let total = piDrive.totalGb {
+                                    Drive(disk: Status.Disk(name: "Raspberry Pi", freeGb: free, totalGb: total), low: false,
+                                          note: backup.map { "Last backup \($0.value)" } ?? piDrive.tempC.map { "\($0) °C" } ?? "")
+                                        .tile()
+                                        .help("On the Raspberry Pi. Drive health: " + piDriveHealth(piDrive).value)
+                                }
                             }
-                            if let piDrive, let free = piDrive.freeGb, let total = piDrive.totalGb {
-                                Drive(disk: Status.Disk(name: "Raspberry Pi", freeGb: free, totalGb: total), low: false,
-                                      note: backup.map { "Last backup \($0.value)" } ?? piDrive.tempC.map { "\($0) °C" } ?? "")
-                                    .tile()
-                                    .help("On the Raspberry Pi. Drive health: " + piDriveHealth(piDrive).value)
-                            }
+                            if !otherStorage.isEmpty { Rows(rows: otherStorage).tile() }
                         }
-                        if !otherStorage.isEmpty { Rows(rows: otherStorage).tile() }
+                    }
+                    if !containers.isEmpty {
+                        Box(title: "Containers", symbol: "shippingbox", value: stopped == 0 ? "\(containers.count) running" : "\(stopped) of \(containers.count) stopped", level: stopped == 0 ? nil : .bad) {
+                            Rows(rows: containerRows(containers, on: mac.machine), sideBySide: true).tile()
+                        }
+                    }
+                    if !jobs.rows.isEmpty {
+                        Box(title: "Scheduled jobs", symbol: "clock", value: jobs.failures > 0 ? "\(jobs.failures) failed" : "", level: .warn) { Rows(rows: jobs.rows).tile() }
+                    }
+                    if !reach.isEmpty {
+                        Box(title: "Network", symbol: "network") { Facts(rows: reach).tile() }
+                    }
+                    if !facts.isEmpty {
+                        Box(title: "Details", symbol: "info.circle") { Facts(rows: facts).tile() }
                     }
                 }
-                if !containers.isEmpty {
-                    Box(title: "Containers", symbol: "shippingbox", value: stopped == 0 ? "\(containers.count) running" : "\(stopped) of \(containers.count) stopped", level: stopped == 0 ? nil : .bad) {
-                        Rows(rows: containerRows(containers, on: mac.machine), sideBySide: true).tile()
-                    }
-                }
-                if !jobs.rows.isEmpty {
-                    Box(title: "Scheduled jobs", symbol: "clock", value: jobs.failures > 0 ? "\(jobs.failures) failed" : "", level: .warn) { Rows(rows: jobs.rows).tile() }
-                }
-                if !reach.isEmpty {
-                    Box(title: "Network", symbol: "network") { Facts(rows: reach).tile() }
-                }
-                if !facts.isEmpty {
-                    Box(title: "Details", symbol: "info.circle") { Facts(rows: facts).tile() }
-                }
+                .opacity(mac.stale ? 0.45 : 1)
             }
             .dimmed(while: mac.pending)
             .sheet(isPresented: Binding(get: { shown.curves == mac.id }, set: { if !$0 { shown.curves = nil } })) {
@@ -431,16 +467,17 @@ struct MacPage: View {
             } description: {
                 Text(mac.failure == nil ? "" : "Not answering")
             } actions: {
-                // The rows the menu gives a Mac that is not answering: Wake, and the ways still open to reach it.
-                if mac.failure != nil {
-                    let fetched = Array(zip(machines, fleet.answers))
-                    let rows = [wakeRow(mac.machine, among: fetched)].compactMap { $0 } + reach(mac.machine, online: online(mac.machine, among: fetched))
-                    ForEach(rows, id: \.title) { Act(row: $0) }
-                }
+                if mac.failure != nil { ForEach(silentRows, id: \.title) { Act(row: $0) } }
             }
             .frame(maxWidth: .infinity, minHeight: 400)
             .help(mac.failure ?? "")
         }
+    }
+
+    /// The rows the menu gives a Mac that is not answering: Wake, and the ways still open to reach it.
+    private var silentRows: [Row] {
+        let fetched = Array(zip(machines, fleet.answers))
+        return [wakeRow(mac.machine, among: fetched)].compactMap { $0 } + reach(mac.machine, online: online(mac.machine, among: fetched))
     }
 
     /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known. A model this Mac's

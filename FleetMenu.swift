@@ -749,10 +749,18 @@ func widest(_ menu: NSMenu) -> CGFloat {
 
 // MARK: - Answers and actions, shared by the menu and the window
 
+/// A Mac's last answer with readings, and when it landed: the window shows it greyed while the Mac does not answer.
+/// Kept only while Fleet runs.
+struct Seen {
+    var status: Status
+    var at: Date
+}
+
 /// Each Mac's latest answer.
 @Observable
 final class Fleet {
     private(set) var answers = [Fetched](repeating: .waiting, count: machines.count)
+    private(set) var seen = [Seen?](repeating: nil, count: machines.count)    // each Mac's last answer with readings
     private(set) var pending: Set<Int> = []              // asked and not yet heard from
     private(set) var answeredAt: Date?                   // when the latest answer landed
     private(set) var pi: PiState? = watcherURL == nil ? nil : PiState()       // the Raspberry Pi, where there is one
@@ -787,7 +795,10 @@ final class Fleet {
                 let answer = await fetch(machines[index])
                 guard asked[index] == ask else { return }      // asked again since: that answer is the one to show
                 answers[index] = answer
-                if case .status(let status) = answer { learnLink(of: machines[index], from: status) }
+                if case .status(let status) = answer {
+                    learnLink(of: machines[index], from: status)
+                    seen[index] = Seen(status: status, at: Date())
+                }
                 pending.remove(index)
                 answeredAt = Date()
                 changed()
