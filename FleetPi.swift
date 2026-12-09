@@ -150,7 +150,7 @@ struct PiPage: View {
                     }
                 }
                 Box(title: "Storage", symbol: "internaldrive") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
+                    Spread(minimum: 190) {
                         if let free = pi.sdFreeGb, let total = pi.sdTotalGb {
                             Drive(disk: Status.Disk(name: "SD card", freeGb: free, totalGb: total), low: free / max(total, 1) < 0.1, symbol: "sdcard").tile()
                         }

@@ -261,20 +261,11 @@ struct Card: View {
             MacPicture(mac: mac, size: 128).padding(.vertical, -10).frame(maxWidth: .infinity)
             HStack(spacing: 6) {
                 Dot(level: mac.level)
-                Text(mac.machine.name).font(.headline).lineLimit(1)
-                Spacer(minLength: 8)
-                // Battery and power with the glyph that says which number is the battery, as on the iPhone; orange while
-                // it runs down. On one line: the name gives way first.
-                if let status = mac.status, !summary(status).isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: powerSymbol(status.power)).imageScale(.small).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
-                        Text(summary(status)).monospacedDigit()
-                    }
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                } else {
-                    Text(mac.failure == nil ? "" : "not answering").foregroundStyle(.secondary)
+                // On one line. Where the name and power do not fit side by side, the watts go before the name is cut
+                // ("m5-macbook" beside "80% · 8 W" in a card a third of a 940-point window, 2026-12-09).
+                ViewThatFits(in: .horizontal) {
+                    header(watts: true)
+                    header(watts: false)
                 }
             }
             if let status = mac.status {
@@ -295,6 +286,26 @@ struct Card: View {
         .tile()
         .contentShape(Rectangle())
         .help(mac.failure ?? "")
+    }
+
+    /// The name, then battery and power with the glyph that says which number is the battery, as on the iPhone;
+    /// orange while it runs down. Without `watts`, a Mac with a battery shows only its charge.
+    private func header(watts: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(mac.machine.name).font(.headline).lineLimit(1)
+            Spacer(minLength: 8)
+            if let status = mac.status, !summary(status).isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: powerSymbol(status.power)).imageScale(.small).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
+                    Text(watts ? summary(status) : status.power.batteryPct.map { "\(Int($0))%" } ?? summary(status)).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            } else {
+                Text(mac.failure == nil ? "" : "not answering").foregroundStyle(.secondary).fixedSize()
+            }
+        }
     }
 }
 
@@ -331,7 +342,7 @@ struct MacPage: View {
                             Dot(level: mac.level)
                             Text(mac.machine.name).font(.title2.weight(.semibold))
                         }
-                        Text(about(status.hardware, up: up?.value)).foregroundStyle(.secondary)
+                        Text(about(status.hardware, battery: status.power.batteryPct != nil, up: up?.value)).foregroundStyle(.secondary)
                         // What is done to a Mac most, as icons.
                         if !groups.quick.isEmpty {
                             HStack(spacing: 6) {
@@ -379,7 +390,7 @@ struct MacPage: View {
                 }
                 if !groups.storage.isEmpty || piDrive != nil {
                     Box(title: "Storage", symbol: "internaldrive") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
+                        Spread(minimum: 190) {
                             ForEach(disks, id: \.name) { disk in
                                 // With a backup drive among them, every drive keeps a line for the note, so tiles in a row stay level.
                                 let note = disk.name == backupDrive ? "Last backup \(backup?.value ?? "")" : backupDrive != nil || piDrive != nil ? "" : nil
@@ -432,9 +443,10 @@ struct MacPage: View {
         }
     }
 
-    /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known.
-    private func about(_ hardware: Status.Hardware?, up: String?) -> String {
-        let model = hardware?.model.map { code in deviceType(hardware)?.localizedDescription.map { "\($0) (\(code))" } ?? code }
+    /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known. A model this Mac's
+    /// macOS has no name for is at least a MacBook when it has a battery, not a bare "Mac17,13".
+    private func about(_ hardware: Status.Hardware?, battery: Bool, up: String?) -> String {
+        let model = hardware?.model.map { code in deviceType(hardware)?.localizedDescription.map { "\($0) (\(code))" } ?? (battery ? "MacBook (\(code))" : code) }
         return [model, hardware?.os.map { "macOS \($0)" }, up.map { "up \($0)" }, mac.machine.ssh == nil ? "This Mac" : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -837,6 +849,22 @@ struct Drive: View {
 }
 
 /// Names with their values beside them, the values free to wrap: for readings too long for a row.
+/// Tiles that share the width in one row while each can have `minimum`, and wrap at `minimum` past that: two drives
+/// fill the row, not two thirds of it with an empty slot at the end.
+struct Spread<Content: View>: View {
+    var minimum: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(subviews: content) { $0.frame(minWidth: minimum, idealWidth: minimum, maxWidth: .infinity) }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 12)], alignment: .leading, spacing: 12) { content }
+        }
+    }
+}
+
 struct Facts: View {
     var rows: [Row]
 
@@ -845,7 +873,8 @@ struct Facts: View {
             ForEach(rows, id: \.title) { row in
                 GridRow {
                     Text(row.title).foregroundStyle(.secondary)
-                    Text(row.value).textSelection(.enabled)
+                    // At the right, as in every other box.
+                    Text(row.value).textSelection(.enabled).multilineTextAlignment(.trailing).frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
