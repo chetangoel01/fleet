@@ -249,14 +249,15 @@ struct Overview: View {
             VStack(spacing: 12) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(fleet.macs) { mac in
-                        Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12))
+                        // The tooltip on the button: inside its label it never shows (mini, 2026-12-09).
+                        Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12)).help(mac.silence)
                             // Over the card, not in it, so a click on it is its own and does not open the page.
                             .overlay(alignment: .topTrailing) { CardCorner(mac: mac).padding(10) }
                     }
                 }
                 // The Pi across the width under the Macs, once it has answered or failed to: it is not one of them.
                 if let pi = fleet.pi, pi.answer != nil || pi.failure != nil {
-                    Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12))
+                    Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12)).help(pi.failure ?? "")
                 }
             }
             // What runs across the Macs, from the same rows as the menu: every container, and downloads while there are any.
@@ -326,13 +327,20 @@ struct Card: View {
                     }
                 }
                 .opacity(mac.stale ? 0.4 : 1)
+                // In words over them, since the header may have room only for the name.
+                .overlay {
+                    if mac.stale, let seen = mac.seen {
+                        Text("Last answered \(answered(seen.at))").font(.callout).foregroundStyle(.secondary)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 236, alignment: .top)
         .dimmed(while: mac.pending)
         .tile()
         .contentShape(Rectangle())
-        .help(mac.silence)
     }
 
     /// The name, then battery and power with the glyph that says which number is the battery, as on the iPhone;

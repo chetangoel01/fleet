@@ -51,9 +51,11 @@ private struct DownloadBox: View {
                 Image(systemName: "arrow.down.circle").foregroundStyle(.secondary).frame(width: 18)
                 Text(named ? "Downloads on \(mac.machine.name)" : "Downloads").font(.headline)
                 Spacer()
-                Text(summary(downloads, items)).foregroundStyle(.secondary).monospacedDigit()
+                // The cap is on its own button where there is one, so the speed alone here.
+                let capped = downloads?.capBytesPerS != nil && helperKey() != nil
+                Text(summary(downloads, items, cap: !capped)).foregroundStyle(.secondary).monospacedDigit()
                     .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.25), value: summary(downloads, items))
+                    .animation(.snappy(duration: 0.25), value: summary(downloads, items, cap: !capped))
                 DownloadControls(mac: mac)
             }
             VStack(spacing: 0) {
@@ -77,12 +79,12 @@ private struct DownloadBox: View {
         }
     }
 
-    /// Beside the title: the speed of all of them and the cap in force ("4.2 MB/s · cap 5 MB/s"), or Paused.
-    private func summary(_ downloads: Status.Downloads?, _ items: [Status.Download]) -> String {
+    /// Beside the title: the speed of all of them and, with `cap`, the cap in force ("4.2 MB/s · cap 5 MB/s"), or Paused.
+    private func summary(_ downloads: Status.Downloads?, _ items: [Status.Download], cap shown: Bool) -> String {
         if downloads?.paused == true { return "Paused" }
         if items.isEmpty { return "" }
         let speed = rate(downloads?.bytesPerS ?? items.reduce(0) { $0 + $1.bytesPerS })
-        guard let cap = downloads?.capBytesPerS, cap > 0 else { return speed }
+        guard shown, let cap = downloads?.capBytesPerS, cap > 0 else { return speed }
         return "\(speed) · cap \(capWords(cap))"
     }
 }
@@ -145,6 +147,7 @@ private struct DownloadControls: View {
                 .fixedSize()
                 if busy { ProgressView().controlSize(.small) }
             }
+            .fixedSize()        // whole names: Pause All was cut to "Pau…" beside the speed (mini, 2026-12-09)
             .disabled(busy)
         }
     }

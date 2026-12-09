@@ -46,7 +46,6 @@ struct PiCard: View {
         .dimmed(while: state.pending)
         .tile()
         .contentShape(Rectangle())
-        .help(state.failure ?? "")
     }
 
     private var facts: some View {
