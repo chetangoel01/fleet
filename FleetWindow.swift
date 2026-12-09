@@ -8,12 +8,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Page: Hashable {
-    case overview, machine(String), services, downloads, scheduled
+    case overview, machine(String), pi, services, downloads, scheduled
 
-    /// The names `--window` takes: overview, services, downloads, scheduled, or a Mac's name.
+    /// The names `--window` takes: overview, pi, services, downloads, scheduled, or a Mac's name.
     init?(named name: String) {
         switch name {
         case "overview": self = .overview
+        case "pi", piName: self = .pi
         case "services": self = .services
         case "downloads": self = .downloads
         case "scheduled": self = .scheduled
@@ -123,6 +124,9 @@ struct FleetWindow: View {
                     ForEach(fleet.macs) { mac in
                         Label { Text(mac.machine.name) } icon: { Dot(level: mac.level) }.tag(Page.machine(mac.id))
                     }
+                    if let pi = fleet.pi {
+                        Label { Text("Raspberry Pi") } icon: { Dot(level: pi.level) }.tag(Page.pi)
+                    }
                 }
                 // A badge only for what is out of the ordinary: stopped containers, running downloads, failed jobs.
                 // The tag goes last: a row whose badge is added after its tag cannot be selected by a click.
@@ -169,6 +173,8 @@ struct FleetWindow: View {
             Overview(contents: contents)
         case .machine(let name):
             if let mac = fleet.macs.first(where: { $0.id == name }) { MacPage(mac: mac) }
+        case .pi:
+            if let pi = fleet.pi { PiPage(state: pi) }
         case .services:
             listed("Services", in: contents, none: "No containers", symbol: "shippingbox")
         case .downloads:
@@ -200,9 +206,15 @@ struct Overview: View {
                 Box(title: "Needs attention", symbol: "exclamationmark.triangle") { Rows(rows: alerts).tile() }
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
-                ForEach(fleet.macs) { mac in
-                    Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12))
+            VStack(spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
+                    ForEach(fleet.macs) { mac in
+                        Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12))
+                    }
+                }
+                // The Pi across the width under the Macs, once it has answered or failed to: it is not one of them.
+                if let pi = fleet.pi, pi.answer != nil || pi.failure != nil {
+                    Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12))
                 }
             }
             // What runs across the Macs, from the same rows as the menu: every container, and downloads while there are any.
@@ -231,7 +243,17 @@ struct Card: View {
                 Dot(level: mac.level)
                 Text(mac.machine.name).font(.headline)
                 Spacer()
-                Text(mac.status.map(summary) ?? (mac.failure == nil ? "" : "not answering")).foregroundStyle(.secondary)
+                // Battery and power with the glyph that says which number is the battery, as on the iPhone; orange while it runs down.
+                if let status = mac.status, !summary(status).isEmpty {
+                    Label {
+                        Text(summary(status)).monospacedDigit()
+                    } icon: {
+                        Image(systemName: powerSymbol(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
+                    }
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text(mac.failure == nil ? "" : "not answering").foregroundStyle(.secondary)
+                }
             }
             if let status = mac.status {
                 HStack(alignment: .top, spacing: 12) {
@@ -271,7 +293,11 @@ struct MacPage: View {
             let up = groups.more.first { $0.title == "Up" }
             let backup = groups.storage.first { $0.title == "Last backup" }
             let backupDrive = disks.first { status.timeMachine.destinations?.contains($0.name) == true }?.name
-            let otherStorage = groups.storage.filter { row in !disks.contains { $0.name == row.title } && !(row.title == "Last backup" && backupDrive != nil) }
+            // The Time Machine drive plugged into the Raspberry Pi, for the Mac that backs up to it: a drive like its own.
+            let piDrive = fleet.pi?.drive.flatMap { $0.mac == mac.machine.name && $0.fresh && $0.mounted == true ? $0 : nil }
+            let otherStorage = groups.storage.filter { row in
+                !disks.contains { $0.name == row.title } && !(row.title == "Last backup" && (backupDrive != nil || piDrive != nil))
+            }
             let traffic = groups.more.first { $0.title == "Network" }
             let facts = groups.more.filter { !["Swap", "Up", "Network"].contains($0.title) } + files(status.files)
             let reach = network(status)
@@ -329,12 +355,19 @@ struct MacPage: View {
                         }
                     }
                 }
-                if !groups.storage.isEmpty {
+                if !groups.storage.isEmpty || piDrive != nil {
                     Box(title: "Storage", symbol: "internaldrive") {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 190, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
                             ForEach(disks, id: \.name) { disk in
                                 // With a backup drive among them, every drive keeps a line for the note, so tiles in a row stay level.
-                                Drive(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }, note: backupDrive.map { $0 == disk.name ? "Last backup \(backup?.value ?? "")" : "" }).tile()
+                                let note = disk.name == backupDrive ? "Last backup \(backup?.value ?? "")" : backupDrive != nil || piDrive != nil ? "" : nil
+                                Drive(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }, note: note).tile()
+                            }
+                            if let piDrive, let free = piDrive.freeGb, let total = piDrive.totalGb {
+                                Drive(disk: Status.Disk(name: "Raspberry Pi", freeGb: free, totalGb: total), low: false,
+                                      note: backup.map { "Last backup \($0.value)" } ?? piDrive.tempC.map { "\($0) °C" } ?? "")
+                                    .tile()
+                                    .help("On the Raspberry Pi. Drive health: " + piDriveHealth(piDrive).value)
                             }
                         }
                         if !otherStorage.isEmpty { Rows(rows: otherStorage).tile() }
@@ -502,9 +535,15 @@ struct Box<Content: View>: View {
 
 /// "23% · 56° · fans 2687 rpm" as the figure to draw large and the rest of it. The menu's wording
 /// stays the one wording; the window only sets its first part larger.
+/// A reading that is a word, as the Pi's power ("Good · dipped since start-up"), sets the word large; one that could
+/// not be read ("not read") gets a dash.
 func figure(_ value: String) -> (large: String, rest: String) {
-    guard let match = value.firstMatch(of: /^(↓ )?[\d.]+ ?([KM]B\/s|[%°W])/) else { return ("", value) }
-    return (String(match.0), value[match.range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " ,·")))
+    if let match = value.firstMatch(of: /^(↓ )?[\d.]+ ?([KM]B\/s|[KMGT]B|[%°W])/) {
+        return (String(match.0), value[match.range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " ,·")))
+    }
+    guard value.first?.isUppercase == true else { return ("", value) }
+    let parts = value.components(separatedBy: " · ")
+    return (parts[0], parts.dropFirst().joined(separator: " · "))
 }
 
 /// One reading with its figure set large: an icon and the name, the figure, then what qualifies it.
@@ -512,7 +551,8 @@ struct Figure: View {
     var row: Row
     var compact = false         // on a card: smaller, and only the first of what qualifies it
     var extra = ""
-    static let symbols = ["Battery": "battery.75percent", "Power": "bolt", "CPU": "cpu", "Memory": "memorychip", "Network": "arrow.up.arrow.down"]
+    static let symbols = ["Battery": "battery.75percent", "Power": "bolt", "CPU": "cpu", "Memory": "memorychip", "Network": "arrow.up.arrow.down",
+                          "Temperature": "thermometer.medium", "SD card": "sdcard"]
 
     var body: some View {
         let parts = figure(row.value)
@@ -724,6 +764,7 @@ struct Drive: View {
     var low: Bool
     var compact = false         // on a card: one line and the bar
     var note: String?           // a line under the bar; "" keeps the line and leaves it empty
+    var symbol: String?         // its icon, in place of the one its name and note choose
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -735,7 +776,7 @@ struct Drive: View {
                 }
             } else {
                 HStack(spacing: 5) {
-                    Image(systemName: note?.isEmpty == false ? "clock.arrow.circlepath" : disk.name == "Macintosh HD" ? "internaldrive" : "externaldrive")
+                    Image(systemName: symbol ?? (note?.isEmpty == false ? "clock.arrow.circlepath" : disk.name == "Macintosh HD" ? "internaldrive" : "externaldrive"))
                         .imageScale(.small).frame(width: 16)
                     Text(disk.name).lineLimit(1)
                 }

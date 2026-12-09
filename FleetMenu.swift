@@ -11,6 +11,7 @@
 //   Fleet.app/Contents/MacOS/Fleet --open           run, and open the menu once at launch
 //   Fleet.app/Contents/MacOS/Fleet --window PAGE    run, open the window on PAGE and print its window number
 //   Fleet.app/Contents/MacOS/Fleet --status FILE    with any of the above: show one saved status in place of the three Macs
+//   Fleet.app/Contents/MacOS/Fleet --pi FILE        with any of the above: show one saved answer of the Raspberry Pi's watcher
 
 import AppKit
 import Observation
@@ -31,7 +32,7 @@ var machines: [Machine] = {
     }
     // Either of this Mac's names will do: macOS can add " (2)" to the computer name by itself, as it did on m1-server.
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
-    let addresses = tailnetAddresses()
+    let addresses = launchAddresses
     return ["m1-server", "mini", "m5-macbook"].map { name in
         here.contains(name)
             ? Machine(name: name, url: URL(string: "http://127.0.0.1:4790/status")!, server: name == "m1-server")
@@ -40,15 +41,39 @@ var machines: [Machine] = {
     }
 }()
 
-/// Whether any Mac is still asked by name, because Tailscale did not list it when last asked.
-var askingByName: Bool { machines.contains { $0.ssh != nil && $0.url.host == $0.name } }
+/// This Mac's Tailscale's list when the app started, for the Macs and the Pi alike.
+let launchAddresses = tailnetAddresses()
 
-/// Points each Mac asked by name at the address Tailscale now lists for it. Says whether one changed.
+/// The Raspberry Pi beside m1-server, by its name on the tailnet and in `~/.ssh/config`. Its watcher
+/// (pi/fleet-watch.py) answers on the port the other Macs' helpers do, on its Tailscale address only, with the Pi's own
+/// health and the Time Machine drive plugged into it.
+let piName = "raspberrypi"
+let piSSH = "pi"
+
+/// Where the Pi's watcher is asked: its Tailscale address, as for the Macs, or its name while Tailscale does not list
+/// it. `--pi FILE` reads a saved answer in its place. With a saved Mac status (`--status`, `--dump FILE`) and no
+/// `--pi`, there is no Pi.
+var watcherURL: URL? = {
+    let arguments = CommandLine.arguments
+    if let flag = arguments.firstIndex(of: "--pi"), let file = arguments.dropFirst(flag + 1).first { return URL(fileURLWithPath: file) }
+    if arguments.contains("--status") { return nil }
+    if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return nil }
+    return URL(string: "http://\(launchAddresses[piName] ?? piName):4791/status")
+}()
+
+/// Whether any Mac, or the Pi, is still asked by name, because Tailscale did not list it when last asked.
+var askingByName: Bool { machines.contains { $0.ssh != nil && $0.url.host == $0.name } || watcherURL?.host == piName }
+
+/// Points each Mac asked by name, and the Pi, at the address Tailscale now lists for it. Says whether one changed.
 func readdress(from addresses: [String: String]) -> Bool {
     var changed = false
     for index in machines.indices where machines[index].ssh != nil && machines[index].url.host == machines[index].name {
         guard let address = addresses[machines[index].name] else { continue }
         machines[index].url = URL(string: "http://\(address):4791/status")!
+        changed = true
+    }
+    if watcherURL?.host == piName, let address = addresses[piName] {
+        watcherURL = URL(string: "http://\(address):4791/status")
         changed = true
     }
     return changed
@@ -282,11 +307,16 @@ func links() -> [String: [String: String]] {
 /// Whether this Mac's own Tailscale lists another Mac as online, when it can say. Online on the
 /// tailnet and silent means the Mac is up and its helper is not.
 func online(_ machine: Machine, among fetched: [(Machine, Fetched)]) -> Bool? {
+    machine.ssh == nil ? nil : onTailnet(machine.name, among: fetched)
+}
+
+/// Whether this Mac's own Tailscale lists a device by that name as online, when it can say.
+func onTailnet(_ name: String, among fetched: [(Machine, Fetched)]) -> Bool? {
     let tailscale = fetched.lazy.compactMap { machine, result -> Status.Tailnet? in
         if machine.ssh == nil, case .status(let status) = result { status.tailnet } else { nil }
     }.first
-    guard machine.ssh != nil, tailscale?.running == true else { return nil }
-    return tailscale?.peers?.contains { $0.name.lowercased() == machine.name.lowercased() }
+    guard tailscale?.running == true else { return nil }
+    return tailscale?.peers?.contains { $0.name.lowercased() == name.lowercased() }
 }
 
 /// Offered for a Mac that is not answering when its hardware address is remembered and a Mac that
@@ -354,8 +384,9 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
     }
 }
 
-/// `pending` names the Macs asked again and not yet heard from. Their rows are dimmed.
-func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: Date) -> Contents {
+/// `pending` names the Macs asked again and not yet heard from. Their rows are dimmed. `pi` is the Raspberry Pi's
+/// watcher, nil where there is none.
+func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<String> = [], now: Date) -> Contents {
     var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], downloads: [Row] = [], scheduled: [Row] = []
     var fan: [Row] = []         // this Mac's fan profile, on the first screen since there is no other Mac it could mean
     var containers = 0, running = 0, active = 0, speed = 0.0, jobs = 0, failures = 0
@@ -420,6 +451,13 @@ func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: D
         failures += ofThisMac.failures
     }
 
+    // The Pi after the Macs, its warnings after theirs.
+    if let pi {
+        let shown = piRow(pi, among: fetched)
+        alerts += shown.alerts
+        macs.append(shown.row)
+    }
+
     var rows = alerts
     if !alerts.isEmpty { rows.append(.separator) }
     rows.append(.header("Machines"))
@@ -444,6 +482,106 @@ func menuRows(_ fetched: [(Machine, Fetched)], pending: Set<String> = [], now: D
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
     return Contents(rows: rows, alerts: alerts)
+}
+
+// MARK: - The Raspberry Pi
+
+/// The Raspberry Pi as the menu and the window show it: its last answer, kept while it does not answer so the window
+/// can show it greyed, why the last ask failed, and whether it has been asked again and not heard from.
+struct PiState {
+    var answer: Watched?            // nil until it first answers
+    var answeredAt: Date?           // when that answer landed
+    var failure: String?            // why the last ask failed; nil once it answers again
+    var pending = false
+
+    var pi: Status.Pi? { answer?.pi }
+    var drive: Status.PiDrive? { answer?.drive }
+    var answering: Bool { answer != nil && failure == nil }
+    /// Its warnings while it answers, power too low first.
+    var problems: [Problem] { answering ? pi.map { piProblems($0, drive, power: true) } ?? [] : [] }
+    /// Its dot: red while it does not answer, since it is always on; grey until it first answers; else its warnings'.
+    var level: Level {
+        if failure != nil { return .bad }
+        if answer == nil { return .off }
+        return problems.contains { $0.level == .bad } ? .bad : problems.isEmpty ? .ok : .warn
+    }
+
+    mutating func take(_ answer: WatcherAnswer, at time: Date = Date()) {
+        switch answer {
+        case .answered(let watched):
+            self.answer = watched
+            answeredAt = time
+            failure = nil
+        case .failed(let reason):
+            failure = reason
+        }
+    }
+}
+
+/// The Pi's row under Machines, its readings and what can be done to it in its flyout, and its warnings for the top of
+/// the menu. Its value is its temperature, and "backing up" while Time Machine writes to its drive: a battery's
+/// percentage and watts, as on a Mac's row, it has none of.
+func piRow(_ state: PiState, among fetched: [(Machine, Fetched)]) -> (row: Row, alerts: [Row]) {
+    let title = "Raspberry Pi"
+    func mine(_ rows: [Row]) -> [Row] { state.pending ? dimmed(rows) : rows }
+    if let failure = state.failure {
+        // As for a Mac: online on the tailnet and silent is a watcher that is down, not a Pi that is off.
+        let online = onTailnet(piName, among: fetched)
+        let what = online == true ? "watcher not answering" : online == false ? "offline" : "not answering"
+        let row = Row(title: title, value: what, dot: .bad, note: failure, children: piReach(online: online, answering: false))
+        return (mine([row])[0], mine([Row(title: title, value: what, level: .bad, dot: .bad, note: failure)]))
+    }
+    guard let pi = state.pi else { return (Row(title: title, dot: .off), []) }
+    let value = [state.drive?.writing == nil ? nil : "backing up", pi.tempC.map { "\(Int($0.rounded())) °C" }].compactMap { $0 }.joined(separator: " · ")
+    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level) }
+    return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state, among: fetched))])[0], mine(alerts))
+}
+
+/// The Pi's flyout, kept to what is worth a glance from the menu bar: its readings without the clock and the load,
+/// uptime; the SD card, the backup drive and its health, the last backup and what Time Machine is doing; its services;
+/// then a terminal on it. The window's page has the rest.
+func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
+    guard let pi = state.pi else { return piReach(online: onTailnet(piName, among: fetched), answering: state.answering) }
+    let drive = state.drive
+    var rows = piReadings(pi).filter { !["Clock", "Load"].contains($0.title) }
+    if let up = pi.uptimeS { rows.append(Row(title: "Up", value: span(up))) }
+    rows.append(.separator)
+    if let free = pi.sdFreeGb {
+        rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
+    }
+    if let drive {
+        if let row = piDriveRow(drive) { rows.append(row) }
+        // Health always; wear, heat and USB errors only once they are worth a look.
+        rows += piDriveRows(drive).filter { $0.title == "Drive health" || $0.level != nil }
+        rows += piBackupRows(drive).filter { ["Last backup", "Now"].contains($0.title) }.map { row in
+            var row = row
+            if row.title == "Now" { row.title = "Time Machine" }
+            return row
+        }
+    }
+    if let services = pi.services, !services.isEmpty {
+        rows.append(.separator)
+        let running = services.filter(\.active).count
+        rows.append(Row(title: "Services", value: running == services.count ? "\(running) running" : "\(running) of \(services.count) running",
+                        level: running == services.count ? nil : .bad,
+                        children: services.map { service in
+                            Row(title: serviceName(service.unit), value: piServiceValue(service, drive, watching: state.answer?.push?.watching),
+                                level: service.active ? nil : .bad, dot: service.active ? .ok : .bad, note: service.unit)
+                        }))
+    }
+    rows.append(.separator)
+    return rows + piReach(online: true, answering: true)
+}
+
+/// What can be done to the Pi from here: a terminal on it, and Restart Watcher while it is online on the tailnet and
+/// its watcher is not answering. The watcher runs as a user with sudo for it (see the README's *The watcher on the Pi*).
+func piReach(online: Bool?, answering: Bool) -> [Row] {
+    var rows = [Row(title: "Open Terminal", action: .terminal(command: "ssh \(piSSH)"))]
+    if !answering, online == true {
+        rows.append(Row(title: "Restart Watcher", symbol: "arrow.clockwise",
+                        action: .run("Restart Watcher", command: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes \(piSSH) 'sudo -n systemctl restart fleet-watch'")))
+    }
+    return rows
 }
 
 func dump(_ rows: [Row], indent: String = "") -> String {
@@ -598,12 +736,14 @@ final class Fleet {
     private(set) var answers = [Fetched](repeating: .waiting, count: machines.count)
     private(set) var pending: Set<Int> = []              // asked and not yet heard from
     private(set) var answeredAt: Date?                   // when the latest answer landed
+    private(set) var pi: PiState? = watcherURL == nil ? nil : PiState()       // the Raspberry Pi, where there is one
     @ObservationIgnored private var askedAt = Date.distantPast
     @ObservationIgnored private var asked = [Int](repeating: 0, count: machines.count)      // how many times each has been asked
+    @ObservationIgnored private var piAsked = 0
     @ObservationIgnored var changed: () -> Void = {}     // the menu redraws itself here; the window observes
 
     var contents: Contents {
-        menuRows(Array(zip(machines, answers)), pending: Set(pending.map { machines[$0].name }), now: Date())
+        menuRows(Array(zip(machines, answers)), pi: pi, pending: Set(pending.map { machines[$0].name }), now: Date())
     }
 
     /// Asks every Mac at once. Until a Mac answers, its last readings stay, dimmed. Each answer
@@ -630,6 +770,20 @@ final class Fleet {
                 answers[index] = answer
                 if case .status(let status) = answer { learnLink(of: machines[index], from: status) }
                 pending.remove(index)
+                answeredAt = Date()
+                changed()
+            }
+        }
+        // The Pi the same way: its last answer stays, dimmed, until it answers again.
+        if let url = watcherURL {
+            piAsked += 1
+            let ask = piAsked
+            pi?.pending = true
+            Task {
+                let answer = await fetchWatcher(url)
+                guard piAsked == ask else { return }
+                pi?.take(answer)
+                pi?.pending = false
                 answeredAt = Date()
                 changed()
             }
@@ -736,10 +890,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         if let flag = CommandLine.arguments.firstIndex(of: "--dump") {
             // "--dump status.json" shows the menu a saved status would give, for rows that are rare live.
-            let saved = CommandLine.arguments.dropFirst(flag + 1).first.map { Machine(name: "saved status", url: URL(fileURLWithPath: $0), server: true) }
+            let saved = CommandLine.arguments.dropFirst(flag + 1).first.flatMap { $0.hasPrefix("-") ? nil : Machine(name: "saved status", url: URL(fileURLWithPath: $0), server: true) }
             Task {
                 let fetched = if let saved { [(saved, await fetch(saved))] } else { await fetchAll() }
-                let contents = menuRows(fetched, now: Date())
+                var pi: PiState?
+                if let url = watcherURL {
+                    let answer = await fetchWatcher(url)
+                    pi = PiState()
+                    pi?.take(answer)
+                }
+                let contents = menuRows(fetched, pi: pi, now: Date())
                 let menu = NSMenu()
                 let began = Date()
                 sync(menu, with: contents.rows, target: nil, action: nil)       // also proves every icon exists

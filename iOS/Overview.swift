@@ -422,24 +422,12 @@ struct PowerCaption: View {
                 Text(text)
             } icon: {
                 // A battery running down is orange.
-                Image(systemName: glyph(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
+                Image(systemName: powerSymbol(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
             }
             .labelStyle(.titleAndIcon)
             .font(.footnote)
             .foregroundStyle(.secondary)
             .monospacedDigit()
-        }
-    }
-
-    private func glyph(_ power: Status.Power) -> String {
-        guard let battery = power.batteryPct else { return "powerplug" }
-        if power.charging == true { return "battery.100percent.bolt" }
-        switch battery {
-        case 88...: return "battery.100percent"
-        case 63...: return "battery.75percent"
-        case 38...: return "battery.50percent"
-        case 13...: return "battery.25percent"
-        default: return "battery.0percent"
         }
     }
 }

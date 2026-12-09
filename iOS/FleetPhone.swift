@@ -391,10 +391,6 @@ final class Store {
     }
 }
 
-/// Running down: on battery, not charging, at 20% or less.
-func lowBattery(_ status: Status) -> Bool {
-    status.power.onAdapter == false && status.power.charging != true && (status.power.batteryPct ?? 100) <= 20
-}
 
 /// The model code's entry in the system's own list of Apple devices, which knows its kind and its name.
 private func device(_ model: String?) -> UTType? {

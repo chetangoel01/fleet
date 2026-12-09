@@ -457,6 +457,25 @@ func summary(_ status: Status) -> String {
     return parts.joined(separator: " · ")
 }
 
+/// Running down: on battery, not charging, at 20% or less. Worth a look on any Mac, not only one that is always on.
+func lowBattery(_ status: Status) -> Bool {
+    status.power.onAdapter == false && status.power.charging != true && (status.power.batteryPct ?? 100) <= 20
+}
+
+/// The glyph that says which number of `summary` is the battery: its charge, a bolt while charging, or a plug for a
+/// Mac without one.
+func powerSymbol(_ power: Status.Power) -> String {
+    guard let battery = power.batteryPct else { return "powerplug" }
+    if power.charging == true { return "battery.100percent.bolt" }
+    switch battery {
+    case 88...: return "battery.100percent"
+    case 63...: return "battery.75percent"
+    case 38...: return "battery.50percent"
+    case 13...: return "battery.25percent"
+    default: return "battery.0percent"
+    }
+}
+
 /// Syncthing in a few words: what is wrong, else what is left to fetch, else whether it can hear from the
 /// other devices. One of them being offline is normal, so that is only counted.
 func syncing(_ syncthing: Status.Syncthing) -> Row {
