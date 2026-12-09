@@ -573,7 +573,14 @@ func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
         rows += piDriveRows(drive).filter { $0.title == "Drive health" || $0.level != nil }.map { piShort($0, pi) }
         rows += piBackupRows(drive).filter { ["Last backup", "Now"].contains($0.title) }.map { row in
             var row = row
-            if row.title == "Now" { row.title = "Time Machine" }
+            if row.title == "Now" {
+                row.title = "Time Machine"
+                // "Disconnected 1:45 AM": "Not connected since…" was cut (2026-12-09). The whole of it in the tooltip.
+                if drive.macConnected == false, let gone = drive.macDisconnected {
+                    row.note = row.value
+                    row.value = "Disconnected \(dayOrTime(gone))"
+                }
+            }
             return row
         }
     }
@@ -604,7 +611,12 @@ func piShort(_ row: Row, _ pi: Status.Pi) -> Row {
         let dips = "\(count) dip\(count == 1 ? "" : "s")"
         short.value = pi.underVoltageNow == true ? "Too low · \(dips)" : count == 0 ? dips : dips + (pi.underVoltageLast.map { " · last \(dayOrTime($0))" } ?? "")
     case "Throttling":
-        guard pi.slowedNow else { return row }
+        // Not slowed now: the minutes of the day without what they cover ("0 min slowed since 2:33…" was cut, 2026-12-09).
+        guard pi.slowedNow else {
+            guard let slowed = pi.slowedSDay else { return row }
+            short.value = Int((slowed / 60).rounded()) == 0 ? "Not slowed" : "Slowed \(piMinutes(slowed))"
+            break
+        }
         short.value = pi.softTempLimitNow == true || (pi.tempC ?? 0) >= 80 ? "Slowed by heat" : pi.underVoltageNow == true ? "Slowed by low power"
             : pi.throttledNow == true ? "Slowed down" : "Clock capped"
     case "Drive health":

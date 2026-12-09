@@ -197,7 +197,7 @@ func piBackupRows(_ drive: Status.PiDrive, now: Date = Date()) -> [Row] {
         }
     }
     if drive.fresh, let connected = drive.macConnected {
-        rows.append(Row(title: "Now", value: !connected ? "Not connected" + (drive.macLastConnected.map { " since \(dayOrTime($0))" } ?? "")
+        rows.append(Row(title: "Now", value: !connected ? "Not connected" + (drive.macDisconnected.map { " since \(dayOrTime($0))" } ?? "")
                         : drive.writing.map { "Backing up · \(Int($0.rounded())) MB/s" } ?? drive.writeMbs.map { String(format: "Connected · %.1f MB/s", $0) } ?? "Connected"))
     }
     if let used = drive.usedGb, let cap = drive.capGb {
@@ -267,10 +267,11 @@ extension Status.Pi {
         let since = throttledSinceStart == true || freqCappedSinceStart == true || softTempLimitSinceStart == true
         return Row(title: "Throttling", value: since ? "Not now · slowed earlier" : "None since start-up")
     }
-    /// What a day's figure covers: "in 24 h", or after the watcher restarted, since when it has watched ("since 1:15 AM").
+    /// What a day's figure covers: "in 24 h", or after the watcher restarted, since when it has watched ("since 1:15 AM"),
+    /// by the watcher's own clock where it says (an answer read two minutes later said 2:35 for 2:33, 2026-12-09).
     var day: String {
         guard let watched = watchedS, watched < 86000 else { return "in 24 h" }
-        return "since " + dayOrTime(Date().addingTimeInterval(-watched))
+        return "since " + dayOrTime(watchedFrom ?? Date().addingTimeInterval(-watched))
     }
     /// "0 power dips", from the kernel's log; nil from a watcher before 2026-12-09.
     var dips: String? { underVoltageEvents.map { "\($0) power dip\($0 == 1 ? "" : "s")" } }

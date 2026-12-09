@@ -15,7 +15,7 @@ to show on the Pi's page and that Mac's; with --backups, the backups Time Machin
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
 """
-import argparse, base64, collections, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
+import argparse, base64, calendar, collections, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -242,11 +242,14 @@ def drive():
             result[name] = int(row[key])
     if row.get("smb_clients", "").isdigit():
         result["mac_connected"] = int(row["smb_clients"]) > 0
-        # While it is not, the last sample that saw it connected.
-        seen = next((r["time"] for r in reversed(samples) if r.get("smb_clients", "").isdigit() and int(r["smb_clients"]) > 0), None)
-        if seen and not result["mac_connected"]:
+        # While it is not, the first sample that found it gone after its last connection: the connection ended between
+        # that sample and the one before. The last one that saw it connected said 1:40 AM for a backup that finished
+        # at 1:44 (2026-12-09).
+        clients = [(r["time"], int(r["smb_clients"]) > 0) for r in samples if r.get("time") and r.get("smb_clients", "").isdigit()]
+        last = max((i for i, (_, on) in enumerate(clients) if on), default=None)
+        if last is not None and last + 1 < len(clients) and not result["mac_connected"]:
             try:
-                result["mac_last_connected"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(seen, "%Y-%m-%d %H:%M:%S"))))
+                result["mac_disconnected"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(clients[last + 1][0], "%Y-%m-%d %H:%M:%S"))))
             except ValueError:
                 pass
     if number(row.get("write_mbs")) is not None:
@@ -374,7 +377,8 @@ def services():
             continue
         try:
             # Since when it has run and, for a timer, when it last fired. systemd 252 (the Pi's) prints a timer's last run
-            # as a date even with --timestamp=unix, so each also comes as microseconds on the monotonic clock.
+            # as a date even with --timestamp=unix ("Wed 2026-12-09 02:34:00 EST"), and its monotonic twin as a span
+            # ("1month 4d 4h 34min"); the date is read where neither is a number.
             times = "ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,LastTriggerUSec,LastTriggerUSecMonotonic"
             done = subprocess.run(["systemctl", "show", unit, "--timestamp=unix", "-p", "LoadState,ActiveState,SubState," + times],
                                   capture_output=True, text=True, timeout=5)
@@ -392,11 +396,24 @@ def services():
                 at = int(value[1:])
             elif monotonic.isdigit() and int(monotonic) > 0:
                 at = time.time() - (time.monotonic() - int(monotonic) / 1e6)
-            else:
+            elif (at := printed_time(value)) is None:
                 continue
             entry[name] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
         result.append(entry)
     return result
+
+
+def printed_time(text):
+    """A time as systemctl prints it ("Wed 2026-12-09 02:34:00 EST"), in this Pi's time zone unless it says UTC; nil
+    for anything else, "n/a" included."""
+    found = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: (\S+))?", text or "")
+    if not found:
+        return None
+    try:
+        parsed = time.strptime(found.group(1), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return calendar.timegm(parsed) if found.group(2) in ("UTC", "GMT") else time.mktime(parsed)
 
 
 health = {"samples": collections.deque(), "lock": threading.Lock()}
@@ -425,7 +442,8 @@ def last_day():
         samples = list(health["samples"])
     if not samples:
         return {}
-    result = {"watched_s": int(min(86400, samples[-1][0] - samples[0][0] + args.every))}
+    result = {"watched_s": int(min(86400, samples[-1][0] - samples[0][0] + args.every)),
+              "watched_from": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(samples[0][0]))}
     temperatures = [s[1] for s in samples if s[1] is not None]
     if temperatures:
         result["temp_max_c_day"] = round(max(temperatures), 1)
@@ -440,9 +458,10 @@ dips = {"read": 0, "value": None}
 
 def power_dips():
     """How many times the kernel logged that power dipped ("Undervoltage detected!") and when it last did, with the
-    time of the log's first line for this start-up (`under_voltage_counted_from`): a journal kept in memory, as the
-    Pi's is, can drop its oldest lines, so the count may not reach back to start-up. Read at most every 5 minutes;
-    through sudo when the log is not readable as this user. Left out when it cannot be read."""
+    time of the journal's first line for this start-up (`under_voltage_counted_from`): a journal kept in memory, as the
+    Pi's is, can drop its oldest lines, so the count may not reach back to start-up. That first line is the whole
+    journal's, not the kernel's: the kernel's own first kept line was the first dip (2026-12-09). Read at most every
+    5 minutes; through sudo when the log is not readable as this user. Left out when it cannot be read."""
     if dips["read"] and time.monotonic() - dips["read"] < 300:
         return dips["value"]
     dips["read"] = time.monotonic()
@@ -463,12 +482,27 @@ def power_dips():
             first = stamp if first is None else min(first, stamp)
             if "Undervoltage detected" in line:
                 times.append(stamp)
+        start = journal_start(attempt[:-len(command)])
+        first = min(first, start) if first is not None and start is not None else first if first is not None else start
         iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
         dips["value"] = {"under_voltage_events": len(times)} | ({"under_voltage_counted_from": iso(first)} if first else {})
         if times:
             dips["value"]["under_voltage_last"] = iso(max(times))
         break
     return dips["value"]
+
+
+def journal_start(prefix):
+    """The time of the first line the journal keeps for this start-up, from any unit; nil when it cannot be read. Only
+    that line is read: journalctl is stopped once it has printed it."""
+    try:
+        with subprocess.Popen(prefix + [args.journalctl, "-b", "-o", "short-unix", "--no-pager", "-q"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True) as reading:
+            line = reading.stdout.readline()
+            reading.kill()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return number(line.split(" ", 1)[0]) if line.strip() else None
 
 
 cpu = {"last": None, "pct": None}

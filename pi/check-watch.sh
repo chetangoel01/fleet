@@ -102,20 +102,25 @@ cat > "$work/bin/systemctl" <<'EOF2'
 #!/bin/bash
 case "$2" in
     smbd) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nActiveEnterTimestamp=@1765000000\n' ;;
-    # As systemd 252 answers: the last run as a date despite --timestamp=unix, and on the monotonic clock, at half the
-    # time since start-up (an hour ago could be before a fresh machine started).
-    ticker.timer) printf 'LoadState=loaded\nActiveState=active\nSubState=waiting\nActiveEnterTimestamp=@1765000000\nLastTriggerUSec=Wed 2026-12-09 02:18:02 EST\nLastTriggerUSecMonotonic=%s\n' "$(python3 -c 'import time; print(int(time.monotonic() / 2 * 1e6))')" ;;
+    # As systemd 252 answered on the Pi (2026-12-09): the last run, an hour ago, as a date in the local zone despite
+    # --timestamp=unix, and its monotonic twin as a span, not a number.
+    ticker.timer) printf 'LoadState=loaded\nActiveState=active\nSubState=waiting\nActiveEnterTimestamp=@1765000000\nLastTriggerUSec=%s\nLastTriggerUSecMonotonic=1month 4d 4h 34min 12.345678s\n' "$(date -d '-1 hour' '+%a %Y-%m-%d %H:%M:%S %Z')" ;;
     broken) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nActiveEnterTimestamp=\n' ;;
     *) printf 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n' ;;
 esac
 EOF2
 chmod +x "$work/bin/systemctl"
-# The kernel's log since start-up: two power dips among other lines.
+# The journal of this start-up, kept in memory and short of its oldest lines, as on the Pi: the kernel's part (-k)
+# starts at its first power dip, of two; the whole journal starts earlier, with another unit's line.
 cat > "$work/journalctl" <<'EOF2'
 #!/bin/bash
-printf '%s\n' "1765100000.100000 pi kernel: Booting Linux" "1765150000.250000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
-    "1765150004.000000 pi kernel: hwmon hwmon1: Voltage normalised" "1765200300.500000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
-    "-- Boot 0123 --"
+if [ "$1" = -k ]; then
+    printf '%s\n' "1765150000.250000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
+        "1765150004.000000 pi kernel: hwmon hwmon1: Voltage normalised" "1765200300.500000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
+        "-- Boot 0123 --"
+else
+    printf '%s\n' "1765080000.000000 pi systemd-journald[200]: Runtime Journal is using 8.0M" "1765150000.250000 pi kernel: hwmon hwmon1: Undervoltage detected!"
+fi
 EOF2
 chmod +x "$work/journalctl"
 # Samba's settings with the share's cap, and Time Machine's record of two finished backups, readable without sudo.
@@ -172,7 +177,7 @@ check "backups: count, first and last" \
     '[ "$(has drive "{\"backups\": {\"count\": 2, \"first\": \"2026-12-08T19:38:31Z\", \"last\": \"2026-12-08T20:21:19Z\"}}")" = yes ]'
 echo "2026-12-08 14:44:46,no,,,0,0,,,,,,,,,no,0,0" >> "$work/samples.csv"
 check "drive: unmounted, blanks left out" \
-    '[ "$(has drive "{\"at\": \"${want%42:46Z}44:46Z\", \"mounted\": false, \"mac_connected\": false, \"mac_last_connected\": \"$want\"}" free_gb used_gb health temp_c wear_pct write_mbs)" = yes ]'
+    '[ "$(has drive "{\"at\": \"${want%42:46Z}44:46Z\", \"mounted\": false, \"mac_connected\": false, \"mac_disconnected\": \"${want%42:46Z}44:46Z\"}" free_gb used_gb health temp_c wear_pct write_mbs)" = yes ]'
 pi() { curl -s http://127.0.0.1:4789/status | python3 -c 'import json,sys; p=json.load(sys.stdin)["pi"]; print(" ".join(f"{k}={p[k]}" for k in sorted(p) if k.endswith(("_now", "_start"))), all(k in p for k in ("cores", "load", "memory_used_pct", "sd_free_gb", "sd_total_gb", "uptime_s")))'; }
 printf '#!/bin/bash\necho throttled=0x40001\n' > "$work/vcgencmd"; chmod +x "$work/vcgencmd"
 sleep 2.5       # rounds with power too low, not slowed down
@@ -183,9 +188,9 @@ sleep 2.5       # rounds slowed down, power good
 check "pi: clock capped and soft limit now" \
     '[ "$(pi)" = "freq_capped_now=True freq_capped_since_start=False soft_temp_limit_now=True soft_temp_limit_since_start=True throttled_now=False throttled_since_start=False under_voltage_now=False under_voltage_since_start=False True" ]'
 check "pi: a day's slowdown, low power and peak" \
-    'curl -s http://127.0.0.1:4789/status | python3 -c "import json,sys; p=json.load(sys.stdin)[\"pi\"]; sys.exit(not (2 <= p[\"under_voltage_s_day\"] < p[\"watched_s\"] and 2 <= p[\"slowed_s_day\"] < p[\"watched_s\"] and (\"temp_c\" not in p or p[\"temp_max_c_day\"] >= p[\"temp_c\"] - 5)))"'
+    'curl -s http://127.0.0.1:4789/status | python3 -c "import calendar,json,sys,time; p=json.load(sys.stdin)[\"pi\"]; sys.exit(not (2 <= p[\"under_voltage_s_day\"] < p[\"watched_s\"] and 2 <= p[\"slowed_s_day\"] < p[\"watched_s\"] and (\"temp_c\" not in p or p[\"temp_max_c_day\"] >= p[\"temp_c\"] - 5) and 0 <= time.time() - calendar.timegm(time.strptime(p[\"watched_from\"], \"%Y-%m-%dT%H:%M:%SZ\")) <= p[\"watched_s\"] + 5))"'
 check "pi: power dips in the log, the last one, where it starts" \
-    '[ "$(has pi "{\"under_voltage_events\": 2, \"under_voltage_last\": \"2025-12-08T13:25:00Z\", \"under_voltage_counted_from\": \"2025-12-07T09:33:20Z\"}")" = yes ]'
+    '[ "$(has pi "{\"under_voltage_events\": 2, \"under_voltage_last\": \"2025-12-08T13:25:00Z\", \"under_voltage_counted_from\": \"2025-12-07T04:00:00Z\"}")" = yes ]'
 rm "$work/vcgencmd"
 check "pi: no firmware tool, power left out" '[ "$(pi)" = " True" ]'
 check "pi: what it is and runs" \
@@ -200,7 +205,7 @@ check "pi: a timer's last run, given as a date" \
     'curl -s http://127.0.0.1:4789/status | python3 -c "
 import calendar, json, sys, time
 t = json.load(sys.stdin)[\"pi\"][\"services\"][2]
-sys.exit(not abs(calendar.timegm(time.strptime(t[\"last\"], \"%Y-%m-%dT%H:%M:%SZ\")) - (time.time() - time.monotonic() / 2)) < 60)"'
+sys.exit(not abs(calendar.timegm(time.strptime(t[\"last\"], \"%Y-%m-%dT%H:%M:%SZ\")) - (time.time() - 3600)) < 60)"'
 sleep 2.5
 check "pi: CPU busy share after a round" 'curl -s http://127.0.0.1:4789/status | python3 -c "import json,sys; c=json.load(sys.stdin)[\"pi\"].get(\"cpu_pct\"); sys.exit(not (c is not None and 0 <= c <= 100))"'
 check "a bad registration is refused" \

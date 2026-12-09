@@ -133,7 +133,7 @@ struct Status: Decodable {
         // From the watcher of 2026-12-09 on: the last day of its rounds (`watchedS` of it, after a restart), with the
         // hottest reading and the seconds the firmware slowed the Pi down or saw its power too low; and from the
         // kernel's log, how many times power dipped since start-up and when it last did.
-        var watchedS: Double?; var tempMaxCDay: Double?; var slowedSDay: Double?; var underVoltageSDay: Double?
+        var watchedS: Double?; var watchedFrom: Date?; var tempMaxCDay: Double?; var slowedSDay: Double?; var underVoltageSDay: Double?
         var underVoltageEvents: Int?; var underVoltageLast: Date?; var underVoltageCountedFrom: Date?
         /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits); from the
         /// watcher of 2026-12-09, since when it runs and, for a timer, when it last fired.
@@ -147,12 +147,12 @@ struct Status: Decodable {
         var health: String?; var tempC: Int?; var mediaErrors: Int?
         var usedGb: Double?; var wearPct: Int?; var unsafeShutdowns: Int?; var usbErrors: Int?
         var macConnected: Bool?; var writeMbs: Double?; var hottestCDay: Int?; var writtenGbDay: Double?; var capGb: Double?
-        var macLastConnected: Date?     // while it is not connected, the last sample that saw it (watcher of 2026-12-09)
+        var macDisconnected: Date?      // while it is not connected, the first sample that found it gone (watcher of 2026-12-09)
         var backups: Backups?
         struct Backups: Decodable { var count: Int; var first: Date?; var last: Date? }
         enum CodingKeys: String, CodingKey {
             case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors
-            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, macLastConnected, backups
+            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, macDisconnected, backups
         }
     }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
