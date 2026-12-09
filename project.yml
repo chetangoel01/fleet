@@ -84,6 +84,8 @@ targets:
     postBuildScripts:
       - name: Commit into Info.plist
         basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)    # so it runs after Xcode writes the Info.plist, not before
         script: |
           commit=$(git -C "$SRCROOT" rev-parse --short HEAD 2>/dev/null) || exit 0
           git -C "$SRCROOT" diff --quiet HEAD -- 2>/dev/null || commit="$commit+"
