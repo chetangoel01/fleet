@@ -218,7 +218,7 @@ struct FleetWindow: View {
         case .services:
             listed("Services", in: contents, none: "No containers", why: "No Mac answered with a running Docker or OrbStack.", symbol: "shippingbox")
         case .downloads:
-            listed("Downloads", in: contents, none: "No downloads", why: "qBittorrent has nothing unfinished.", symbol: "arrow.down.circle")
+            DownloadsPage(contents: contents)
         case .scheduled:
             listed("Scheduled jobs", in: contents, none: "No scheduled jobs", why: "Neither Claude nor Codex has a job switched on, and no background job failed.", symbol: "clock")
         }

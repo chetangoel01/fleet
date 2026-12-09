@@ -24,6 +24,7 @@ targets:
       - path: FleetWindow.swift
       - path: FleetCurves.swift
       - path: FleetPi.swift
+      - path: FleetDownloads.swift
       - path: Shared
       # The Raspberry Pi's picture: the iPhone app's own, drawn from iOS/icon/raspberry-pi.svg.
       - path: iOS/Assets.xcassets/RaspberryPi.imageset/raspberry-pi@3x.png

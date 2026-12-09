@@ -318,6 +318,12 @@ func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
 }
 
+/// A cap as the menu names it: whole MB a second. qBittorrent keeps limits in KiB, so 5 MB/s comes back as 4,999,168
+/// bytes; a cap set elsewhere below 1 MB/s reads as its own speed.
+func capWords(_ bytesPerSecond: Double) -> String {
+    bytesPerSecond < 950_000 ? rate(bytesPerSecond) : "\(Int((bytesPerSecond / 1_000_000).rounded())) MB/s"
+}
+
 extension Status {
     /// Whether its helper is at least this version: what it can be told to do depends on that.
     func helper(atLeast version: String) -> Bool {

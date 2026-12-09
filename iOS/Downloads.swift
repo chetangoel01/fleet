@@ -62,12 +62,6 @@ private struct DownloadPanel: View {
     }
 }
 
-/// A cap as the menu names it: whole MB a second. qBittorrent keeps limits in KiB, so 5 MB/s comes back as 4,999,168
-/// bytes; a cap set elsewhere below 1 MB/s reads as its own speed.
-func capWords(_ bytesPerSecond: Double) -> String {
-    bytesPerSecond < 950_000 ? rate(bytesPerSecond) : "\(Int((bytesPerSecond / 1_000_000).rounded())) MB/s"
-}
-
 /// One download: its shelf's symbol, its name, how far it is and a bar. One that is not fetching (paused, queued,
 /// stalled, checking) has a grey bar and a faint symbol; one in error says so in red.
 private struct DownloadLine: View {
