@@ -49,7 +49,7 @@ private struct DownloadPanel: View {
                 }
             }
         }
-        .animation(.snappy(duration: 0.25), value: items.map(\.name))
+        .animation(.smooth(duration: 0.25), value: items.map(\.name))
     }
 
     /// Beside the title: the speed of all of them and the cap in force ("4.2 MB/s · cap 5 MB/s"), or Paused.
@@ -154,10 +154,10 @@ private struct DownloadControls: View {
     private func send(_ what: String, wanted: () -> Void) {
         busy = true
         outcome = nil
-        withAnimation(.snappy(duration: 0.25)) { wanted() }
+        withAnimation(.smooth(duration: 0.25)) { wanted() }
         Task {
             outcome = await store.downloads(what, on: mac)
-            withAnimation(.snappy(duration: 0.25)) { wantedPause = nil; wantedCap = nil; busy = false }
+            withAnimation(.smooth(duration: 0.25)) { wantedPause = nil; wantedCap = nil; busy = false }
         }
     }
 }

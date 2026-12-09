@@ -106,13 +106,13 @@ struct Overview: View {
                             .accessibilityIdentifier("Raspberry Pi")
                     }
                 }
-                .animation(.snappy(duration: 0.25), value: macs.map(\.id))
+                .animation(.smooth(duration: 0.25), value: macs.map(\.id))
                 Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
             // The cards move down for a warning that arrives, in place of a jump.
-            .animation(.snappy(duration: 0.25), value: alerts.count)
+            .animation(.smooth(duration: 0.25), value: alerts.count)
         }
         // A pull ends with a tap once every Mac has answered or given up.
         .refreshable { await store.refresh(); refreshed += 1 }
@@ -301,10 +301,10 @@ struct AwakeButton: View {
             let on = wanted ?? kept.on
             Button {
                 outcome = nil
-                withAnimation(.snappy(duration: 0.25)) { wanted = !on }
+                withAnimation(.smooth(duration: 0.25)) { wanted = !on }
                 Task {
                     outcome = await store.hold(mac, minutes: on ? nil : 0)
-                    withAnimation(.snappy(duration: 0.25)) { wanted = nil }
+                    withAnimation(.smooth(duration: 0.25)) { wanted = nil }
                 }
             } label: {
                 Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer")

@@ -97,10 +97,10 @@ private struct AwakeMenu: View {
     private func hold(_ minutes: Int?) {
         busy = true
         outcome = nil
-        withAnimation(.snappy(duration: 0.25)) { wanted = minutes != nil }
+        withAnimation(.smooth(duration: 0.25)) { wanted = minutes != nil }
         Task {
             outcome = await store.hold(mac, minutes: minutes)
-            withAnimation(.snappy(duration: 0.25)) { wanted = nil; busy = false }
+            withAnimation(.smooth(duration: 0.25)) { wanted = nil; busy = false }
         }
     }
 }
@@ -232,7 +232,7 @@ private struct Instruments: View {
                 Tile(title: "CPU", note: at.map { Date(timeIntervalSince1970: $0[0]).formatted(date: .omitted, time: .shortened) }) {
                     HStack(alignment: .lastTextBaseline, spacing: 8) {
                         Figure(value: "\(at.map { Int($0[1]) } ?? cpu)%", hot: hot && at == nil)
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cpu)
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: cpu)
                         if at == nil, let heat = status.thermal.cpuC {
                             Text("\(Int(heat.rounded()))°").font(.title3).foregroundStyle(hot ? Color.orange : .secondary).monospacedDigit()
                         }
@@ -275,7 +275,7 @@ private struct Instruments: View {
                     Tile(title: "Memory") {
                         VStack(alignment: .leading, spacing: 2) {
                             Figure(value: "\(Int((at?[2] ?? used).rounded()))%", hot: tight && at == nil)
-                                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: used)
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: used)
                             // A line either way, so the two tiles' charts start level.
                             Text(status.memory.swapUsedMb.flatMap { $0 >= 100 ? "\(megabytes($0)) swap" : nil } ?? " ")
                                 .font(.footnote).foregroundStyle(tight ? Color.orange : .secondary).monospacedDigit()
@@ -288,7 +288,7 @@ private struct Instruments: View {
                     Tile(title: "Network") {
                         VStack(alignment: .leading, spacing: 2) {
                             Figure(value: "↓ " + rate(at?[3] ?? down))
-                                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: down)
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: down)
                             Text("↑ " + rate(at?[4] ?? up)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
                         }
                         .padding(.horizontal, 16)
@@ -360,7 +360,7 @@ private struct Cores: View {
             }
         }
         .frame(height: 30)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: cores)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: cores)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Cores")
         .accessibilityValue(cores.map { "\($0)%" }.joined(separator: ", "))
