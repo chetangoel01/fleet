@@ -384,9 +384,13 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
         let up = item.state == "running"
         // Only for another Mac: here it would be a raw localhost address. 6881 is the torrent
         // port, which no browser can open.
-        let address = up ? machine.address.flatMap { host in item.ports?.first { $0 != 6881 }.map { "\(host):\($0)" } } : nil
-        return Row(title: item.name, value: address ?? (up ? "" : item.state), level: up ? nil : .bad, dot: up ? .ok : .bad,
-                   note: item.status,
+        let port = up ? machine.address.flatMap { _ in item.ports?.first { $0 != 6881 } } : nil
+        let address = port.flatMap { port in machine.address.map { "\($0):\(port)" } }
+        // The port alone, which is what tells one service from another: the Mac's address is the same on every row
+        // (and is a long tailnet address), so it goes in the tooltip, and the row opens it.
+        let note = [address, item.status].compactMap { $0 }.joined(separator: " · ")
+        return Row(title: item.name, value: port.map { ":\($0)" } ?? (up ? "" : item.state), level: up ? nil : .bad, dot: up ? .ok : .bad,
+                   note: note.isEmpty ? nil : note,
                    extras: [Row(title: up ? "Restart" : "Start", action: .run("\(up ? "Restart" : "Start") \(item.name)", command: quietly(machine, "docker \(up ? "restart" : "start") \(item.name)"))),
                             Row(title: "Show Logs", action: .terminal(command: onMac(machine, "docker logs --tail 200 -f \(item.name)")))],
                    action: address.flatMap { URL(string: "http://\($0)") }.map { .open($0) })

@@ -959,11 +959,11 @@ struct RowLine: View {
             }
             Text(row.title).lineLimit(1)
             Spacer(minLength: 4)
-            // Side by side there is no room for an address beside every name: the tooltip has it, and a row
-            // with no menu of its own gets an arrow to say that it opens something.
-            if sideBySide, row.action != nil, row.level == nil {
-                if row.extras.isEmpty { Image(systemName: "arrow.up.forward").imageScale(.small).foregroundStyle(.tertiary) }
-            } else if !row.value.isEmpty {
+            // A container shows its port, not its Mac's whole address, which the tooltip has. Side by side, a row
+            // with nothing to show and no menu of its own gets an arrow to say that it opens something.
+            if row.value.isEmpty {
+                if sideBySide, row.action != nil, row.extras.isEmpty { Image(systemName: "arrow.up.forward").imageScale(.small).foregroundStyle(.tertiary) }
+            } else {
                 Text(row.value).lineLimit(1)
                     .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .bad || row.level == .warn ? row.level!.color : .secondary)
                     .contentTransition(.numericText())
