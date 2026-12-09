@@ -435,7 +435,14 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
         let groups = details(status, on: machine, now: now)
         // This Mac's fan profile goes on the first screen, where there is no other Mac it could mean; another Mac's in its flyout.
         let ownFan = machine.ssh == nil ? [] : [groups.fan].compactMap { $0 }
-        macs += mine([Row(title: machine.name, value: summary(status), dot: ownLevel(found, on: machine), children: groups.flyout + ownFan)])
+        // What keeps it awake as the first and how many more: the menu is 236 points wide. The whole list is the tooltip.
+        let flyout = groups.flyout.map { row in
+            guard row.title == "Kept awake by" else { return row }
+            var short = row
+            short.value = holdersShort(holders(status))
+            return short
+        }
+        macs += mine([Row(title: machine.name, value: summary(status), dot: ownLevel(found, on: machine), children: flyout + ownFan)])
         if machine.ssh == nil, var row = groups.fan { row.symbol = nil; fan += mine([row]) }    // no icon, to line up with the rows above it
 
         if let items = status.containers.items, !items.isEmpty {

@@ -424,6 +424,7 @@ struct MacPage: View {
                         if mac.stale {
                             Text("Not answering" + (mac.seen.map { ", last answered \(answered($0.at))" } ?? "")).foregroundStyle(mac.machine.sleeps ? Color.secondary : .red)
                                 .help(mac.failure ?? "")
+                                .transition(Self.arriving)
                         }
                         Text(about(status.hardware, battery: status.power.batteryPct != nil, up: mac.stale ? nil : up?.value)).foregroundStyle(.secondary)
                     }
@@ -433,7 +434,7 @@ struct MacPage: View {
                 // took three lines on m1-server (2026-12-09). While it does not answer, Wake and the ways still open to
                 // reach it, as the menu gives them: its helper would not hear the rest.
                 Flow(spacing: 8) {
-                    ForEach(mac.stale ? silentRows : groups.quick + groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0) }
+                    ForEach(mac.stale ? silentRows : groups.quick + groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0).transition(Self.arriving) }
                 }
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
@@ -447,6 +448,7 @@ struct MacPage: View {
                             })
                             .tile()
                         }
+                        .transition(Self.arriving)
                     }
                     // A Mac with a battery shows its power on the battery's tile; one without has a tile for power alone.
                     let watts = groups.now.first { $0.title == "Power" }
@@ -505,9 +507,12 @@ struct MacPage: View {
                         Box(title: "Details", symbol: "info.circle") { Facts(rows: facts).tile() }
                     }
                 }
-                // Its readings fade over a quarter second, as on its card; its buttons give way to Wake at once.
+                // Its readings fade over a quarter second, as on its card.
                 .animation(.easeOut(duration: 0.25)) { $0.opacity(mac.stale ? 0.45 : 1) }
             }
+            // And what moves up or down for the buttons and warnings that come and go slides there over the same quarter
+            // second, as its card does on the overview, where the tiles jumped 90 points in one frame (2026-12-09).
+            .animation(.easeOut(duration: 0.25), value: mac.stale)
             .dimmed(while: mac.pending)
             .sheet(isPresented: Binding(get: { shown.curves == mac.id }, set: { if !$0 { shown.curves = nil } })) {
                 if let cooling = status.cooling { CurveEditor(machine: mac.machine, cooling: cooling, thermal: status.thermal) }
@@ -524,6 +529,10 @@ struct MacPage: View {
             .help(mac.failure ?? "")
         }
     }
+
+    /// What comes with a change of state fades in where it lands; what goes is gone at once, so it never fades over what
+    /// has moved into its place (old warnings drew over the tiles that had slid under them, 2026-12-09).
+    static var arriving: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
 
     /// The rows the menu gives a Mac that is not answering: Wake, and the ways still open to reach it.
     private var silentRows: [Row] {
@@ -596,12 +605,13 @@ extension Level? {
 
 extension View {
     /// A changed value: a number rolls toward the new one, its digits turning the way the number went; a word, or a
-    /// number giving way to a word, cross-fades. Rolling words scrambled their letters ("6% of vnodes free" into "not
+    /// number giving way to a word, is swapped. Rolling words scrambled their letters ("6% of vnodes free" into "not
     /// answering"), and 58% rolled through 98% on its way to 93% (2026-12-09).
     func rolling(_ value: String) -> some View {
         let digits = value.drop(while: { "↓↑ ".contains($0) }).prefix(while: { $0.isNumber || $0 == "." || $0 == "," })
         let number = digits.first?.isNumber == true ? Double(digits.replacingOccurrences(of: ",", with: "")) : nil
-        return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.opacity)
+        // A word swaps in place: cross-fading, the old one drifted past its box's edge as its frame changed (2026-12-09).
+        return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.identity)
             .animation(.smooth(duration: 0.25), value: value)
     }
 

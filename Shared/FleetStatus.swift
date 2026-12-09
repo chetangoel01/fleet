@@ -487,8 +487,8 @@ func wattage(_ watts: Double) -> String {
     watts < 9.95 ? String(format: "%.1f W", watts) : "\(Int(watts.rounded())) W"
 }
 
-/// "caffeinate", or "caffeinate and 2 more" with the whole list for a tooltip: a list was cut in the menu and on the
-/// iPhone (2026-12-09).
+/// "caffeinate", or "caffeinate and 2 more", where the whole list has no room: it was cut in the menu and on the iPhone
+/// (2026-12-09). The window, which has room, shows it whole.
 func holdersShort(_ awake: [String]) -> String {
     awake.count > 1 ? "\(awake[0]) and \(awake.count - 1) more" : awake.first ?? ""
 }
@@ -592,7 +592,7 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
 
     let awake = holders(status)
     if !awake.isEmpty {
-        groups.more.append(Row(title: "Kept awake by", value: holdersShort(awake), note: awake.joined(separator: ", ")))
+        groups.more.append(Row(title: "Kept awake by", value: awake.joined(separator: ", "), note: awake.joined(separator: ", ")))
     } else if let minutes = status.awake.sleepAfterMin {
         groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
     }
