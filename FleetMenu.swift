@@ -765,8 +765,15 @@ func sync(_ menu: NSMenu, with rows: [Row], target: AnyObject?, action: Selector
         }
         text.append(NSAttributedString(string: title, attributes: attributes))
         if !value.isEmpty {
-            let color: NSColor = row.dim ? .tertiaryLabelColor : row.level == .bad ? .systemRed : row.level == .warn ? .systemOrange : .secondaryLabelColor
+            let level: NSColor? = row.level == .bad ? .systemRed : row.level == .warn ? .systemOrange : nil
+            // Only the warm part in the level's colour where the row names one (a hot CPU's temperature), else all of it.
+            let color: NSColor = row.dim ? .tertiaryLabelColor : row.warm == nil ? level ?? .secondaryLabelColor : .secondaryLabelColor
+            let start = text.length + 1
             text.append(NSAttributedString(string: "\t" + value, attributes: [.font: font, .paragraphStyle: style, .foregroundColor: color]))
+            if !row.dim, let warm = row.warm, let level {
+                let found = (value as NSString).range(of: warm)
+                if found.location != NSNotFound { text.addAttribute(.foregroundColor, value: level, range: NSRange(location: start + found.location, length: found.length)) }
+            }
         }
         item.title = row.title
         item.attributedTitle = text

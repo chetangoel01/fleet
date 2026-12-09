@@ -698,6 +698,15 @@ func figure(_ value: String) -> (large: String, rest: String) {
     return (parts[0], parts.dropFirst().joined(separator: " · "))
 }
 
+/// `text` with the row's warm part, if it holds it, in the row's level colour.
+func warmed(_ text: String, _ row: Row) -> AttributedString {
+    var attributed = AttributedString(text)
+    if !row.dim, let warm = row.warm, let level = row.level, level == .warn || level == .bad, let found = attributed.range(of: warm) {
+        attributed[found].foregroundColor = level.color
+    }
+    return attributed
+}
+
 /// One reading with its figure set large: an icon and the name, the figure, then what qualifies it.
 struct Figure: View {
     var row: Row
@@ -719,9 +728,10 @@ struct Figure: View {
             Text(parts.large.isEmpty ? "–" : parts.large)
                 .font(.system(size: compact ? 20 : 28, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)     // "↓ 12.4 MB/s" is wider than a tile at four across
-                .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .warn || row.level == .bad ? row.level!.color : .primary)
+                .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : (row.level == .warn || row.level == .bad) && (row.warm == nil || row.warm == parts.large) ? row.level!.color : .primary)
                 .rolling(parts.large)
-            Text(rest.isEmpty ? " " : rest).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
+            // A hot CPU's temperature, in orange beside its share in the text's colour.
+            Text(warmed(rest.isEmpty ? " " : rest, row)).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .help(row.note ?? "")
     }

@@ -312,6 +312,7 @@ struct Row {
     var action: Action?
     var children: [Row] = []
     var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
+    var warm: String?            // the part of the value in the level's colour, where only it is the warning (a hot CPU's temperature)
 
     static let separator = Row(title: "", isSeparator: true)
     static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }
@@ -564,10 +565,11 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
     let fastest = thermal.fansRpm?.max() ?? 0
     let hot = (thermal.cpuC ?? 0) >= 90
     let load = status.cpu?.usagePct.map { "\($0)%" }, heat = thermal.cpuC.map { "\(Int($0.rounded()))°" }
-    // The colour is about the temperature, so a hot CPU leads with it: the window sets the first figure large.
-    let cpu = ((hot ? [heat, load] : [load, heat]) + [fastest > 0 ? "fans \(Int(fastest)) rpm" : nil]).compactMap { $0 }
+    // The share first always, as on the iPhone; when hot, only the temperature is orange (chetan, 2026-12-09: a hot Mac
+    // said "107° · 99%" where the others said "75% · 88°").
+    let cpu = ([load, heat] + [fastest > 0 ? "fans \(Int(fastest)) rpm" : nil]).compactMap { $0 }
     if !cpu.isEmpty {
-        groups.now.append(Row(title: "CPU", value: cpu.joined(separator: " · "), level: hot ? .warn : nil))
+        groups.now.append(Row(title: "CPU", value: cpu.joined(separator: " · "), level: hot ? .warn : nil, warm: hot ? heat : nil))
     } else if thermal.state == "unknown" {
         groups.now.append(unread("CPU", thermal.error))
     }

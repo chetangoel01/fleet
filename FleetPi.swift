@@ -85,12 +85,12 @@ struct PiCard: View {
         }
     }
 
-    /// CPU with its temperature (the temperature first, in orange, while hot or slowed down), memory and the SD card.
+    /// CPU with its temperature (in orange while hot or slowed down), memory and the SD card.
     private func figures(_ pi: Status.Pi) -> [Row] {
         var rows: [Row] = []
         if let cpu = pi.cpuShare {
             let load = "\(Int(cpu.rounded()))%", heat = pi.tempC.map { "\(Int($0.rounded()))°" }
-            rows.append(Row(title: "CPU", value: ((pi.hot ? [heat, load] : [load, heat]).compactMap { $0 }).joined(separator: " · "), level: pi.hot ? .warn : nil))
+            rows.append(Row(title: "CPU", value: ([load, heat].compactMap { $0 }).joined(separator: " · "), level: pi.hot ? .warn : nil, warm: pi.hot ? heat : nil))
         }
         if let memory = pi.memoryUsedPct {
             let used = pi.memoryUsedGb.flatMap { used in pi.memoryTotalGb.map { "\(String(format: "%.1f", used)) of \(memorySize($0))" } }
