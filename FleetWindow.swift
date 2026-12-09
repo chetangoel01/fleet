@@ -304,9 +304,11 @@ struct Card: View {
                 Dot(level: mac.level)
                 // On one line. Where the name and power do not fit side by side, the watts go before the name is cut
                 // ("m5-macbook" beside "80% · 8 W" in a card a third of a 940-point window, 2026-12-09).
+                // Last, for a Mac that does not answer, the name alone: its red dot, faded readings and tooltip say the rest.
                 ViewThatFits(in: .horizontal) {
                     header(watts: true)
                     header(watts: false)
+                    header(watts: false, silence: false)
                 }
             }
             // While it does not answer, what it said last, faded: the tooltip says when.
@@ -334,8 +336,9 @@ struct Card: View {
     }
 
     /// The name, then battery and power with the glyph that says which number is the battery, as on the iPhone;
-    /// orange while it runs down. Without `watts`, a Mac with a battery shows only its charge.
-    private func header(watts: Bool) -> some View {
+    /// orange while it runs down. Without `watts`, a Mac with a battery shows only its charge. Without `silence`, a Mac
+    /// that does not answer does not say so here.
+    private func header(watts: Bool, silence: Bool = true) -> some View {
         HStack(spacing: 6) {
             Text(mac.machine.name).font(.headline).lineLimit(1)
             Spacer(minLength: 8)
@@ -348,7 +351,7 @@ struct Card: View {
                 .lineLimit(1)
                 .fixedSize()
             } else {
-                Text(mac.failure == nil ? "" : "not answering").foregroundStyle(.secondary).fixedSize()
+                Text(mac.failure == nil || !silence ? "" : "not answering").foregroundStyle(.secondary).fixedSize()
             }
         }
     }
@@ -393,20 +396,14 @@ struct MacPage: View {
                                 .help(mac.failure ?? "")
                         }
                         Text(about(status.hardware, battery: status.power.batteryPct != nil, up: mac.stale ? nil : up?.value)).foregroundStyle(.secondary)
-                        // What is done to a Mac most, with their names, as on the Pi's page. None while it does not answer:
-                        // its helper would not hear them.
-                        if !groups.quick.isEmpty && !mac.stale {
-                            Flow(spacing: 6) {
-                                ForEach(groups.quick, id: \.title) { Act(row: $0) }
-                            }
-                            .padding(.top, 6)
-                        }
                     }
                 }
-                // The rest of what can be done to this Mac, wrapping to as many lines as the window needs; while it does not
-                // answer, Wake and the ways still open to reach it, as the menu gives them.
+                // What can be done to this Mac, with their names, the most used first (Share Screen, Open Terminal, Keep
+                // Awake, Back Up Now), across the page's width and wrapping as it needs: beside the picture, four names
+                // took three lines on m1-server (2026-12-09). While it does not answer, Wake and the ways still open to
+                // reach it, as the menu gives them: its helper would not hear the rest.
                 Flow(spacing: 8) {
-                    ForEach(mac.stale ? silentRows : groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0) }
+                    ForEach(mac.stale ? silentRows : groups.quick + groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0) }
                 }
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
@@ -1031,7 +1028,9 @@ struct RowLine: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-        .help([row.title, row.value, row.note ?? ""].reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }.joined(separator: "\n"))
+        // Each part once: a container's port is already in its address in the note.
+        .help([row.title, row.note?.contains(row.value) == true ? "" : row.value, row.note ?? ""]
+            .reduce(into: [String]()) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }.joined(separator: "\n"))
     }
 }
 
