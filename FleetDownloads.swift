@@ -54,8 +54,7 @@ private struct DownloadBox: View {
                 // The cap is on its own button where there is one, so the speed alone here.
                 let capped = downloads?.capBytesPerS != nil && helperKey() != nil
                 Text(summary(downloads, items, cap: !capped)).foregroundStyle(.secondary).monospacedDigit()
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.25), value: summary(downloads, items, cap: !capped))
+                    .rolling(summary(downloads, items, cap: !capped))
                 DownloadControls(mac: mac)
             }
             VStack(spacing: 0) {

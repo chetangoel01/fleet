@@ -65,8 +65,7 @@ struct PiCard: View {
                         Drive(disk: Status.Disk(name: "Backup drive", freeGb: free, totalGb: total), low: false, compact: true, note: backupNote(drive))
                     }
                 }
-                .opacity(state.failure == nil ? 1 : 0.5)
-                .animation(.easeOut(duration: 0.25), value: state.failure == nil)
+                .animation(.easeOut(duration: 0.25)) { $0.opacity(state.failure == nil ? 1 : 0.5) }
             }
         }
     }
@@ -145,7 +144,7 @@ struct PiPage: View {
                         Rows(rows: state.problems.map { Row(title: $0.detail.prefix(1).uppercased() + $0.detail.dropFirst(), level: $0.level, dot: $0.level) }).tile()
                     }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
+                Spread(minimum: 160) {        // across the width, as a Mac's tiles
                     ForEach(Array(tiles(pi).enumerated()), id: \.offset) { _, tile in
                         Tile(row: tile.row, share: tile.share, extra: tile.extra)
                     }

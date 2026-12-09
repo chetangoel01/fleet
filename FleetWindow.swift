@@ -44,10 +44,15 @@ func openWindow(_ page: Page? = nil, printNumber: Bool = false, checkHeight: CGF
         controller.sceneBridgingOptions = [.toolbars, .title]
         let made = NSWindow(contentViewController: controller)
         made.title = "Fleet"
+        made.contentMinSize = NSSize(width: 720, height: 420)
         made.setContentSize(NSSize(width: 940, height: checkHeight ?? 640))
         made.isReleasedWhenClosed = false      // it is kept and shown again after a close
         made.center()
         if checkHeight == nil { made.setFrameAutosaveName("Fleet") }
+        // A size saved before there was a least one.
+        if made.contentLayoutRect.width < 720 || made.contentLayoutRect.height < 420 {
+            made.setContentSize(NSSize(width: max(made.contentLayoutRect.width, 720), height: max(made.contentLayoutRect.height, 420)))
+        }
         window = made
     }
     NSApp.activate()
@@ -132,9 +137,8 @@ struct MacPicture: View {
             }
         }
         .frame(width: size, height: size)
-        // Grey while it does not answer, as on the iPhone.
-        .saturation(mac.failure == nil ? 1 : 0)
-        .opacity(mac.failure == nil ? 1 : 0.6)
+        // Grey while it does not answer, as on the iPhone, fading to it and back over a quarter second with its readings.
+        .animation(.easeOut(duration: 0.25)) { $0.saturation(mac.failure == nil ? 1 : 0).opacity(mac.failure == nil ? 1 : 0.6) }
     }
 }
 
@@ -186,10 +190,13 @@ struct FleetWindow: View {
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
         } detail: {
+            // A new identity per page, the scroll view's own included: numbers and bars animate when an answer lands, never
+            // when the page changes, and each page opens at its top (mini, m5 and the Pi opened scrolled to where the page
+            // before was left, their names and buttons out of sight, 2026-12-09).
             ScrollView {
-                // A new identity per page: numbers and bars animate when an answer lands, never when the page changes.
-                page(contents).id(shown.page).padding(20).frame(maxWidth: .infinity, alignment: .topLeading)
+                page(contents).padding(20).frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .id(shown.page)
             .navigationTitle("Fleet")
             // A clock time, not "2 minutes ago": nothing here runs to keep a relative time true.
             .navigationSubtitle(fleet.answeredAt.map { "As of \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
@@ -206,6 +213,9 @@ struct FleetWindow: View {
         .onChange(of: active) {
             if active == .key { fleet.refresh(unlessWithin: 5) }
         }
+        // Room for the sidebar and two cards side by side: at 400 points a Mac's name broke a few letters a line and a
+        // button's name was clipped (2026-12-09).
+        .frame(minWidth: 720, minHeight: 420)
     }
 
     @ViewBuilder
@@ -249,7 +259,9 @@ struct Overview: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
             VStack(spacing: 12) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
+                // Across the row's whole width where they fit side by side, which a grid of fixed-width columns left a third
+                // empty at 1430 points while the Pi's card under them took it all (2026-12-09); two a row where they do not.
+                Spread(minimum: 220) {
                     ForEach(fleet.macs) { mac in
                         // The tooltip on the button, which is what takes the pointer.
                         Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12)).help(mac.silence)
@@ -293,7 +305,6 @@ struct CardCorner: View {
             }
         }
         .controlSize(.small)
-        .animation(.easeOut(duration: 0.25), value: mac.failure == nil)     // with the card's fade
     }
 }
 
@@ -330,22 +341,23 @@ struct Card: View {
                         Drive(disk: tightest, low: status.lowDisks.contains { $0.name == tightest.name }, compact: true)
                     }
                 }
-                .opacity(mac.stale ? 0.4 : 1)
-                // In words over them, since the header may have room only for the name.
+                // Only the fade is animated (a quarter second, ease-out): what comes and goes with it changes at once, as
+                // a spring on the whole card left old rows fading over tiles that had already moved (2026-12-09).
+                .animation(.easeOut(duration: 0.25)) { $0.opacity(mac.stale ? 0.4 : 1) }
+                // In words over them, since the header may have room only for the name. Always there once the Mac has
+                // answered, and shown only while it does not, so it can grow in from 95% (only fade, under Reduce Motion),
+                // quicker than the readings fade so its ground covers their captions sooner.
                 .overlay {
-                    if mac.stale, let seen = mac.seen {
+                    if let seen = mac.seen {
                         Text("Last answered \(answered(seen.at))").font(.callout).foregroundStyle(.secondary)
                             .padding(.horizontal, 10).padding(.vertical, 4)
                             .background(.regularMaterial, in: Capsule())
-                            // Arrives as a thing that was nearly there, not out of nothing; only fades under Reduce Motion.
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95)))
+                            .animation(.easeOut(duration: 0.15)) { $0.opacity(mac.stale ? 1 : 0).scaleEffect(mac.stale || reduceMotion ? 1 : 0.95) }
+                            .accessibilityHidden(!mac.stale)
                     }
                 }
             }
         }
-        // A Mac that falls silent, or answers again, fades over a quarter second, picture, readings and words together,
-        // where it used to switch in one frame. Not a spring: nothing here was thrown.
-        .animation(.easeOut(duration: 0.25), value: mac.stale)
         .frame(maxWidth: .infinity, minHeight: 236, alignment: .top)
         .dimmed(while: mac.pending)
         .tile()
@@ -362,7 +374,8 @@ struct Card: View {
             if let status = mac.status, !summary(status).isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: powerSymbol(status.power)).imageScale(.small).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
-                    Text(watts ? summary(status) : status.power.batteryPct.map { "\(Int($0))%" } ?? summary(status)).monospacedDigit()
+                    let power = watts ? summary(status) : status.power.batteryPct.map { "\(Int($0))%" } ?? summary(status)
+                    Text(power).monospacedDigit().rolling(power)        // as the figures under it, in place of a jump
                 }
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -438,7 +451,9 @@ struct MacPage: View {
                     // A Mac with a battery shows its power on the battery's tile; one without has a tile for power alone.
                     let watts = groups.now.first { $0.title == "Power" }
                     let onBattery = groups.now.contains { $0.title == "Battery" }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 360), spacing: 12)], alignment: .leading, spacing: 12) {
+                    // Across the width where they fit in a row, as a Mac's drives do: a grid of columns at most 360 wide
+                    // left them narrow with empty room beside them in a wide window (2026-12-09).
+                    Spread(minimum: 160) {
                         ForEach(groups.now.filter { !(onBattery && $0.title == "Power") } + (traffic.map { [$0] } ?? []), id: \.title) { row in
                             Tile(row: row, share: share(row.title, of: status), cores: row.title == "CPU" ? status.cpu?.coresPct : nil,
                                  extra: row.title == "Memory" ? swap.map { "\($0.value) swap" } ?? "" : row.title == "Battery" ? watts?.value ?? ""
@@ -490,10 +505,9 @@ struct MacPage: View {
                         Box(title: "Details", symbol: "info.circle") { Facts(rows: facts).tile() }
                     }
                 }
-                .opacity(mac.stale ? 0.45 : 1)
+                // Its readings fade over a quarter second, as on its card; its buttons give way to Wake at once.
+                .animation(.easeOut(duration: 0.25)) { $0.opacity(mac.stale ? 0.45 : 1) }
             }
-            // Its readings fade, and its buttons give way to Wake, over a quarter second, as on its card.
-            .animation(.easeOut(duration: 0.25), value: mac.stale)
             .dimmed(while: mac.pending)
             .sheet(isPresented: Binding(get: { shown.curves == mac.id }, set: { if !$0 { shown.curves = nil } })) {
                 if let cooling = status.cooling { CurveEditor(machine: mac.machine, cooling: cooling, thermal: status.thermal) }
@@ -581,6 +595,16 @@ extension Level? {
 }
 
 extension View {
+    /// A changed value: a number rolls toward the new one, its digits turning the way the number went; a word, or a
+    /// number giving way to a word, cross-fades. Rolling words scrambled their letters ("6% of vnodes free" into "not
+    /// answering"), and 58% rolled through 98% on its way to 93% (2026-12-09).
+    func rolling(_ value: String) -> some View {
+        let digits = value.drop(while: { "↓↑ ".contains($0) }).prefix(while: { $0.isNumber || $0 == "." || $0 == "," })
+        let number = digits.first?.isNumber == true ? Double(digits.replacingOccurrences(of: ",", with: "")) : nil
+        return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.opacity)
+            .animation(.smooth(duration: 0.25), value: value)
+    }
+
     /// Half strength while a Mac has been asked again and has not answered. The fade waits a moment,
     /// so an answer that comes straight back dims nothing; the return to full strength is immediate.
     func dimmed(while pending: Bool) -> some View {
@@ -677,8 +701,7 @@ struct Figure: View {
                 .font(.system(size: compact ? 20 : 28, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)     // "↓ 12.4 MB/s" is wider than a tile at four across
                 .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .warn || row.level == .bad ? row.level!.color : .primary)
-                .contentTransition(.numericText())
-                .animation(.smooth(duration: 0.25), value: parts.large)
+                .rolling(parts.large)
             Text(rest.isEmpty ? " " : rest).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
         }
         .help(row.note ?? "")
@@ -706,6 +729,10 @@ struct Act: View {
                     ForEach(row.children, id: \.title) { choice in
                         if choice.isSeparator {
                             Divider()
+                        } else if choice.symbol == "checkmark.circle" || choice.symbol == "circle" {
+                            // One of a set, the one in force checked, as in the menu bar's menu and the Speed Cap menu: a
+                            // window menu drops the circles, and showed no profile as the current one (2026-12-09).
+                            Toggle(isOn: Binding(get: { choice.symbol == "checkmark.circle" }, set: { _ in choice.action.map(carryOut) })) { Text(choice.title) }
                         } else {
                             Button { choice.action.map(carryOut) } label: { Label(choice.title, systemImage: choice.symbol ?? choice.action?.symbol ?? "") }
                         }
@@ -713,6 +740,9 @@ struct Act: View {
                 } label: {
                     label
                 }
+                // An icon alone without the chevron, so a card's cup has one shape, lit or not (m5's had a chevron
+                // where the others, lit, had none, 2026-12-09).
+                .menuIndicator(compact ? .hidden : .automatic)
                 .fixedSize()
             } else if case .awake(_, nil)? = row.action {
                 // Lit while Fleet keeps the Mac awake; a click lets it sleep again.
@@ -1021,7 +1051,11 @@ struct RowLine: View {
     }
 
     @ViewBuilder private var extras: some View {
-        if let action = row.action, case .open = action { Button("Open in Browser") { carryOut(action) } }
+        if let action = row.action, case .open = action {
+            Button("Open in Browser") { carryOut(action) }
+            // What changes the thing apart from what only looks at it (Restart was next to Open in Browser).
+            if !row.extras.isEmpty { Divider() }
+        }
         ForEach(row.extras, id: \.title) { extra in
             Button(extra.title) { extra.action.map(carryOut) }
         }
@@ -1043,8 +1077,7 @@ struct RowLine: View {
             } else {
                 Text(row.value).lineLimit(1)
                     .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .bad || row.level == .warn ? row.level!.color : .secondary)
-                    .contentTransition(.numericText())
-                    .animation(.smooth(duration: 0.25), value: row.value)
+                    .rolling(row.value)
                     .animation(row.dim ? .easeOut(duration: 0.2).delay(0.5) : nil, value: row.dim)
             }
         }
