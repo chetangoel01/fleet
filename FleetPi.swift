@@ -128,8 +128,9 @@ struct PiPage: View {
                             Text("Raspberry Pi").font(.title2.weight(.semibold))
                         }
                         Text(about(pi)).foregroundStyle(.secondary)
+                        // One button, so it carries its name.
                         HStack(spacing: 6) {
-                            ForEach(reach.prefix(1), id: \.title) { Act(row: $0, compact: true) }
+                            ForEach(reach.prefix(1), id: \.title) { Act(row: $0) }
                         }
                         .padding(.top, 6)
                     }
@@ -187,7 +188,10 @@ struct PiPage: View {
             .dimmed(while: state.pending)
         } else {
             ContentUnavailableView {
-                Label("Raspberry Pi", systemImage: "cpu")
+                VStack(spacing: 8) {
+                    PiPicture(width: 160, off: true)
+                    Text("Raspberry Pi").font(.title2.weight(.semibold))
+                }
             } description: {
                 Text(state.failure == nil ? "" : "Not answering")
             } actions: {

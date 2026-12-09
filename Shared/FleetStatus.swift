@@ -346,10 +346,11 @@ func megabytes(_ mb: Double) -> String {
     mb >= 1000 ? String(format: "%.1f GB", mb / 1024) : String(format: "%.0f MB", mb)
 }
 
-/// A length of time in its largest unit: "6 days", "12 min".
+/// A length of time in its largest unit: "12 min", "5 hr", "6 days", "3 weeks", "1 month". From a day up the unit is
+/// written out, since the short style's "3 wks" and "1 mth" read as typos.
 func span(_ seconds: Double) -> String {
     let formatter = DateComponentsFormatter()
-    formatter.unitsStyle = .short
+    formatter.unitsStyle = seconds >= 86400 ? .full : .short
     formatter.maximumUnitCount = 1
     return formatter.string(from: seconds) ?? ""
 }

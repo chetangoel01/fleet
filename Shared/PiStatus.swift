@@ -48,8 +48,8 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) 
     for service in pi.services ?? [] where !service.active {
         found.append(Problem(subject: subject, detail: "\(serviceName(service.unit)) stopped", level: .bad))
     }
-    if pi.slowedNow {
-        found.append(Problem(subject: subject, detail: pi.throttledNow == true || pi.softTempLimitNow == true ? "slowed down by heat" : "clock capped", level: .warn))
+    if let slowdown = pi.slowdown {
+        found.append(Problem(subject: subject, detail: slowdown, level: .warn))
     }
     if let drive, drive.fresh {
         if drive.mounted == false {
@@ -224,11 +224,19 @@ extension Status.Pi {
     var osName: String? { os.map { name in String(name.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) } }
     /// Hot enough to say: 80 °C, where the Pi 4 starts to slow itself, or the firmware slowing it now.
     var hot: Bool { (tempC ?? 0) >= 80 || slowedNow }
+    /// Why the firmware slows the Pi down now, in a few words, or nil while it does not. The throttled flag is set for
+    /// low power as well as heat, so heat is said only at the soft temperature limit or from 80 °C.
+    var slowdown: String? {
+        guard slowedNow else { return nil }
+        if softTempLimitNow == true || (tempC ?? 0) >= 80 { return "slowed down by heat" }
+        if underVoltageNow == true { return "slowed down by low power" }
+        return throttledNow == true ? "slowed down" : "clock capped"
+    }
     /// Whether the firmware slows the Pi down now, or did since it started; nil when its flags were not read.
     var throttling: Row? {
         guard throttleKnown else { return nil }
-        if slowedNow {
-            return Row(title: "Throttling", value: throttledNow == true || softTempLimitNow == true ? "Slowed down by heat" : "Clock capped", level: .warn)
+        if let slowdown {
+            return Row(title: "Throttling", value: slowdown.prefix(1).uppercased() + slowdown.dropFirst(), level: .warn)
         }
         let since = throttledSinceStart == true || freqCappedSinceStart == true || softTempLimitSinceStart == true
         return Row(title: "Throttling", value: since ? "Not now · slowed earlier" : "None since start-up")

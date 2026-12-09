@@ -558,7 +558,11 @@ func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
         rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
     }
     if let drive {
-        if let row = piDriveRow(drive) { rows.append(row) }
+        if var row = piDriveRow(drive) {
+            // Its temperature is on Drive health, the row under it.
+            if drive.fresh, drive.mounted == true, let free = drive.freeGb { row.value = "\(gigabytes(free)) free" }
+            rows.append(row)
+        }
         // Health always; wear, heat and USB errors only once they are worth a look.
         rows += piDriveRows(drive).filter { $0.title == "Drive health" || $0.level != nil }
         rows += piBackupRows(drive).filter { ["Last backup", "Now"].contains($0.title) }.map { row in

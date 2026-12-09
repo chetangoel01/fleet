@@ -96,6 +96,26 @@ func picture(_ hardware: Status.Hardware?) -> NSImage {
     NSWorkspace.shared.icon(for: deviceType(hardware) ?? UTType("com.apple.mac") ?? .data)
 }
 
+/// A Mac's picture: macOS's own for its model and case colour. A model this Mac's macOS does not know (m5-macbook's
+/// Mac17,13 on mini, 2026-12-09, which drew a desktop display) is asked of that Mac's helper, which draws its own
+/// (`/picture`, from 0.3.3), as the iPhone app does. The helper lets it be kept for a year, so it shows at once after.
+struct MacPicture: View {
+    var mac: Mac
+    var size: CGFloat
+
+    var body: some View {
+        let known = Image(nsImage: picture(mac.status?.hardware)).resizable()
+        Group {
+            if mac.machine.ssh != nil, deviceType(mac.status?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
+                AsyncImage(url: url) { image in image.resizable().interpolation(.high) } placeholder: { known }
+            } else {
+                known
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 extension Level {
     var color: Color {
         switch self {
@@ -176,21 +196,21 @@ struct FleetWindow: View {
         case .pi:
             if let pi = fleet.pi { PiPage(state: pi) }
         case .services:
-            listed("Services", in: contents, none: "No containers", symbol: "shippingbox")
+            listed("Services", in: contents, none: "No containers", why: "No Mac answered with a running Docker or OrbStack.", symbol: "shippingbox")
         case .downloads:
-            listed("Downloads", in: contents, none: "No downloads", symbol: "arrow.down.circle")
+            listed("Downloads", in: contents, none: "No downloads", why: "qBittorrent has nothing unfinished.", symbol: "arrow.down.circle")
         case .scheduled:
-            listed("Scheduled jobs", in: contents, none: "No scheduled jobs", symbol: "clock")
+            listed("Scheduled jobs", in: contents, none: "No scheduled jobs", why: "Neither Claude nor Codex has a job switched on, and no background job failed.", symbol: "clock")
         }
     }
 
-    /// A page that lists what one of the menu's flyouts lists, found by the row's title.
+    /// A page that lists what one of the menu's flyouts lists, found by the row's title, under the page's own icon.
     @ViewBuilder
-    private func listed(_ title: String, in contents: Contents, none: String, symbol: String) -> some View {
+    private func listed(_ title: String, in contents: Contents, none: String, why: String, symbol: String) -> some View {
         if let row = contents.rows.first(where: { $0.title == title }) {
-            Box(title: title, value: row.value, level: row.level) { Rows(rows: row.children).tile() }
+            Box(title: title, symbol: symbol, value: row.value, level: row.level) { Rows(rows: row.children).tile() }
         } else {
-            ContentUnavailableView(none, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 400)
+            ContentUnavailableView(none, systemImage: symbol, description: Text(why)).frame(maxWidth: .infinity, minHeight: 400)
         }
     }
 }
@@ -238,19 +258,21 @@ struct Card: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(nsImage: picture(mac.status?.hardware)).resizable().frame(width: 128, height: 128).padding(.vertical, -10).frame(maxWidth: .infinity)
+            MacPicture(mac: mac, size: 128).padding(.vertical, -10).frame(maxWidth: .infinity)
             HStack(spacing: 6) {
                 Dot(level: mac.level)
-                Text(mac.machine.name).font(.headline)
-                Spacer()
-                // Battery and power with the glyph that says which number is the battery, as on the iPhone; orange while it runs down.
+                Text(mac.machine.name).font(.headline).lineLimit(1)
+                Spacer(minLength: 8)
+                // Battery and power with the glyph that says which number is the battery, as on the iPhone; orange while
+                // it runs down. On one line: the name gives way first.
                 if let status = mac.status, !summary(status).isEmpty {
-                    Label {
+                    HStack(spacing: 4) {
+                        Image(systemName: powerSymbol(status.power)).imageScale(.small).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
                         Text(summary(status)).monospacedDigit()
-                    } icon: {
-                        Image(systemName: powerSymbol(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
                     }
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
                 } else {
                     Text(mac.failure == nil ? "" : "not answering").foregroundStyle(.secondary)
                 }
@@ -303,7 +325,7 @@ struct MacPage: View {
             let reach = network(status)
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .center, spacing: 18) {
-                    Image(nsImage: picture(status.hardware)).resizable().frame(width: 120, height: 120).padding(.vertical, -12)
+                    MacPicture(mac: mac, size: 120).padding(.vertical, -12)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Dot(level: mac.level)
@@ -350,7 +372,7 @@ struct MacPage: View {
                             // sends no used_pct, and its Mac goes without the memory graph.
                             ForEach(Array(["CPU", "Memory", "Download", "Upload"].enumerated()).filter { $0.offset != 1 || status.memory.usedPct != nil }, id: \.offset) { index, title in
                                 Trend(title: title, points: points.map { (Date(timeIntervalSince1970: $0[0]), $0[index + 1]) }, until: until,
-                                      top: index < 2 ? 100 : nil, label: index < 2 ? { "\(Int($0))%" } : rate)
+                                      top: index < 2 ? 100 : nil, label: index < 2 ? { "\(Int($0))%" } : rate, speed: index >= 2)
                             }
                         }
                     }
@@ -683,6 +705,7 @@ struct Trend: View {
     var until: Date                     // the helper's clock, where the graph ends
     var top: Double?                    // the top of the scale, for a reading that has one
     var label: (Double) -> String
+    var speed = false                   // bytes a second: the scale's labels all in the unit its top calls for
     @State private var pointed: Date?
 
     /// Each point with the number of the unbroken line it belongs to: a point more than two and a half
@@ -693,6 +716,26 @@ struct Trend: View {
             if index > 0, point.at.timeIntervalSince(points[index - 1].at) > 150 { run += 1 }
             return (point.at, point.value, run)
         }
+    }
+
+    /// The top of the scale and the step between its lines: a reading's own top in halves, else a round number over the
+    /// highest point, so the highest line is at the top and nothing pokes above it (12.3 MB/s gets lines at 5, 10, 15).
+    private var scale: (top: Double, step: Double) {
+        if let top { return (top, top / 2) }
+        let highest = max(points.map(\.value).max() ?? 0, 1000)
+        let rough = highest / 3
+        let magnitude = pow(10, floor(log10(rough)))
+        let step = [1, 2, 2.5, 5, 10].map { $0 * magnitude }.first { $0 >= rough } ?? rough
+        return (step * ceil(highest / step), step)
+    }
+
+    /// A line's label. On a speed graph all of them are in the unit of the top, and the bottom one is plain 0.
+    private func axis(_ value: Double) -> String {
+        guard speed else { return label(value) }
+        if value == 0 { return "0" }
+        guard scale.top >= 1_000_000 else { return String(format: "%.0f KB/s", value / 1000) }
+        let megabytes = value / 1_000_000
+        return String(format: megabytes == megabytes.rounded() ? "%.0f MB/s" : "%.1f MB/s", megabytes)
     }
 
     var body: some View {
@@ -717,12 +760,13 @@ struct Trend: View {
                 }
             }
             .chartXScale(domain: until.addingTimeInterval(-3 * 3600)...until)
-            .chartYScale(domain: 0...(top ?? max(points.map(\.value).max() ?? 0, 1000)))
+            .chartYScale(domain: 0...scale.top)
             .chartXAxis { AxisMarks(values: .stride(by: .hour)) { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.hour()) } }
             .chartYAxis {
-                AxisMarks(values: .automatic(desiredCount: 3)) { mark in
+                AxisMarks(values: .stride(by: scale.step)) { mark in
                     AxisGridLine()
-                    AxisValueLabel { if let value = mark.as(Double.self) { Text(label(value)) } }
+                    // Labels of one width on every speed graph, so Download's and Upload's plots line up side by side.
+                    AxisValueLabel { if let value = mark.as(Double.self) { Text(axis(value)).frame(minWidth: speed ? 58 : 0, alignment: .leading) } }
                 }
             }
             .chartOverlay { chart in
