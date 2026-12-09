@@ -12,6 +12,7 @@
 //   Fleet.app/Contents/MacOS/Fleet --window PAGE    run, open the window on PAGE and print its window number
 //   Fleet.app/Contents/MacOS/Fleet --status FILE    with any of the above: show one saved status in place of the three Macs
 //   Fleet.app/Contents/MacOS/Fleet --pi FILE        with any of the above: show one saved answer of the Raspberry Pi's watcher
+//   Fleet.app/Contents/MacOS/Fleet --dark           with --open or --window: draw them dark, whatever the Mac's setting
 
 import AppKit
 import Observation
@@ -48,7 +49,14 @@ let launchAddresses = tailnetAddresses()
 /// (pi/fleet-watch.py) answers on the port the other Macs' helpers do, on its Tailscale address only, with the Pi's own
 /// health and the Time Machine drive plugged into it.
 let piName = "raspberrypi"
-let piSSH = "pi"
+
+/// ssh to the Pi: the `pi` entry in `~/.ssh/config`, pointed at the Pi's Tailscale address while that is known. The
+/// entry names the Pi `raspberrypi`, which a Mac whose Tailscale DNS is off cannot look up (mini, 2026-12-09: the name
+/// went to a public address and ssh found no route).
+var piSSH: String {
+    guard let host = watcherURL?.host, host != piName, watcherURL?.isFileURL == false else { return "pi" }
+    return "-o HostName=\(host) pi"
+}
 
 /// Where the Pi's watcher is asked: its Tailscale address, as for the Macs, or its name while Tailscale does not list
 /// it. `--pi FILE` reads a saved answer in its place. With a saved Mac status (`--status`, `--dump FILE`) and no
@@ -948,6 +956,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fleet.changed = { [weak self] in self?.show() }
         fleet.refresh()
         let arguments = CommandLine.arguments
+        // "--dark" draws the window and the menu dark whatever the Mac's own setting, for checking them in Dark Mode;
+        // macOS 27 ignores -AppleInterfaceStyle on the command line.
+        if arguments.contains("--dark") {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            menu.appearance = NSAppearance(named: .darkAqua)
+        }
         // "--open" opens the menu once at launch, and "--window PAGE" the window, for checking them on screen.
         if arguments.contains("--open") { item.button?.perform(#selector(NSButton.performClick(_:)), with: nil, afterDelay: 0.1) }
         if let flag = arguments.firstIndex(of: "--window") {
