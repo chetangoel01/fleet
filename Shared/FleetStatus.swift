@@ -313,6 +313,7 @@ struct Row {
     var children: [Row] = []
     var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
     var warm: String?            // the part of the value in the level's colour, where only it is the warning (a hot CPU's temperature)
+    var more: String?            // what the value counts (Syncthing's failing folders): beside it in the window, in the menu's tooltip
 
     static let separator = Row(title: "", isSeparator: true)
     static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }

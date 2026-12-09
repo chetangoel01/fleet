@@ -259,10 +259,9 @@ struct Overview: View {
                 // only in the tooltip.
                 Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
                     Rows(rows: alerts.map { alert in
-                        guard let more = alert.note else { return alert }
+                        guard let more = alert.more else { return alert }
                         var whole = alert
                         whole.value += " · " + more
-                        whole.note = nil
                         return whole
                     })
                     .tile()
