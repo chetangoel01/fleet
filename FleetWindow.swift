@@ -445,8 +445,8 @@ struct MacPage: View {
                         Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
                             Rows(rows: found.map { problem in
                                 let own = problem.subject == mac.machine.name
-                                return Row(title: own ? problem.detail.prefix(1).uppercased() + problem.detail.dropFirst() : problem.subject,
-                                           value: own ? "" : problem.detail, level: problem.level, dot: problem.level)
+                                return Row(title: own ? problem.whole.prefix(1).uppercased() + problem.whole.dropFirst() : problem.subject,
+                                           value: own ? "" : problem.whole, level: problem.level, dot: problem.level)
                             })
                             .tile()
                         }

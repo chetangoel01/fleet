@@ -68,7 +68,7 @@ struct Overview: View {
                         ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
                             HStack(spacing: 0) {
                                 NavigationLink(value: alert.mac) {
-                                    Line(title: alert.problem.subject, value: alert.problem.detail, level: alert.problem.level,
+                                    Line(title: alert.problem.subject, value: alert.problem.whole, level: alert.problem.level,
                                          note: macs.count > 1 ? alert.name : nil, service: alert.problem.subject)
                                 }
                                 .buttonStyle(RowPress())

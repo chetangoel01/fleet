@@ -427,7 +427,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
 
         let found = problems(status, on: machine, now: now)
         // Each warning opens its Mac's page, where the reading or the container it is about is.
-        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(machine.name)) })
+        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.more, action: .page(machine.name)) })
         if machine.ssh == nil, status.tailnet?.running == false {
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
                                 action: .terminal(command: onMac(machine, tailscaleUp)))])

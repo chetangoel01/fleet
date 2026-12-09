@@ -436,7 +436,11 @@ func unread(_ title: String, _ error: String?) -> Row {
 }
 
 /// Something that needs attention: a row at the top of the menu and a count beside the icon.
-struct Problem { var subject: String; var detail: String; var level: Level }
+/// `more` names what the detail counts (Syncthing's failing folders): the menu shows it in the tooltip, as the detail
+/// alone fills the menu's width; the window and the iPhone show it beside the detail.
+struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
+    var whole: String { detail + (more.map { " · \($0)" } ?? "") }
+}
 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     var found: [Problem] = []
@@ -448,9 +452,10 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     }
     // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
     let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
-    // "Syncthing: 3 failing" fits the menu's width; the names follow, whole in the tooltip ("Syncthing errors in 3…" was cut).
+    // "Syncthing: 3 failing" fits the menu's width, with the names in its tooltip ("Syncthing errors in 3…" and
+    // "Syncthing: 1 failin…" with the names after it were cut).
     if !failing.isEmpty {
-        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing · " + failing.joined(separator: ", "), level: .warn))
+        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", ")))
     }
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
         found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
