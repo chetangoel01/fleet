@@ -250,6 +250,8 @@ struct Overview: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(fleet.macs) { mac in
                         Button { shown.page = .machine(mac.id) } label: { Card(mac: mac) }.buttonStyle(Pressable(corner: 12))
+                            // Over the card, not in it, so a click on it is its own and does not open the page.
+                            .overlay(alignment: .topTrailing) { CardCorner(mac: mac).padding(10) }
                     }
                 }
                 // The Pi across the width under the Macs, once it has answered or failed to: it is not one of them.
@@ -269,6 +271,25 @@ struct Overview: View {
         }
         // The cards slide down for a warning that arrives, and back up when it clears, in place of a jump.
         .animation(.snappy(duration: 0.25), value: alerts.count)
+    }
+}
+
+/// In a card's corner, as on the iPhone: Keep Awake, a cup that opens the two lengths, lit while Fleet holds the Mac
+/// (a click then lets it sleep again); or, for a Mac that does not answer, Wake, where a Mac that answers can send it.
+struct CardCorner: View {
+    var mac: Mac
+
+    var body: some View {
+        Group {
+            if let status = mac.status {
+                if let awake = details(status, on: mac.machine, now: Date()).quick.first(where: { if case .awake? = $0.action { true } else { $0.title == "Keep Awake" } }) {
+                    Act(row: awake, compact: true)
+                }
+            } else if mac.failure != nil, let wake = wakeRow(mac.machine, among: Array(zip(machines, fleet.answers))) {
+                Act(row: wake, compact: true)
+            }
+        }
+        .controlSize(.small)
     }
 }
 
