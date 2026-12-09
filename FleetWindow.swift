@@ -426,7 +426,9 @@ struct MacPage: View {
                                 .help(mac.failure ?? "")
                                 .transition(Self.arriving)
                         }
+                        // Swapped, not cross-faded, as it moves down a line for "Not answering": it showed in two places.
                         Text(about(status.hardware, battery: status.power.batteryPct != nil, up: mac.stale ? nil : up?.value)).foregroundStyle(.secondary)
+                            .contentTransition(.identity)
                     }
                 }
                 // What can be done to this Mac, with their names, the most used first (Share Screen, Open Terminal, Keep
@@ -530,9 +532,12 @@ struct MacPage: View {
         }
     }
 
-    /// What comes with a change of state fades in where it lands; what goes is gone at once, so it never fades over what
-    /// has moved into its place (old warnings drew over the tiles that had slid under them, 2026-12-09).
-    static var arriving: AnyTransition { .asymmetric(insertion: .opacity, removal: .identity) }
+    /// What goes with a change of state is gone within a few frames, and what comes fades in once the rest has slid to
+    /// its place, so neither is drawn over what moves. An identity removal kept the old warnings drawn, unfaded, for the
+    /// whole slide, and an insertion faded in over tiles still passing through (2026-12-09).
+    static var arriving: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.15).delay(0.25)), removal: .opacity.animation(.linear(duration: 0.05)))
+    }
 
     /// The rows the menu gives a Mac that is not answering: Wake, and the ways still open to reach it.
     private var silentRows: [Row] {
@@ -608,8 +613,11 @@ extension View {
     /// number giving way to a word, is swapped. Rolling words scrambled their letters ("6% of vnodes free" into "not
     /// answering"), and 58% rolled through 98% on its way to 93% (2026-12-09).
     func rolling(_ value: String) -> some View {
+        // A measure only: a number with units ("23%", "↓ 12.4 MB/s", "80% · 8 W"). "6% of vnodes free" is words that
+        // start with a number, and rolled into "not answering" letter by letter.
         let digits = value.drop(while: { "↓↑ ".contains($0) }).prefix(while: { $0.isNumber || $0 == "." || $0 == "," })
-        let number = digits.first?.isNumber == true ? Double(digits.replacingOccurrences(of: ",", with: "")) : nil
+        let measure = value.allSatisfy { !$0.isLetter || "KMGTBWs".contains($0) }
+        let number = measure && digits.first?.isNumber == true ? Double(digits.replacingOccurrences(of: ",", with: "")) : nil
         // A word swaps in place: cross-fading, the old one drifted past its box's edge as its frame changed (2026-12-09).
         return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.identity)
             .animation(.smooth(duration: 0.25), value: value)

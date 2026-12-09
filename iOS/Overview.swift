@@ -251,7 +251,9 @@ private struct Doing: View {
                 Fact(symbol: network.kind == "Wi-Fi" ? "wifi" : "network", text: "↓ \(rate(down))  ↑ \(rate(up))", label: "Network")
             }
             if let top = status.busiest.cpu {
-                Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int(top.pct.rounded()))% CPU", label: "Busiest")
+                // As a share of the whole Mac, as in the Mac app, not of one core (265% read oddly beside a CPU at most 100%).
+                let cores = status.cpu?.coresPct?.count ?? 0
+                Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int((cores > 0 ? top.pct / Double(cores) : top.pct).rounded()))% CPU", label: "Busiest")
             }
             if !awake.isEmpty {
                 Fact(symbol: "cup.and.saucer", text: "Kept awake by \(holdersShort(awake))")

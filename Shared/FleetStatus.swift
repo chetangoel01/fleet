@@ -584,8 +584,12 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
                                note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
     }
     if let top = status.busiest.cpu {
-        // The share first, so a long name is what gets cut.
-        groups.more.append(Row(title: "Busiest", value: "\(Int(top.pct.rounded()))% CPU · \(processName(top.name))", note: processName(top.name)))
+        // The share first, so a long name is what gets cut; as a share of the whole Mac, as its CPU reading is, where its
+        // cores are known ("265% CPU" for a process on several cores read oddly beside a CPU at most 100%, 2026-12-09).
+        let cores = status.cpu?.coresPct?.count ?? 0
+        let share = cores > 0 ? top.pct / Double(cores) : top.pct
+        groups.more.append(Row(title: "Busiest", value: "\(Int(share.rounded()))% CPU · \(processName(top.name))",
+                               note: "\(processName(top.name)): \(Int(top.pct.rounded()))% of one core, as Activity Monitor counts" + (cores > 0 ? ", of \(cores) cores" : "")))
     } else if status.busiest.state == "unknown" {
         groups.more.append(unread("Busiest", status.busiest.error))
     }
