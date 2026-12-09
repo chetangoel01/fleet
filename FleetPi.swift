@@ -231,8 +231,10 @@ struct PiPage: View {
             let swap = pi.swapUsedGb.flatMap { $0 >= 0.01 ? "\(megabytes($0 * 1000)) swap" : nil } ?? ""
             tiles.append((Row(title: "Memory", value: "\(Int(memory.rounded()))% · " + (used ?? "used")), memory / 100, swap))
         }
+        // A line under Good or Too low, as every other tile has: what the firmware has seen of the supply.
         if let power = piReadings(pi).first(where: { $0.title == "Power" }) {
-            tiles.append((power, nil, ""))
+            let seen = pi.underVoltageNow == true ? "under-voltage now" : pi.underVoltageSinceStart == true ? "" : "no dips since start-up"
+            tiles.append((power, nil, seen))
         }
         return tiles
     }

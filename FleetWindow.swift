@@ -872,9 +872,10 @@ struct Facts: View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 8) {
             ForEach(rows, id: \.title) { row in
                 GridRow {
-                    Text(row.title).foregroundStyle(.secondary)
-                    // At the right, as in every other box.
-                    Text(row.value).textSelection(.enabled).multilineTextAlignment(.trailing).frame(maxWidth: .infinity, alignment: .trailing)
+                    // The label in the text's colour and the value in grey at the right, as in every other box.
+                    Text(row.title)
+                    Text(row.value).textSelection(.enabled).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }
