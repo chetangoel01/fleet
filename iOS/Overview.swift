@@ -68,7 +68,7 @@ struct Overview: View {
                         ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
                             HStack(spacing: 0) {
                                 NavigationLink(value: alert.mac) {
-                                    Line(title: alert.problem.subject, value: alert.problem.detail, level: alert.problem.level,
+                                    Line(title: alert.problem.subject, value: alert.problem.whole, level: alert.problem.level,
                                          note: macs.count > 1 ? alert.name : nil, service: alert.problem.subject)
                                 }
                                 .buttonStyle(RowPress())
@@ -106,13 +106,13 @@ struct Overview: View {
                             .accessibilityIdentifier("Raspberry Pi")
                     }
                 }
-                .animation(.snappy(duration: 0.25), value: macs.map(\.id))
+                .animation(.smooth(duration: 0.25), value: macs.map(\.id))
                 Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
             // The cards move down for a warning that arrives, in place of a jump.
-            .animation(.snappy(duration: 0.25), value: alerts.count)
+            .animation(.smooth(duration: 0.25), value: alerts.count)
         }
         // A pull ends with a tap once every Mac has answered or given up.
         .refreshable { await store.refresh(); refreshed += 1 }
@@ -251,10 +251,12 @@ private struct Doing: View {
                 Fact(symbol: network.kind == "Wi-Fi" ? "wifi" : "network", text: "↓ \(rate(down))  ↑ \(rate(up))", label: "Network")
             }
             if let top = status.busiest.cpu {
-                Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int(top.pct.rounded()))% CPU", label: "Busiest")
+                // As a share of the whole Mac, as in the Mac app, not of one core (265% read oddly beside a CPU at most 100%).
+                let cores = status.cpu?.coresPct?.count ?? 0
+                Fact(symbol: "cpu", text: "\(processName(top.name)) · \(Int((cores > 0 ? top.pct / Double(cores) : top.pct).rounded()))% CPU", label: "Busiest")
             }
             if !awake.isEmpty {
-                Fact(symbol: "cup.and.saucer", text: "Kept awake by \(awake.joined(separator: ", "))")
+                Fact(symbol: "cup.and.saucer", text: "Kept awake by \(holdersShort(awake))")
             } else if let minutes = status.awake.sleepAfterMin {
                 Fact(symbol: "moon.zzz", text: minutes == 0 ? "Never sleeps when idle" : "Sleeps after \(minutes) min idle")
             }
@@ -301,10 +303,10 @@ struct AwakeButton: View {
             let on = wanted ?? kept.on
             Button {
                 outcome = nil
-                withAnimation(.snappy(duration: 0.25)) { wanted = !on }
+                withAnimation(.smooth(duration: 0.25)) { wanted = !on }
                 Task {
                     outcome = await store.hold(mac, minutes: on ? nil : 0)
-                    withAnimation(.snappy(duration: 0.25)) { wanted = nil }
+                    withAnimation(.smooth(duration: 0.25)) { wanted = nil }
                 }
             } label: {
                 Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer")
@@ -422,24 +424,12 @@ struct PowerCaption: View {
                 Text(text)
             } icon: {
                 // A battery running down is orange.
-                Image(systemName: glyph(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
+                Image(systemName: powerSymbol(status.power)).foregroundStyle(lowBattery(status) ? Color.orange : .secondary)
             }
             .labelStyle(.titleAndIcon)
             .font(.footnote)
             .foregroundStyle(.secondary)
             .monospacedDigit()
-        }
-    }
-
-    private func glyph(_ power: Status.Power) -> String {
-        guard let battery = power.batteryPct else { return "powerplug" }
-        if power.charging == true { return "battery.100percent.bolt" }
-        switch battery {
-        case 88...: return "battery.100percent"
-        case 63...: return "battery.75percent"
-        case 38...: return "battery.50percent"
-        case 13...: return "battery.25percent"
-        default: return "battery.0percent"
         }
     }
 }

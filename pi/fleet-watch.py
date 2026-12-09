@@ -6,14 +6,16 @@ Every minute it asks each Mac the iPhone named for its status. A Mac that misses
 notification token and the Macs to watch with POST /push/register, and GET /status shows what the Pi holds.
 GET /status also carries the Pi itself: its model, operating system and kernel, temperature, power (under-voltage
 and throttling, now and since start-up), CPU, load, clock, memory, SD card space, uptime, its Tailscale address and
-wired link, and whether the services it is there for are running. With --drive-for, it also carries the latest
+wired link, and whether the services it is there for are running and since when. From its own rounds it adds the
+last day's hottest temperature and how long the firmware slowed the Pi down or saw its power too low, and from the
+kernel's log how many times power dipped since start-up and when it last did. With --drive-for, it also carries the latest
 reading of the Time Machine drive plugged into the Pi, taken from the samples tm-disk-monitor writes, for the iPhone
 to show on the Pi's page and that Mac's; with --backups, the backups Time Machine finished on the share as well.
 
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
 """
-import argparse, base64, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
+import argparse, base64, calendar, collections, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -37,6 +39,7 @@ p.add_argument("--share-config", default="/etc/samba/smb.conf")     # for the si
 p.add_argument("--backups", default="")                      # the share's folder of sparse bundles, for the backups finished there
 p.add_argument("--backups-user", default="timemachine")      # who owns them: their record is read as that user
 p.add_argument("--vcgencmd", default="vcgencmd")              # the firmware's tool, for under-voltage and throttling
+p.add_argument("--journalctl", default="journalctl")          # the kernel's log, for each time power dipped
 p.add_argument("--services", default="smbd,avahi-daemon,tailscaled,fleet-watch,tm-disk-monitor.timer,pi-power-watch.timer")   # systemd units whose state /status gives
 args = p.parse_args()
 os.makedirs(args.state_folder, exist_ok=True)
@@ -239,6 +242,16 @@ def drive():
             result[name] = int(row[key])
     if row.get("smb_clients", "").isdigit():
         result["mac_connected"] = int(row["smb_clients"]) > 0
+        # While it is not, the first sample that found it gone after its last connection: the connection ended between
+        # that sample and the one before. The last one that saw it connected said 1:40 AM for a backup that finished
+        # at 1:44 (2026-12-09).
+        clients = [(r["time"], int(r["smb_clients"]) > 0) for r in samples if r.get("time") and r.get("smb_clients", "").isdigit()]
+        last = max((i for i, (_, on) in enumerate(clients) if on), default=None)
+        if last is not None and last + 1 < len(clients) and not result["mac_connected"]:
+            try:
+                result["mac_disconnected"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(clients[last + 1][0], "%Y-%m-%d %H:%M:%S"))))
+            except ValueError:
+                pass
     if number(row.get("write_mbs")) is not None:
         result["write_mbs"] = number(row["write_mbs"])
     # The last day, as tm-status sums it: the hottest reading and what was written.
@@ -363,15 +376,133 @@ def services():
         if not unit:
             continue
         try:
-            out = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState"],
-                                 capture_output=True, text=True, timeout=5).stdout
+            # Since when it has run and, for a timer, when it last fired. systemd 252 (the Pi's) prints a timer's last run
+            # as a date even with --timestamp=unix ("Wed 2026-12-09 02:34:00 EST"), and its monotonic twin as a span
+            # ("1month 4d 4h 34min"); the date is read where neither is a number.
+            times = "ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,LastTriggerUSec,LastTriggerUSecMonotonic"
+            done = subprocess.run(["systemctl", "show", unit, "--timestamp=unix", "-p", "LoadState,ActiveState,SubState," + times],
+                                  capture_output=True, text=True, timeout=5)
+            if done.returncode != 0:            # a systemd too old for --timestamp
+                done = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState," + times], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             continue
-        state = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        state = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
         if state.get("LoadState") != "loaded":
             continue
-        result.append({"unit": unit, "active": state.get("ActiveState") == "active", "state": state.get("SubState", "")})
+        entry = {"unit": unit, "active": state.get("ActiveState") == "active", "state": state.get("SubState", "")}
+        for key, name in (("ActiveEnterTimestamp", "since"), ("LastTriggerUSec", "last")):
+            value, monotonic = state.get(key, ""), state.get(key + "Monotonic", "")
+            if value[:1] == "@" and value[1:].isdigit() and int(value[1:]) > 0:
+                at = int(value[1:])
+            elif monotonic.isdigit() and int(monotonic) > 0:
+                at = time.time() - (time.monotonic() - int(monotonic) / 1e6)
+            elif (at := printed_time(value)) is None:
+                continue
+            entry[name] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        result.append(entry)
     return result
+
+
+def printed_time(text):
+    """A time as systemctl prints it ("Wed 2026-12-09 02:34:00 EST"), in this Pi's time zone unless it says UTC; nil
+    for anything else, "n/a" included."""
+    found = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: (\S+))?", text or "")
+    if not found:
+        return None
+    try:
+        parsed = time.strptime(found.group(1), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return calendar.timegm(parsed) if found.group(2) in ("UTC", "GMT") else time.mktime(parsed)
+
+
+health = {"samples": collections.deque(), "lock": threading.Lock()}
+
+
+def sample_health():
+    """A round's temperature and the firmware's flags, kept for a day: the hottest the Pi got, and how long it was
+    slowed down or short of power, which the firmware's since-start-up flags cannot say."""
+    try:
+        temp = int(first_line("/sys/class/thermal/thermal_zone0/temp")) / 1000
+    except (OSError, ValueError):
+        temp = None
+    flags = power()
+    slowed = any(flags.get(f"{name}_now") for name in ("throttled", "freq_capped", "soft_temp_limit")) if flags else None
+    now = time.time()
+    with health["lock"]:
+        health["samples"].append((now, temp, slowed, flags.get("under_voltage_now") if flags else None))
+        while health["samples"][0][0] < now - 86400:
+            health["samples"].popleft()
+
+
+def last_day():
+    """The last day of rounds (less, after a restart, as `watched_s` says): the hottest reading, and the seconds the
+    firmware slowed the Pi down and saw its power too low, a round standing for the time until the next."""
+    with health["lock"]:
+        samples = list(health["samples"])
+    if not samples:
+        return {}
+    result = {"watched_s": int(min(86400, samples[-1][0] - samples[0][0] + args.every)),
+              "watched_from": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(samples[0][0]))}
+    temperatures = [s[1] for s in samples if s[1] is not None]
+    if temperatures:
+        result["temp_max_c_day"] = round(max(temperatures), 1)
+    if any(s[2] is not None for s in samples):
+        result["slowed_s_day"] = int(sum(args.every for s in samples if s[2]))
+        result["under_voltage_s_day"] = int(sum(args.every for s in samples if s[3]))
+    return result
+
+
+dips = {"read": 0, "value": None}
+
+
+def power_dips():
+    """How many times the kernel logged that power dipped ("Undervoltage detected!") and when it last did, with the
+    time of the journal's first line for this start-up (`under_voltage_counted_from`): a journal kept in memory, as the
+    Pi's is, can drop its oldest lines, so the count may not reach back to start-up. That first line is the whole
+    journal's, not the kernel's: the kernel's own first kept line was the first dip (2026-12-09). Read at most every
+    5 minutes; through sudo when the log is not readable as this user. Left out when it cannot be read."""
+    if dips["read"] and time.monotonic() - dips["read"] < 300:
+        return dips["value"]
+    dips["read"] = time.monotonic()
+    command = [args.journalctl, "-k", "-b", "-o", "short-unix", "--no-pager", "-q"]
+    dips["value"] = None
+    for attempt in (command, ["sudo", "-n"] + command):
+        try:
+            done = subprocess.run(attempt, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode != 0 or not done.stdout.strip():    # a log this user may not read comes back empty
+            continue
+        times, first = [], None
+        for line in done.stdout.splitlines():
+            stamp = number(line.split(" ", 1)[0])
+            if stamp is None:
+                continue
+            first = stamp if first is None else min(first, stamp)
+            if "Undervoltage detected" in line:
+                times.append(stamp)
+        start = journal_start(attempt[:-len(command)])
+        first = min(first, start) if first is not None and start is not None else first if first is not None else start
+        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        dips["value"] = {"under_voltage_events": len(times)} | ({"under_voltage_counted_from": iso(first)} if first else {})
+        if times:
+            dips["value"]["under_voltage_last"] = iso(max(times))
+        break
+    return dips["value"]
+
+
+def journal_start(prefix):
+    """The time of the first line the journal keeps for this start-up, from any unit; nil when it cannot be read. Only
+    that line is read: journalctl is stopped once it has printed it."""
+    try:
+        with subprocess.Popen(prefix + [args.journalctl, "-b", "-o", "short-unix", "--no-pager", "-q"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True) as reading:
+            line = reading.stdout.readline()
+            reading.kill()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return number(line.split(" ", 1)[0]) if line.strip() else None
 
 
 cpu = {"last": None, "pct": None}
@@ -401,6 +532,8 @@ def pi(status=None):
     except (OSError, ValueError):
         pass
     result.update(power())
+    result.update(last_day())
+    result.update(dips["value"] or {})          # read by the rounds: the log can take seconds, longer than an app waits
     try:
         result["cpu_mhz"] = round(int(first_line("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")) / 1000)
         result["cpu_max_mhz"] = round(int(first_line("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")) / 1000)
@@ -474,6 +607,11 @@ def watching():
     while True:
         started = time.monotonic()
         sample_cpu()
+        try:
+            sample_health()
+            power_dips()
+        except Exception as error:
+            log("fleet-watch: a health sample failed:", repr(error))
         try:
             with lock:
                 round_()

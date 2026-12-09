@@ -49,7 +49,7 @@ private struct DownloadPanel: View {
                 }
             }
         }
-        .animation(.snappy(duration: 0.25), value: items.map(\.name))
+        .animation(.smooth(duration: 0.25), value: items.map(\.name))
     }
 
     /// Beside the title: the speed of all of them and the cap in force ("4.2 MB/s · cap 5 MB/s"), or Paused.
@@ -60,12 +60,6 @@ private struct DownloadPanel: View {
         guard let cap = downloads?.capBytesPerS, cap > 0 else { return speed }
         return "\(speed) · cap \(capWords(cap))"
     }
-}
-
-/// A cap as the menu names it: whole MB a second. qBittorrent keeps limits in KiB, so 5 MB/s comes back as 4,999,168
-/// bytes; a cap set elsewhere below 1 MB/s reads as its own speed.
-func capWords(_ bytesPerSecond: Double) -> String {
-    bytesPerSecond < 950_000 ? rate(bytesPerSecond) : "\(Int((bytesPerSecond / 1_000_000).rounded())) MB/s"
 }
 
 /// One download: its shelf's symbol, its name, how far it is and a bar. One that is not fetching (paused, queued,
@@ -160,10 +154,10 @@ private struct DownloadControls: View {
     private func send(_ what: String, wanted: () -> Void) {
         busy = true
         outcome = nil
-        withAnimation(.snappy(duration: 0.25)) { wanted() }
+        withAnimation(.smooth(duration: 0.25)) { wanted() }
         Task {
             outcome = await store.downloads(what, on: mac)
-            withAnimation(.snappy(duration: 0.25)) { wantedPause = nil; wantedCap = nil; busy = false }
+            withAnimation(.smooth(duration: 0.25)) { wantedPause = nil; wantedCap = nil; busy = false }
         }
     }
 }

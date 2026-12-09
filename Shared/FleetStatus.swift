@@ -130,8 +130,14 @@ struct Status: Decodable {
         var memoryTotalGb: Double?; var memoryUsedGb: Double?; var swapTotalGb: Double?; var swapUsedGb: Double?
         var tailscaleRunning: Bool?; var tailscaleIp: String?; var ethernetMbps: Int?
         var services: [Service]?
-        /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits).
-        struct Service: Decodable { var unit: String; var active: Bool; var state: String? }
+        // From the watcher of 2026-12-09 on: the last day of its rounds (`watchedS` of it, after a restart), with the
+        // hottest reading and the seconds the firmware slowed the Pi down or saw its power too low; and from the
+        // kernel's log, how many times power dipped since start-up and when it last did.
+        var watchedS: Double?; var watchedFrom: Date?; var tempMaxCDay: Double?; var slowedSDay: Double?; var underVoltageSDay: Double?
+        var underVoltageEvents: Int?; var underVoltageLast: Date?; var underVoltageCountedFrom: Date?
+        /// A systemd unit the Pi is there for, and whether it is running (a timer counts while it waits); from the
+        /// watcher of 2026-12-09, since when it runs and, for a timer, when it last fired.
+        struct Service: Decodable { var unit: String; var active: Bool; var state: String?; var since: Date?; var last: Date? }
     }
     /// The Time Machine drive plugged into the Pi, for the Mac named `mac`: fleet-watch's copy of its latest sample,
     /// the last day's hottest reading and what was written, the size Time Machine may fill on the share, and the
@@ -141,11 +147,12 @@ struct Status: Decodable {
         var health: String?; var tempC: Int?; var mediaErrors: Int?
         var usedGb: Double?; var wearPct: Int?; var unsafeShutdowns: Int?; var usbErrors: Int?
         var macConnected: Bool?; var writeMbs: Double?; var hottestCDay: Int?; var writtenGbDay: Double?; var capGb: Double?
+        var macDisconnected: Date?      // while it is not connected, the first sample that found it gone (watcher of 2026-12-09)
         var backups: Backups?
         struct Backups: Decodable { var count: Int; var first: Date?; var last: Date? }
         enum CodingKeys: String, CodingKey {
             case mac = "for", at, mounted, freeGb, totalGb, health, tempC, mediaErrors
-            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, backups
+            case usedGb, wearPct, unsafeShutdowns, usbErrors, macConnected, writeMbs, hottestCDay, writtenGbDay, capGb, macDisconnected, backups
         }
     }
     struct Peer: Decodable { var name: String; var direct: Bool; var active: Bool; var relay: String }
@@ -178,6 +185,7 @@ enum Action {
     case terminal(command: String)          // in a Terminal window: a session, or output worth reading
     case run(String, command: String)       // by the app itself, with no window; the name is for the alert when it fails
     case curves(Machine)                    // the window, on that Mac's fan curve editor
+    case page(String)                       // the window, on the page of the Mac (or the Raspberry Pi) of that name
     case wake(String, command: String)      // sends the named Mac its wake packet, then asks after it as it wakes
     case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
     case window
@@ -304,6 +312,8 @@ struct Row {
     var action: Action?
     var children: [Row] = []
     var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
+    var warm: String?            // the part of the value in the level's colour, where only it is the warning (a hot CPU's temperature)
+    var more: String?            // what the value counts (Syncthing's failing folders): beside it in the window, in the menu's tooltip
 
     static let separator = Row(title: "", isSeparator: true)
     static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }
@@ -315,6 +325,12 @@ func gigabytes(_ gb: Double) -> String {
 
 func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
+}
+
+/// A cap as the menu names it: whole MB a second. qBittorrent keeps limits in KiB, so 5 MB/s comes back as 4,999,168
+/// bytes; a cap set elsewhere below 1 MB/s reads as its own speed.
+func capWords(_ bytesPerSecond: Double) -> String {
+    bytesPerSecond < 950_000 ? rate(bytesPerSecond) : "\(Int((bytesPerSecond / 1_000_000).rounded())) MB/s"
 }
 
 extension Status {
@@ -346,12 +362,23 @@ func megabytes(_ mb: Double) -> String {
     mb >= 1000 ? String(format: "%.1f GB", mb / 1024) : String(format: "%.0f MB", mb)
 }
 
-/// A length of time in its largest unit: "6 days", "12 min".
+/// A length of time in its largest unit up to days: "12 min", "5 hr", "34 days". Days from a day up, not weeks or
+/// months, since "1 month" says as little as "4 weeks" (2026-12-09: "make it all a little more quantitative").
 func span(_ seconds: Double) -> String {
+    if seconds >= 86400 {
+        let days = Int(seconds / 86400)
+        return days == 1 ? "1 day" : "\(days) days"
+    }
     let formatter = DateComponentsFormatter()
     formatter.unitsStyle = .short
     formatter.maximumUnitCount = 1
     return formatter.string(from: seconds) ?? ""
+}
+
+/// "34 min ago", "5 hr ago", "2 days ago", in `span`'s units; "just now" under a minute.
+func ago(_ date: Date, now: Date = Date()) -> String {
+    let seconds = now.timeIntervalSince(date)
+    return seconds < 60 ? "just now" : "\(span(seconds)) ago"
 }
 
 /// "daily 07:15" or "daily 9, 14, 19" for a schedule that runs every day at set times, from Claude's
@@ -410,7 +437,11 @@ func unread(_ title: String, _ error: String?) -> Row {
 }
 
 /// Something that needs attention: a row at the top of the menu and a count beside the icon.
-struct Problem { var subject: String; var detail: String; var level: Level }
+/// `more` names what the detail counts (Syncthing's failing folders): the menu shows it in the tooltip, as the detail
+/// alone fills the menu's width; the window and the iPhone show it beside the detail.
+struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
+    var whole: String { detail + (more.map { " · \($0)" } ?? "") }
+}
 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     var found: [Problem] = []
@@ -420,8 +451,12 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     if status.containers.state == "unknown" {
         found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") not answering", level: .bad))
     }
-    for folder in status.syncthing?.folders ?? [] where folder.failing {
-        found.append(Problem(subject: machine.name, detail: "Syncthing has errors in \(folder.name)", level: .warn))
+    // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
+    let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
+    // "Syncthing: 3 failing" fits the menu's width, with the names in its tooltip ("Syncthing errors in 3…" and
+    // "Syncthing: 1 failin…" with the names after it were cut).
+    if !failing.isEmpty {
+        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", ")))
     }
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
         found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
@@ -437,7 +472,8 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     }
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
-        found.append(Problem(subject: machine.name, detail: "last backup \(RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now))", level: .warn))
+        // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
+        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn))
     }
     return found
 }
@@ -452,9 +488,39 @@ func summary(_ status: Status) -> String {
     var parts: [String] = []
     if let battery = status.power.batteryPct { parts.append("\(Int(battery))%") }
     if let watts = status.power.onAdapter == false ? status.power.wattsLoad : status.power.wattsIn {
-        parts.append("\(Int(watts.rounded())) W")
+        parts.append(wattage(watts))
     }
     return parts.joined(separator: " · ")
+}
+
+/// "6.5 W" under 10 W, "24 W" from there: one form in the row and in its flyout, which said 7 W and 6.5 W (2026-12-09).
+func wattage(_ watts: Double) -> String {
+    watts < 9.95 ? String(format: "%.1f W", watts) : "\(Int(watts.rounded())) W"
+}
+
+/// "caffeinate", or "caffeinate +2", where the whole list has no room: it was cut in the menu and on the iPhone, and
+/// "Amphetamine and 2 more" still was (2026-12-09). The window, which has room, shows it whole.
+func holdersShort(_ awake: [String]) -> String {
+    awake.count > 1 ? "\(awake[0]) +\(awake.count - 1)" : awake.first ?? ""
+}
+
+/// Running down: on battery, not charging, at 20% or less. Worth a look on any Mac, not only one that is always on.
+func lowBattery(_ status: Status) -> Bool {
+    status.power.onAdapter == false && status.power.charging != true && (status.power.batteryPct ?? 100) <= 20
+}
+
+/// The glyph that says which number of `summary` is the battery: its charge, a bolt while charging, or a plug for a
+/// Mac without one.
+func powerSymbol(_ power: Status.Power) -> String {
+    guard let battery = power.batteryPct else { return "powerplug" }
+    if power.charging == true { return "battery.100percent.bolt" }
+    switch battery {
+    case 88...: return "battery.100percent"
+    case 63...: return "battery.75percent"
+    case 38...: return "battery.50percent"
+    case 13...: return "battery.25percent"
+    default: return "battery.0percent"
+    }
 }
 
 /// Syncthing in a few words: what is wrong, else what is left to fetch, else whether it can hear from the
@@ -464,12 +530,15 @@ func syncing(_ syncthing: Status.Syncthing) -> Row {
     let failing = folders.filter(\.failing), paused = folders.filter { $0.state == "paused" }
     let items = folders.reduce(0) { $0 + ($1.needItems ?? 0) }, bytes = folders.reduce(0) { $0 + ($1.needBytes ?? 0) }
     let connected = devices.filter(\.connected)
-    let state = !failing.isEmpty ? "errors in " + failing.map(\.name).joined(separator: ", ")
+    let state = failing.count > 1 ? "errors in \(failing.count) folders" : !failing.isEmpty ? "errors in " + failing[0].name
         : items > 0 ? "\(items) to sync" + (bytes >= 1_000_000 ? ", " + megabytes(bytes / 1_048_576) : "")
         : !paused.isEmpty ? "paused: " + paused.map(\.name).joined(separator: ", ")
         : connected.isEmpty ? nil : "up to date"
-    return Row(title: "Syncthing", value: [state, "\(connected.count) of \(devices.count) connected"].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
-               note: devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }.joined(separator: "\n"))
+    // The devices that are not connected, counted ("2 of 2 connected" after "up to date" was cut in the menu, 2026-12-09).
+    let offline = devices.count - connected.count
+    return Row(title: "Syncthing", value: [state, offline > 0 ? "\(offline) offline" : nil].compactMap { $0 }.joined(separator: " · "), level: failing.isEmpty ? nil : .warn,
+               note: ((failing.isEmpty ? [] : ["Errors in " + failing.map(\.name).joined(separator: ", ")])
+                      + devices.map { "\($0.name): \($0.connected ? "connected" : "not connected")" }).joined(separator: "\n"))
 }
 
 /// One Mac's readings in the groups the window lays out. The menu's flyout shows them as one list.
@@ -495,7 +564,7 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
         groups.now.append(Row(title: "Battery", value: "\(Int(battery))%\(how)"))
     }
     if let watts = power.onAdapter == false ? power.wattsLoad : power.wattsIn {
-        groups.now.append(Row(title: "Power", value: String(format: "%.1f W", watts)))
+        groups.now.append(Row(title: "Power", value: wattage(watts)))
     }
 
     // A hot CPU and nearly full memory are coloured where they stand; they pass by themselves and raise no warning.
@@ -503,10 +572,11 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
     let fastest = thermal.fansRpm?.max() ?? 0
     let hot = (thermal.cpuC ?? 0) >= 90
     let load = status.cpu?.usagePct.map { "\($0)%" }, heat = thermal.cpuC.map { "\(Int($0.rounded()))°" }
-    // The colour is about the temperature, so a hot CPU leads with it: the window sets the first figure large.
-    let cpu = ((hot ? [heat, load] : [load, heat]) + [fastest > 0 ? "fans \(Int(fastest)) rpm" : nil]).compactMap { $0 }
+    // The share first always, as on the iPhone; when hot, only the temperature is orange (chetan, 2026-12-09: a hot Mac
+    // said "107° · 99%" where the others said "75% · 88°").
+    let cpu = ([load, heat] + [fastest > 0 ? "fans \(Int(fastest)) rpm" : nil]).compactMap { $0 }
     if !cpu.isEmpty {
-        groups.now.append(Row(title: "CPU", value: cpu.joined(separator: " · "), level: hot ? .warn : nil))
+        groups.now.append(Row(title: "CPU", value: cpu.joined(separator: " · "), level: hot ? .warn : nil, warm: hot ? heat : nil))
     } else if thermal.state == "unknown" {
         groups.now.append(unread("CPU", thermal.error))
     }
@@ -527,7 +597,12 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
                                note: [network.kind, network.address].compactMap { $0 }.joined(separator: ", ")))
     }
     if let top = status.busiest.cpu {
-        groups.more.append(Row(title: "Busiest", value: "\(processName(top.name)), \(Int(top.pct.rounded()))% CPU"))
+        // The share first, so a long name is what gets cut; as a share of the whole Mac, as its CPU reading is, where its
+        // cores are known ("265% CPU" for a process on several cores read oddly beside a CPU at most 100%, 2026-12-09).
+        let cores = status.cpu?.coresPct?.count ?? 0
+        let share = cores > 0 ? top.pct / Double(cores) : top.pct
+        groups.more.append(Row(title: "Busiest", value: "\(Int(share.rounded()))% CPU · \(processName(top.name))",
+                               note: "\(processName(top.name)): \(Int(top.pct.rounded()))% of one core, as Activity Monitor counts" + (cores > 0 ? ", of \(cores) cores" : "")))
     } else if status.busiest.state == "unknown" {
         groups.more.append(unread("Busiest", status.busiest.error))
     }

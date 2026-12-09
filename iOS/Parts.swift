@@ -211,7 +211,7 @@ struct ProblemLabel: View {
     var problem: Problem
 
     var body: some View {
-        Label(problem.detail.prefix(1).uppercased() + problem.detail.dropFirst(),
+        Label(problem.whole.prefix(1).uppercased() + problem.whole.dropFirst(),
               systemImage: problem.level == .bad ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
             .font(.footnote.weight(.medium))
             .foregroundStyle(problem.level.color)

@@ -23,6 +23,10 @@
 #  - the firmware's other two flags are read wrong                       -> "pi: clock capped and soft limit now"
 #  - what the Pi is, its load, memory and Tailscale address go missing   -> "pi: what it is and runs"
 #  - a stopped service looks running, or a missing unit shows up         -> "pi: services, a missing unit left out"
+#  - a service's start or a timer's last run is misread                  -> same case: smbd since; "pi: a timer's last run, given as a date"
+#  - power dips in the kernel's log are miscounted or misdated           -> "pi: power dips in the log, the last one, where it starts"
+#  - an unconnected Mac's last connection is lost                        -> "drive: unmounted, blanks left out" (the last connected sample)
+#  - slowdowns and low power are not timed, or the day's peak is lost    -> "pi: a day's slowdown, low power and peak"
 #  - the CPU's busy share is never taken                                 -> "pi: CPU busy share after a round"
 #  - wear, the Mac's connection, the last day or the share's cap wrong   -> "drive: wear, connection, the last day, the cap"
 #  - a day-old sample counts in the last day                             -> same case: the older, hotter sample is left out
@@ -97,12 +101,28 @@ mkdir "$work/bin"
 cat > "$work/bin/systemctl" <<'EOF2'
 #!/bin/bash
 case "$2" in
-    smbd) printf 'LoadState=loaded\nActiveState=active\nSubState=running\n' ;;
-    broken) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\n' ;;
+    smbd) printf 'LoadState=loaded\nActiveState=active\nSubState=running\nActiveEnterTimestamp=@1765000000\n' ;;
+    # As systemd 252 answered on the Pi (2026-12-09): the last run, an hour ago, as a date in the local zone despite
+    # --timestamp=unix, and its monotonic twin as a span, not a number.
+    ticker.timer) printf 'LoadState=loaded\nActiveState=active\nSubState=waiting\nActiveEnterTimestamp=@1765000000\nLastTriggerUSec=%s\nLastTriggerUSecMonotonic=1month 4d 4h 34min 12.345678s\n' "$(date -d '-1 hour' '+%a %Y-%m-%d %H:%M:%S %Z')" ;;
+    broken) printf 'LoadState=loaded\nActiveState=failed\nSubState=failed\nActiveEnterTimestamp=\n' ;;
     *) printf 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n' ;;
 esac
 EOF2
 chmod +x "$work/bin/systemctl"
+# The journal of this start-up, kept in memory and short of its oldest lines, as on the Pi: the kernel's part (-k)
+# starts at its first power dip, of two; the whole journal starts earlier, with another unit's line.
+cat > "$work/journalctl" <<'EOF2'
+#!/bin/bash
+if [ "$1" = -k ]; then
+    printf '%s\n' "1765150000.250000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
+        "1765150004.000000 pi kernel: hwmon hwmon1: Voltage normalised" "1765200300.500000 pi kernel: hwmon hwmon1: Undervoltage detected!" \
+        "-- Boot 0123 --"
+else
+    printf '%s\n' "1765080000.000000 pi systemd-journald[200]: Runtime Journal is using 8.0M" "1765150000.250000 pi kernel: hwmon hwmon1: Undervoltage detected!"
+fi
+EOF2
+chmod +x "$work/journalctl"
 # Samba's settings with the share's cap, and Time Machine's record of two finished backups, readable without sudo.
 printf '[TimeMachine]\n   path = /srv/timemachine/backups\n   fruit:time machine max size = 440G\n' > "$work/smb.conf"
 mkdir -p "$work/backups/macone.sparsebundle"
@@ -122,7 +142,7 @@ start() {
     PATH="$work/bin:$PATH" python3 "$here/fleet-watch.py" --listen 127.0.0.1 --port 4789 --key-folder "$work/keys" --state-folder "$work/state" \
         --push-host http://127.0.0.1:4788 --mac-port 4787 --every 1 --misses 5 --tailscale "$work/tailscale" \
         --drive-samples "$work/samples.csv" --drive-for macone --vcgencmd "$work/vcgencmd" --share-config "$work/smb.conf" \
-        --backups "$work/backups" --services smbd,nowhere,broken 2>>"$work/log" &
+        --backups "$work/backups" --services smbd,nowhere,broken,ticker.timer --journalctl "$work/journalctl" 2>>"$work/log" &
     watcher=$!
     for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:4789/status && return; sleep 0.1; done
 }
@@ -157,20 +177,35 @@ check "backups: count, first and last" \
     '[ "$(has drive "{\"backups\": {\"count\": 2, \"first\": \"2026-12-08T19:38:31Z\", \"last\": \"2026-12-08T20:21:19Z\"}}")" = yes ]'
 echo "2026-12-08 14:44:46,no,,,0,0,,,,,,,,,no,0,0" >> "$work/samples.csv"
 check "drive: unmounted, blanks left out" \
-    '[ "$(has drive "{\"at\": \"${want%42:46Z}44:46Z\", \"mounted\": false, \"mac_connected\": false}" free_gb used_gb health temp_c wear_pct write_mbs)" = yes ]'
+    '[ "$(has drive "{\"at\": \"${want%42:46Z}44:46Z\", \"mounted\": false, \"mac_connected\": false, \"mac_disconnected\": \"${want%42:46Z}44:46Z\"}" free_gb used_gb health temp_c wear_pct write_mbs)" = yes ]'
 pi() { curl -s http://127.0.0.1:4789/status | python3 -c 'import json,sys; p=json.load(sys.stdin)["pi"]; print(" ".join(f"{k}={p[k]}" for k in sorted(p) if k.endswith(("_now", "_start"))), all(k in p for k in ("cores", "load", "memory_used_pct", "sd_free_gb", "sd_total_gb", "uptime_s")))'; }
 printf '#!/bin/bash\necho throttled=0x40001\n' > "$work/vcgencmd"; chmod +x "$work/vcgencmd"
+sleep 2.5       # rounds with power too low, not slowed down
 check "pi: under-voltage now, throttled since start-up" \
     '[ "$(pi)" = "freq_capped_now=False freq_capped_since_start=False soft_temp_limit_now=False soft_temp_limit_since_start=False throttled_now=False throttled_since_start=True under_voltage_now=True under_voltage_since_start=False True" ]'
 printf '#!/bin/bash\necho throttled=0x8000a\n' > "$work/vcgencmd"
+sleep 2.5       # rounds slowed down, power good
 check "pi: clock capped and soft limit now" \
     '[ "$(pi)" = "freq_capped_now=True freq_capped_since_start=False soft_temp_limit_now=True soft_temp_limit_since_start=True throttled_now=False throttled_since_start=False under_voltage_now=False under_voltage_since_start=False True" ]'
+check "pi: a day's slowdown, low power and peak" \
+    'curl -s http://127.0.0.1:4789/status | python3 -c "import calendar,json,sys,time; p=json.load(sys.stdin)[\"pi\"]; sys.exit(not (2 <= p[\"under_voltage_s_day\"] < p[\"watched_s\"] and 2 <= p[\"slowed_s_day\"] < p[\"watched_s\"] and (\"temp_c\" not in p or p[\"temp_max_c_day\"] >= p[\"temp_c\"] - 5) and 0 <= time.time() - calendar.timegm(time.strptime(p[\"watched_from\"], \"%Y-%m-%dT%H:%M:%SZ\")) <= p[\"watched_s\"] + 5))"'
+check "pi: power dips in the log, the last one, where it starts" \
+    '[ "$(has pi "{\"under_voltage_events\": 2, \"under_voltage_last\": \"2025-12-08T13:25:00Z\", \"under_voltage_counted_from\": \"2025-12-07T04:00:00Z\"}")" = yes ]'
 rm "$work/vcgencmd"
 check "pi: no firmware tool, power left out" '[ "$(pi)" = " True" ]'
 check "pi: what it is and runs" \
     'curl -s http://127.0.0.1:4789/status | python3 -c "import json,sys; p=json.load(sys.stdin)[\"pi\"]; sys.exit(not (all(p.get(k) for k in (\"os\", \"kernel\", \"arch\", \"hostname\", \"memory_total_gb\")) and len(p[\"loads\"]) == 3 and p[\"tailscale_ip\"] == \"127.0.0.1\" and p[\"tailscale_running\"] is True))"'
 check "pi: services, a missing unit left out" \
-    '[ "$(has pi "{\"services\": [{\"unit\": \"smbd\", \"active\": true, \"state\": \"running\"}, {\"unit\": \"broken\", \"active\": false, \"state\": \"failed\"}]}")" = yes ]'
+    'curl -s http://127.0.0.1:4789/status | python3 -c "
+import json, sys
+s = json.load(sys.stdin)[\"pi\"][\"services\"]
+want = [{\"unit\": \"smbd\", \"active\": True, \"state\": \"running\", \"since\": \"2025-12-06T05:46:40Z\"}, {\"unit\": \"broken\", \"active\": False, \"state\": \"failed\"}]
+sys.exit(not (s[:2] == want and s[2][\"unit\"] == \"ticker.timer\" and s[2][\"since\"] == \"2025-12-06T05:46:40Z\"))"'
+check "pi: a timer's last run, given as a date" \
+    'curl -s http://127.0.0.1:4789/status | python3 -c "
+import calendar, json, sys, time
+t = json.load(sys.stdin)[\"pi\"][\"services\"][2]
+sys.exit(not abs(calendar.timegm(time.strptime(t[\"last\"], \"%Y-%m-%dT%H:%M:%SZ\")) - (time.time() - 3600)) < 60)"'
 sleep 2.5
 check "pi: CPU busy share after a round" 'curl -s http://127.0.0.1:4789/status | python3 -c "import json,sys; c=json.load(sys.stdin)[\"pi\"].get(\"cpu_pct\"); sys.exit(not (c is not None and 0 <= c <= 100))"'
 check "a bad registration is refused" \
