@@ -132,6 +132,7 @@ extension Action {
         case .terminal: "terminal"
         case .run: "bolt"
         case .curves: "slider.horizontal.3"
+        case .page: "macwindow"
         case .wake: "sunrise"
         case .key: "key"
         case .window: "macwindow"
@@ -410,7 +411,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
                 let what = online == true ? "helper not answering" : online == false ? "offline" : "not answering"
                 let expected = machine.sleeps && online != true
                 if !expected {
-                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: reason)])
+                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: reason, action: .page(machine.name))])
                 }
                 macs += mine([Row(title: machine.name, value: what, dot: expected ? .off : .bad, note: reason,
                                   children: [wakeRow(machine, among: fetched)].compactMap { $0 } + reach(machine, online: online))])
@@ -421,7 +422,8 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
         }
 
         let found = problems(status, on: machine, now: now)
-        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level) })
+        // Each warning opens its Mac's page, where the reading or the container it is about is.
+        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(machine.name)) })
         if machine.ssh == nil, status.tailnet?.running == false {
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
                                 action: .terminal(command: onMac(machine, tailscaleUp)))])
@@ -537,11 +539,11 @@ func piRow(_ state: PiState, among fetched: [(Machine, Fetched)]) -> (row: Row, 
         let online = onTailnet(piName, among: fetched)
         let what = online == true ? "watcher not answering" : online == false ? "offline" : "not answering"
         let row = Row(title: title, value: what, dot: .bad, note: failure, children: piReach(online: online, answering: false))
-        return (mine([row])[0], mine([Row(title: title, value: what, level: .bad, dot: .bad, note: failure)]))
+        return (mine([row])[0], mine([Row(title: title, value: what, level: .bad, dot: .bad, note: failure, action: .page(piName))]))
     }
     guard let pi = state.pi else { return (Row(title: title, dot: .off), []) }
     let value = [state.drive?.writing == nil ? nil : "backing up", pi.tempC.map { "\(Int($0.rounded())) °C" }].compactMap { $0 }.joined(separator: " · ")
-    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level) }
+    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(piName)) }
     return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state, among: fetched))])[0], mine(alerts))
 }
 
@@ -609,6 +611,7 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .terminal(let command): "  →  Terminal: \(command)"
         case .run(_, let command), .wake(_, let command): "  →  runs: \(command)"
         case .curves(let machine): "  →  opens \(machine.name)'s fan curve editor"
+        case .page(let name): "  →  opens \(name)'s page in the window"
         case .window: "  →  opens the window"
         case .key: "  →  runs: \(keyCommand)\n      then copies the key"
         case .login: "  →  turns opening at login on or off"
@@ -877,6 +880,8 @@ func carryOut(_ action: Action) {
     case .curves(let machine):
         shown.curves = machine.name
         openWindow(.machine(machine.name))
+    case .page(let name):
+        openWindow(Page(named: name) ?? .overview)
     case .terminal(let command):
         // Opening a .command file runs it in a Terminal window, without asking for permission to control Terminal.
         let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.chetangoel.fleet")
