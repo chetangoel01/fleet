@@ -447,10 +447,9 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     }
     // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
     let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
-    if failing.count == 1 {
-        found.append(Problem(subject: machine.name, detail: "Syncthing errors in \(failing[0])", level: .warn))
-    } else if failing.count > 1 {
-        found.append(Problem(subject: machine.name, detail: "Syncthing errors in \(failing.count) folders: " + failing.joined(separator: ", "), level: .warn))
+    // "Syncthing: 3 failing" fits the menu's width; the names follow, whole in the tooltip ("Syncthing errors in 3…" was cut).
+    if !failing.isEmpty {
+        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing · " + failing.joined(separator: ", "), level: .warn))
     }
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
         found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
