@@ -516,8 +516,21 @@ func downloadCommand(_ target: String) -> (() -> Bool)? {
         let ids = torrents.compactMap { $0["hash"] as? String }.filter { [40, 64].contains($0.count) && $0.allSatisfy(\.isHexDigit) }
         guard !ids.isEmpty else { return true }     // nothing unfinished, so nothing to do
         // qBittorrent 5 calls them stop and start, 4 only pause and resume: the first that is taken counts.
-        return qbittorrentPost(pause ? ["torrents/stop", "torrents/pause"] : ["torrents/start", "torrents/resume"],
-                               "hashes=" + ids.joined(separator: "|"))
+        guard qbittorrentPost(pause ? ["torrents/stop", "torrents/pause"] : ["torrents/start", "torrents/resume"],
+                              "hashes=" + ids.joined(separator: "|")) else { return false }
+        // qBittorrent lists a stop or a start only at its next refresh, about a second later (1.25 s on m1-server,
+        // 2026-12-10), and the apps ask for the status as soon as this answers: answered at once, that status still
+        // said running after Pause All, and the 5-second snapshot kept saying it, so the button turned back. So the
+        // answer waits until qBittorrent lists the change, for up to 4 seconds; one that never shows (an error that a
+        // stop does not clear) only makes it slower.
+        let sent = Set(ids)
+        for _ in 0..<16 {
+            usleep(250_000)
+            guard let now = try? askQBittorrent().torrents else { break }
+            let ours = now.filter { sent.contains($0["hash"] as? String ?? "") }
+            if ours.allSatisfy({ (downloadState($0["state"] as? String) == "paused") == pause }) { break }
+        }
+        return true
     }
 }
 

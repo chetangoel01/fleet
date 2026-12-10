@@ -36,7 +36,9 @@
 # The downloads commands run in a stand-in for qBittorrent's container, which only writes down what it was sent.
 # How they could fail, each checked below: taken without the key; a cap not on the helper's list, or a limit of the
 # caller's own, reaching qBittorrent; a cap sent in the wrong unit; pause or resume reaching a download that is
-# finished, or an id qBittorrent did not give; qBittorrent 4, which has no stop or start, left paused or running.
+# finished, or an id qBittorrent did not give; qBittorrent 4, which has no stop or start, left paused or running;
+# pause or resume answering before qBittorrent lists the change (it does at its next refresh, which the stand-in
+# makes a second later), so that the status the apps ask for next still says what was so before.
 #
 # The wake command sends its packet to this Mac's own network, on a port of the check's own and for a hardware
 # address no machine has, from a list of Macs that is the check's own: Fleet's is not read. How it could fail, each
@@ -59,7 +61,7 @@ qbt=$dir/qbittorrent
 # qBittorrent's container. Those it answers as qBittorrent would from inside it, and writes each form posted to
 # qBittorrent's interface in $qbt; with $qbt.old there it is qBittorrent 4, which has no stop or start.
 /usr/bin/python3 -I - $sock $log $qbt <<'PY' &
-import json, os, socketserver, sys
+import json, os, socketserver, sys, time
 LIST = [{"Id": "aa11", "Names": ["/web"], "State": "exited", "Status": "Exited (1) 2 hours ago", "Ports": []},
         {"Id": "bb22", "Names": ["/db_1"], "State": "running", "Status": "Up 3 days", "Ports": [{"PublicPort": 5432}]},
         {"Id": "cc33", "Names": ["/qbittorrent"], "State": "running", "Status": "Up 3 days", "Ports": []}]
@@ -71,6 +73,8 @@ QBT = {"torrents": [
     {"hash": "c|d&limit=0", "name": "Odd", "progress": 0.5, "dlspeed": 0, "eta": 8640000, "state": "queuedDL", "category": ""},
     {"hash": "e" * 40, "name": "Probe", "progress": 0.01, "dlspeed": 0, "eta": 8640000, "state": "downloading", "category": "selector-probe"}],
     "transfer": {"dl_info_speed": 2100000, "dl_rate_limit": 4999168}}
+# A stop or start shows in the list only a second later, as qBittorrent shows it at its next refresh.
+LATER = []
 EXECS, EXITS = {}, {}
 class H(socketserver.StreamRequestHandler):
     def reply(self, status, body=b""):
@@ -89,6 +93,10 @@ class H(socketserver.StreamRequestHandler):
         elif method == "POST" and part[1] == "exec" and part[-1] == "start":
             cmd, out, code = EXECS[part[2]], b"", 0
             if cmd[:2] == ["sh", "-c"] and "/torrents/info" in cmd[2]:
+                for when, ids, state in [later for later in LATER if later[0] <= time.time()]:
+                    LATER.remove((when, ids, state))
+                    for torrent in QBT["torrents"]:
+                        if torrent["hash"] in ids: torrent["state"] = state
                 # Asked for anything but the unfinished ones, it gives a finished one too, which no command may reach.
                 done = [] if "filter=downloading" in cmd[2] else [{"hash": "d" * 40, "name": "Done", "progress": 1, "state": "stoppedUP"}]
                 out = json.dumps(dict(QBT, torrents=QBT["torrents"] + done)).encode()
@@ -97,7 +105,10 @@ class H(socketserver.StreamRequestHandler):
                 if api in ("torrents/stop", "torrents/start") and os.path.exists(sys.argv[3] + ".old"):
                     code = 1        # wget, given a 404
                 else:
-                    open(sys.argv[3], "a").write(api + " " + cmd[cmd.index("--post-data") + 1] + "\n")
+                    form = cmd[cmd.index("--post-data") + 1]
+                    open(sys.argv[3], "a").write(api + " " + form + "\n")
+                    states = {"torrents/stop": "stoppedDL", "torrents/pause": "pausedDL", "torrents/start": "downloading", "torrents/resume": "downloading"}
+                    if api in states: LATER.append((time.time() + 1, form.split("=", 1)[1].split("|"), states[api]))
             else:
                 code = 127
             EXITS[part[2]] = code
@@ -227,6 +238,9 @@ check "downloads: a cap not on the list or not written plainly, a limit of the c
 check "downloads: a cap from the list reaches qBittorrent in bytes a second, and 0 lifts it" "$(send $url/downloads/cap/5) $(send $url/downloads/cap/0) $(posted)" "200 200 transfer/setDownloadLimit limit=5000000 transfer/setDownloadLimit limit=0"
 rm -f $qbt
 check "downloads: pause and resume reach only unfinished downloads, by qBittorrent's ids, and an id that is none is left out" "$(send $url/downloads/pause) $(send $url/downloads/resume) $(posted)" "200 200 torrents/stop hashes=$a40|$b64 torrents/start hashes=$a40|$b64"
+# What the apps show next: they ask for the status as soon as the command answers.
+ours() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(",".join(i["state"] for i in json.load(sys.stdin)["downloads"]["items"] if i["name"] in ("Some.Movie", "Some.Show")))'; }
+check "downloads: the status asked as pause or resume answers already shows the change, which qBittorrent lists a second later" "$(send $url/downloads/pause) $(ours) $(send $url/downloads/resume) $(ours)" "200 paused,paused 200 downloading,downloading"
 rm -f $qbt; touch $qbt.old
 check "downloads: qBittorrent 4, which has no stop or start, is sent pause and resume" "$(send $url/downloads/pause) $(send $url/downloads/resume) $(posted)" "200 200 torrents/pause hashes=$a40|$b64 torrents/resume hashes=$a40|$b64"
 
