@@ -171,6 +171,9 @@ final class Store {
     /// The Pi's own health, as it last told it, and whether it answered the last time it was asked.
     private(set) var pi: Status.Pi?
     private(set) var piAnswering = true
+    /// Whether this iPhone has a Pi (one an earlier answer showed to be the watcher) that has not answered since the
+    /// app opened: its card's place is held, as a Mac's is, so the first screen has a card for every machine.
+    var piUnheard: Bool { pi == nil && saved.contains { $0.watcher == true } }
     /// The Macs the watcher watches for this iPhone's notifications, as it last told them.
     private(set) var piWatching: [String]?
 

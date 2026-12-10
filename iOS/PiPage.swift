@@ -108,6 +108,46 @@ struct PiCard: View {
     }
 }
 
+/// The Pi's card until its watcher first answers, as a Mac's card is until its first answer: its picture and name over
+/// grey bars in the shape of its readings, or, once the watcher has not answered, "Not answering" with the picture
+/// greyed. Without it the first screen opened with a card for each Mac and none for the Pi, which arrived a moment
+/// later ("3 ghost rows not 4", Chetan, 2026-12-10).
+struct PiPlaceholder: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let off = !store.piAnswering
+        HStack(spacing: 14) {
+            PiPicture(width: 124, off: off)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Raspberry Pi").font(.title3.weight(.semibold)).foregroundStyle(off ? .secondary : .primary).lineLimit(1)
+                    if off {
+                        Text("Not answering").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Label("Pi 4 · Power good", systemImage: "bolt").font(.footnote).redacted(reason: .placeholder)
+                    }
+                }
+                if !off {
+                    HStack(spacing: 0) {
+                        Reading(value: "00%", title: "CPU")
+                        Reading(value: "00%", title: "Memory")
+                        Reading(value: "000 GB", title: "Free")
+                    }
+                    .redacted(reason: .placeholder)
+                }
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
+        .padding(.vertical, 14)
+        .animation(.easeOut(duration: 0.25), value: off)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface()
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The Pi's page, laid out like a Mac's: its picture over its model, operating system and uptime, and its warnings;
 /// then its readings as rows, its storage, Time Machine on its drive, the network, its services and what it runs.
 struct PiPage: View {
