@@ -1032,6 +1032,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fleet.changed = { [weak self] in self?.show() }
         fleet.refresh()
         let arguments = CommandLine.arguments
+        // "--recheck SECONDS" asks again that often instead of every 30 minutes, for checking the re-check.
+        recheck(every: arguments.firstIndex(of: "--recheck").flatMap { arguments.dropFirst($0 + 1).first }.flatMap { Double($0) } ?? 30 * 60)
         // "--dark" draws the window and the menu dark whatever the Mac's own setting, for checking them in Dark Mode;
         // macOS 27 ignores -AppleInterfaceStyle on the command line.
         if arguments.contains("--dark") {
@@ -1049,6 +1051,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         fleet.refresh()
+    }
+
+    /// Asks every Mac again every 30 minutes, as opening the menu does (chosen by Chetan on 2026-12-10), unless the
+    /// menu or the window asked in the last minute. Until then Fleet asked only when opened, and on mini and
+    /// m1-server, which are seldom opened, the hardware addresses it keeps for Wake went stale: m1-server's helper
+    /// went on offering to wake m5-macbook on m1-server's network after m5-macbook had moved to mini's. The wait
+    /// does not run while the Mac sleeps.
+    private func recheck(every seconds: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            fleet.refresh(unlessWithin: min(60, seconds / 2))
+            self?.recheck(every: seconds)
+        }
     }
 
     /// Opening the app while it is running (from Finder, Spotlight or `open`) shows its window.
