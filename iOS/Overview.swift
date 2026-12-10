@@ -104,9 +104,13 @@ struct Overview: View {
                                 }
                             }
                             .accessibilityIdentifier("Raspberry Pi")
+                            .transition(.opacity)
+                    } else if store.piUnheard {
+                        PiPlaceholder().transition(.opacity)
                     }
                 }
                 .animation(.smooth(duration: 0.25), value: macs.map(\.id))
+                .animation(.smooth(duration: 0.25), value: store.pi == nil)
                 Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
