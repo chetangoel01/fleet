@@ -61,6 +61,7 @@ struct Saved: Codable, Hashable, Identifiable {
     var model: String?          // its model code from that answer, so a Mac that has stopped keeps its picture
     var change: Change?         // a restart or sleep sent from this iPhone, until the Mac shows how it went
     var watcher: Bool?          // the Raspberry Pi's watcher, added like a Mac: shown as its panel, not as a card
+    var subnet: String?         // the network it was on in that answer, the only one a wake packet for it can reach
     var id: String { name }
 
     /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
@@ -272,6 +273,7 @@ final class Store {
                         saved[index].title = status.host
                         saved[index].seen = status.time ?? Date()
                         saved[index].model = status.hardware?.model
+                        if let subnet = status.network?.subnet { saved[index].subnet = subnet }
                     }
                 } else if case .watcher = answer, let index = saved.firstIndex(where: { $0.name == name }) {
                     saved[index].watcher = true
@@ -350,9 +352,16 @@ final class Store {
     }
 
     /// The Mac that can wake another: one that answers, takes this iPhone's key, and is on the network the other
-    /// was last on. Only from there does the wake packet arrive.
+    /// was last on. Only from there does the wake packet arrive. A Mac lists those its own Fleet app last saw on its
+    /// network, and that app looks only when it is opened: on 2026-12-10 m1-server, whose Fleet had last seen
+    /// m5-macbook on m1-server's network, still listed it while m5-macbook was on mini's, so its packets went where
+    /// m5-macbook was not. Where this iPhone has had an answer from the other since, the network in that
+    /// answer has the last word.
     func waker(of mac: Mac) -> Mac? {
-        macs.first { $0.status?.wakes?.contains(mac.machine.name) == true && commands($0) }
+        macs.first { waker in
+            waker.status?.wakes?.contains(mac.machine.name) == true && commands(waker)
+                && (mac.saved.subnet == nil || waker.status?.network?.subnet == mac.saved.subnet)
+        }
     }
 
     /// Has another Mac send a sleeping one its wake packet, then asks the sleeper until it answers, for a minute:
