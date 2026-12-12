@@ -220,6 +220,10 @@ enum Silence: Equatable {
     /// that is up with its helper down.
     func expected(sleeps: Bool) -> Bool { isCutOff || (sleeps && self != .serviceDown) }
 
+    /// Shorter still, for a card too narrow for `word`: "helper down" (m1-server's card a third of a 940-point window
+    /// had room for its name alone beside "helper not answering", 2026-12-12).
+    func shortWord(_ service: String) -> String { self == .serviceDown ? "\(service) down" : word(service) }
+
     /// Short, for the menu's value and a card: "helper not answering", "offline", "out of reach".
     func word(_ service: String) -> String {
         switch self {
@@ -232,8 +236,14 @@ enum Silence: Equatable {
         }
     }
 
-    /// The same as a sentence, for a tooltip and the page of a machine that does not answer.
+    /// The same as a sentence, for a tooltip and the page of a machine that does not answer. A name that starts with "the"
+    /// ("the Raspberry Pi") gets its capital where it starts the sentence.
     func sentence(_ name: String, _ service: String) -> String {
+        let said = said(name, service)
+        return said.hasPrefix("the ") ? "T" + said.dropFirst() : said
+    }
+
+    private func said(_ name: String, _ service: String) -> String {
         switch self {
         case .cutOff(let here): "\(here.sentence), so Fleet cannot reach \(name) from here."
         case .serviceDown: "\(name) is online on the tailnet, but its \(service) is not answering."
@@ -761,7 +771,7 @@ func piRow(_ state: PiState) -> (row: Row, alerts: [Row]) {
         // As for a Mac: online on the tailnet and silent is a watcher that is down, not a Pi that is off; and with this Mac
         // off the tailnet, no warning of its own.
         let what = state.why.word("watcher")
-        let note = state.why.sentence(title, "watcher") + "\n" + failure
+        let note = state.why.sentence("the Raspberry Pi", "watcher") + "\n" + failure
         let row = Row(title: title, value: what, dot: state.level, note: note, children: piReach(state.why))
         return (mine([row])[0], state.why.isCutOff ? [] : mine([Row(title: title, value: what, level: .bad, dot: .bad, note: note, action: .page(piName))]))
     }

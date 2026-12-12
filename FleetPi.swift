@@ -194,7 +194,7 @@ struct PiPage: View {
                     Text("Raspberry Pi").font(.title2.weight(.semibold))
                 }
             } description: {
-                Text(state.failure == nil ? "" : state.why.sentence("The Raspberry Pi", "watcher"))
+                Text(state.failure == nil ? "" : state.why.sentence("the Raspberry Pi", "watcher"))
             } actions: {
                 if state.failure != nil {
                     ForEach(piReach(state.why), id: \.title) { Act(row: $0) }

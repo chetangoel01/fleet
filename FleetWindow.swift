@@ -302,7 +302,7 @@ struct Overview: View {
                 // The Pi across the width under the Macs, once it has answered or failed to: it is not one of them.
                 if let pi = fleet.pi, pi.answer != nil || pi.failure != nil {
                     Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12))
-                        .help(pi.failure.map { pi.why.sentence("The Raspberry Pi", "watcher") + "\n" + $0 } ?? "")
+                        .help(pi.failure.map { pi.why.sentence("the Raspberry Pi", "watcher") + "\n" + $0 } ?? "")
                 }
             }
             // What runs across the Macs, from the same rows as the menu: every container, and downloads while there are any.
@@ -355,6 +355,7 @@ struct Card: View {
                 ViewThatFits(in: .horizontal) {
                     header(watts: true)
                     header(watts: false)
+                    header(watts: false, short: true)
                     header(watts: false, silence: false)
                 }
             }
@@ -396,9 +397,9 @@ struct Card: View {
     }
 
     /// The name, then battery and power with the glyph that says which number is the battery, as on the iPhone;
-    /// orange while it runs down. Without `watts`, a Mac with a battery shows only its charge. Without `silence`, a Mac
-    /// that does not answer does not say so here.
-    private func header(watts: Bool, silence: Bool = true) -> some View {
+    /// orange while it runs down. Without `watts`, a Mac with a battery shows only its charge. With `short`, a Mac that does
+    /// not answer says why in fewer words ("helper down"); without `silence`, not at all.
+    private func header(watts: Bool, silence: Bool = true, short: Bool = false) -> some View {
         HStack(spacing: 6) {
             Text(mac.machine.name).font(.headline).lineLimit(1)
             Spacer(minLength: 8)
@@ -412,7 +413,7 @@ struct Card: View {
                 .lineLimit(1)
                 .fixedSize()
             } else {
-                Text(mac.failure == nil || !silence ? "" : mac.why.word("helper")).foregroundStyle(.secondary).fixedSize()
+                Text(mac.failure == nil || !silence ? "" : short ? mac.why.shortWord("helper") : mac.why.word("helper")).foregroundStyle(.secondary).fixedSize()
             }
         }
     }
@@ -646,7 +647,9 @@ struct CutOffBanner: View {
             Spacer(minLength: 12)
             if row.action != nil { Act(row: Row(title: row.title, note: row.note, action: row.action)) }
         }
-        .tile()
+        // A tile tinted red, the one on the page: it is about this Mac, and outranks any warning under it.
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
         .help(row.note ?? "")
     }
 }
