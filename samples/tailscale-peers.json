@@ -1,0 +1,14 @@
+{
+  "Version": "1.92.3",
+  "BackendState": "Running",
+  "Self": {"HostName": "mini", "DNSName": "mini.tail1234.ts.net.", "Online": true},
+  "Health": [],
+  "Peer": {
+    "nodekey:01": {"HostName": "m1-server", "DNSName": "m1-server.tail1234.ts.net.", "Online": true, "Expired": false},
+    "nodekey:02": {"HostName": "m5-macbook", "DNSName": "m5-macbook.tail1234.ts.net.", "Online": false, "Expired": false,
+                   "LastSeen": "2026-12-12T16:10:05.123456789Z"},
+    "nodekey:03": {"HostName": "raspberrypi", "DNSName": "raspberrypi.tail1234.ts.net.", "Online": false, "Expired": true,
+                   "LastSeen": "2026-12-11T09:02:44Z"},
+    "nodekey:04": {"HostName": "localhost", "DNSName": "iphone-17-pro.tail1234.ts.net.", "Online": true, "Expired": false}
+  }
+}

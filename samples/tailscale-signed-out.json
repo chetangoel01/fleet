@@ -1,0 +1,8 @@
+{
+  "Version": "1.92.3",
+  "BackendState": "NeedsLogin",
+  "AuthURL": "",
+  "Self": {"HostName": "mini", "DNSName": "", "Online": false},
+  "Health": ["You are logged out. The last login error was: node key expired"],
+  "Peer": null
+}

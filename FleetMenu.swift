@@ -1,10 +1,10 @@
 // Fleet's menu bar item: one icon, and a menu that shows how each Mac is doing. The window
 // (FleetWindow.swift) shows the same answers with more room.
 //
-// It keeps no timers. A status is fetched from each Mac's helper (fleetd) when the app
-// starts, each time the menu opens, and when the window opens or comes to the front, so
-// with both closed it does nothing. The menu opens at once on the last readings and fills
-// in as the answers land.
+// It keeps no timers. A status is fetched from each Mac's helper (fleetd), and this Mac's
+// Tailscale is asked whether this Mac is on the tailnet, when the app starts, each time the
+// menu opens, and when the window opens or comes to the front, so with both closed it does
+// nothing. The menu opens at once on the last readings and fills in as the answers land.
 //
 //   Fleet.app/Contents/MacOS/Fleet                  run in the menu bar
 //   Fleet.app/Contents/MacOS/Fleet --dump           print the menu as text, and its width, and exit
@@ -13,6 +13,9 @@
 //   Fleet.app/Contents/MacOS/Fleet --status FILE    with any of the above: show one saved status in place of the three Macs
 //   Fleet.app/Contents/MacOS/Fleet --pi FILE        with any of the above: show one saved answer of the Raspberry Pi's watcher
 //   Fleet.app/Contents/MacOS/Fleet --dark           with --open or --window: draw them dark, whatever the Mac's setting
+//   Fleet.app/Contents/MacOS/Fleet --tailnet FILE   with any of the above: read a saved `tailscale status --json` as this Mac's
+//                                                   Tailscale; a FILE that is not there is a Tailscale that does not run, and
+//                                                   "offline" a Mac with no network
 
 import AppKit
 import Observation
@@ -42,8 +45,9 @@ var machines: [Machine] = {
     }
 }()
 
-/// This Mac's Tailscale's list when the app started, for the Macs and the Pi alike.
-let launchAddresses = tailnetAddresses()
+/// What this Mac's Tailscale said when the app started, and each device's address in it, for the Macs and the Pi alike.
+let launchTailnet = readTailnet(saved: savedTailnet)
+let launchAddresses = launchTailnet.addresses
 
 /// The Raspberry Pi beside m1-server, by its name on the tailnet and in `~/.ssh/config`. Its watcher
 /// (pi/fleet-watch.py) answers on the port the other Macs' helpers do, on its Tailscale address only, with the Pi's own
@@ -69,9 +73,6 @@ var watcherURL: URL? = {
     return URL(string: "http://\(launchAddresses[piName] ?? piName):4791/status")
 }()
 
-/// Whether any Mac, or the Pi, is still asked by name, because Tailscale did not list it when last asked.
-var askingByName: Bool { machines.contains { $0.ssh != nil && $0.url.host == $0.name } || watcherURL?.host == piName }
-
 /// Points each Mac asked by name, and the Pi, at the address Tailscale now lists for it. Says whether one changed.
 func readdress(from addresses: [String: String]) -> Bool {
     var changed = false
@@ -87,14 +88,71 @@ func readdress(from addresses: [String: String]) -> Bool {
     return changed
 }
 
-/// Each tailnet device's Tailscale address by the first part of its name, from Tailscale's own tool on this Mac.
-/// Read at launch, and again on each refresh while a Mac is missing from it (Tailscale off, not installed, or not
-/// yet running: at login on mini on 2026-12-04 the app started 7 seconds after Tailscale, found no Macs, and showed
-/// the other two as not answering for four days). A Mac missing from it is asked by name.
-nonisolated func tailnetAddresses() -> [String: String] {
-    // The app on m5-macbook, Homebrew's tool on m1-server and mini.
+// MARK: This Mac on the tailnet
+
+/// What this Mac's own Tailscale says: whether this Mac is on the tailnet at all, and what the tailnet says of each other
+/// device. Read when the app starts and again each time the Macs are asked (`Fleet.refresh`), so that a Mac that does
+/// not answer can be told apart from this Mac being off the tailnet. Until 0.4.6 it was read only while a Mac was missing
+/// from it, and with Tailscale off on this Mac every other Mac read "not answering" and warned (Chetan, 2026-12-12).
+nonisolated struct Tailnet: Sendable {
+    /// This Mac's own side of it.
+    nonisolated enum Here: Sendable, Equatable {
+        case connected      // running, and in touch with Tailscale's servers
+        case noNetwork      // no network at all: Wi-Fi off and no cable
+        case absent         // no Tailscale on this Mac
+        case notRunning     // its tool reached no Tailscale: the app quit, or its daemon not running
+        case stopped        // switched off ("Stopped")
+        case signedOut      // waiting for a sign-in, or for an admin to approve this Mac
+        case starting       // on its way up
+        case disconnected   // running, and out of touch with Tailscale's servers
+        case unknown        // its tool did not answer within 3 seconds, or said something unreadable
+
+        /// Off the tailnet for certain: nothing here reaches another device through it.
+        var off: Bool { [.noNetwork, .absent, .stopped, .signedOut].contains(self) }
+        /// Perhaps off: Tailscale could not be asked, is still starting, or is out of touch with its servers, any of
+        /// which may leave the tunnel up. Counted as off only while no other machine answers and one does not.
+        var maybeOff: Bool { [.notRunning, .starting, .disconnected].contains(self) }
+    }
+
+    nonisolated struct Peer: Sendable {
+        var online: Bool        // in touch with Tailscale's servers
+        var expired: Bool       // its key expired: it must sign in again
+        var lastSeen: Date?     // while offline, when Tailscale's servers last heard from it
+        var address: String?    // its Tailscale IPv4 address
+    }
+
+    var here: Here
+    var peers: [String: Peer] = [:]     // by the first part of its DNS name, and by its host name, in lower case
+    var health: [String] = []          // Tailscale's own words for what is wrong, if anything
+
+    /// Each device's Tailscale address by its name.
+    var addresses: [String: String] { peers.compactMapValues(\.address) }
+}
+
+/// `--tailnet FILE`: a saved answer of Tailscale's in place of this Mac's own (see the top of this file).
+let savedTailnet: String? = CommandLine.arguments.firstIndex(of: "--tailnet").flatMap { CommandLine.arguments.dropFirst($0 + 1).first }
+
+/// Whether this Mac's Tailscale is asked at all: not while a saved status stands in for the Macs (`--status FILE`,
+/// `--dump FILE`), whose own `tailnet` then says whether Tailscale is off, unless `--tailnet` gives a saved answer too.
+let readsTailnet: Bool = {
+    let arguments = CommandLine.arguments
+    if savedTailnet != nil { return true }
+    if arguments.contains("--status") { return false }
+    if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return false }
+    return true
+}()
+
+/// What this Mac's Tailscale says, from Tailscale's own tool: the app's on m5-macbook, Homebrew's on m1-server and mini.
+/// At login on mini on 2026-12-04 the app started 7 seconds after Tailscale and found no Macs in it; a Mac missing from it
+/// is asked by name until it is listed.
+nonisolated func readTailnet(saved: String? = nil) -> Tailnet {
+    if saved == "offline" || (saved == nil && !hasNetwork()) { return Tailnet(here: .noNetwork) }
+    if let saved {
+        guard let data = FileManager.default.contents(atPath: saved) else { return Tailnet(here: .notRunning) }
+        return parseTailnet(data) ?? Tailnet(here: .unknown)
+    }
     guard let tool = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale"]
-        .first(where: FileManager.default.isExecutableFile(atPath:)) else { return [:] }
+        .first(where: FileManager.default.isExecutableFile(atPath:)) else { return Tailnet(here: .absent) }
     let process = Process(), output = Pipe()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = ["status", "--json"]
@@ -102,19 +160,149 @@ nonisolated func tailnetAddresses() -> [String: String] {
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
-    guard (try? process.run()) != nil else { return [:] }
+    guard (try? process.run()) != nil else { return Tailnet(here: .unknown) }
     // A Tailscale that does not answer must not hold up the menu: after 3 seconds the Macs are asked by name.
     DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if process.isRunning { process.terminate() } }
     let data = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    let peers = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["Peer"] as? [String: [String: Any]] ?? [:]
-    var addresses: [String: String] = [:]
-    for peer in peers.values {
-        guard let name = (peer["DNSName"] as? String)?.split(separator: ".").first,
-              let address = (peer["TailscaleIPs"] as? [String])?.first(where: { $0.contains(".") }) else { continue }
-        addresses[String(name)] = address
+    if let read = parseTailnet(data) { return read }
+    // With --json the tool prints its status whatever the state, so a refusal is a Tailscale it could not reach.
+    return Tailnet(here: process.terminationReason == .exit && process.terminationStatus != 0 ? .notRunning : .unknown)
+}
+
+/// Whether this Mac has a network: macOS keeps a global route while any connection has one.
+nonisolated func hasNetwork() -> Bool {
+    ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"].contains { SCDynamicStoreCopyValue(nil, $0 as CFString) != nil }
+}
+
+/// `tailscale status --json`: BackendState for this Mac, Self.Online for whether it is in touch with Tailscale's servers,
+/// and each peer's name, address, Online, Expired and LastSeen.
+nonisolated func parseTailnet(_ data: Data) -> Tailnet? {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let state = root["BackendState"] as? String else { return nil }
+    let here: Tailnet.Here = switch state {
+    case "Running": ((root["Self"] as? [String: Any])?["Online"] as? Bool) == false ? .disconnected : .connected
+    case "Stopped": .stopped
+    case "NeedsLogin", "NeedsMachineAuth": .signedOut
+    case "Starting", "NoState": .starting
+    default: .unknown
     }
-    return addresses
+    var peers: [String: Tailnet.Peer] = [:]
+    for peer in ((root["Peer"] as? [String: [String: Any]]) ?? [:]).values {
+        let found = Tailnet.Peer(online: peer["Online"] as? Bool == true, expired: peer["Expired"] as? Bool == true,
+                                 lastSeen: (peer["LastSeen"] as? String).flatMap(tailscaleTime),
+                                 address: (peer["TailscaleIPs"] as? [String])?.first { $0.contains(".") })
+        let label = (peer["DNSName"] as? String)?.split(separator: ".").first.map(String.init)
+        let host = (peer["HostName"] as? String).flatMap { $0 == "localhost" ? nil : $0 }
+        for name in [label, host].compactMap({ $0?.lowercased() }) where peers[name] == nil { peers[name] = found }
+    }
+    return Tailnet(here: here, peers: peers, health: root["Health"] as? [String] ?? [])
+}
+
+/// A time as Tailscale writes it, RFC 3339 with up to nine digits of a second, which ISO8601DateFormatter does not read:
+/// the fraction goes. Go's zero time, for never, is nil.
+nonisolated func tailscaleTime(_ text: String) -> Date? {
+    guard let time = ISO8601DateFormatter().date(from: text.replacing(/\.\d+/, with: "")), time.timeIntervalSince1970 > 0 else { return nil }
+    return time
+}
+
+/// Why another Mac, or the Pi, does not answer, as far as this Mac's Tailscale can tell.
+enum Silence: Equatable {
+    case cutOff(Tailnet.Here)   // this Mac is off the tailnet: nothing can be said of the other machine
+    case serviceDown            // online on the tailnet: the machine is up, and its helper or watcher is not
+    case offline(since: Date?)  // the tailnet lists it offline: asleep, off, or its own Tailscale off
+    case expired                // its Tailscale key expired
+    case missing                // not on this Mac's tailnet at all
+    case unknown                // this Mac's Tailscale could not say
+
+    var isCutOff: Bool { if case .cutOff = self { true } else { false } }
+
+    /// Whether it is no warning: this Mac off the tailnet, or a Mac that is often asleep or away gone quiet, but not one
+    /// that is up with its helper down.
+    func expected(sleeps: Bool) -> Bool { isCutOff || (sleeps && self != .serviceDown) }
+
+    /// Shorter still, for a card too narrow for `word`: "helper down" (m1-server's card a third of a 940-point window
+    /// had room for its name alone beside "helper not answering", 2026-12-12).
+    func shortWord(_ service: String) -> String { self == .serviceDown ? "\(service) down" : word(service) }
+
+    /// Short, for the menu's value and a card: "helper not answering", "offline", "out of reach".
+    func word(_ service: String) -> String {
+        switch self {
+        case .cutOff: "out of reach"
+        case .serviceDown: "\(service) not answering"
+        case .offline: "offline"
+        case .expired: "key expired"
+        case .missing: "not on tailnet"
+        case .unknown: "not answering"
+        }
+    }
+
+    /// The same as a sentence, for a tooltip and the page of a machine that does not answer. A name that starts with "the"
+    /// ("the Raspberry Pi") gets its capital where it starts the sentence.
+    func sentence(_ name: String, _ service: String) -> String {
+        let said = said(name, service)
+        return said.hasPrefix("the ") ? "T" + said.dropFirst() : said
+    }
+
+    private func said(_ name: String, _ service: String) -> String {
+        switch self {
+        case .cutOff(let here): "\(here.sentence), so Fleet cannot reach \(name) from here."
+        case .serviceDown: "\(name) is online on the tailnet, but its \(service) is not answering."
+        case .offline(let since): "Tailscale lists \(name) as offline\(since.map { " since " + dayOrTime($0) } ?? ""): asleep, off, or its own Tailscale is off."
+        case .expired: "\(name)'s Tailscale key has expired: it must sign in to Tailscale again."
+        case .missing: "This Mac's Tailscale does not list \(name): it is not on this tailnet."
+        case .unknown: "\(name) is not answering."
+        }
+    }
+}
+
+extension Tailnet.Here {
+    /// "Tailscale is off on this Mac", for the window's banner and a silent machine's tooltip.
+    var sentence: String {
+        switch self {
+        case .noNetwork: "This Mac has no network"
+        case .absent: "Tailscale is not installed on this Mac"
+        case .notRunning: "Tailscale is not running on this Mac"
+        case .stopped: "Tailscale is off on this Mac"
+        case .signedOut: "Tailscale is signed out on this Mac"
+        case .starting: "Tailscale is still starting on this Mac"
+        case .disconnected: "Tailscale on this Mac cannot reach its servers"
+        case .connected, .unknown: "This Mac is on the tailnet"
+        }
+    }
+}
+
+/// What this Mac's Tailscale says of the machines that do not answer: whether this Mac is itself off the tailnet, and if
+/// not, what the tailnet says of each.
+struct Reach {
+    var tailnet: Tailnet?
+    /// Set while this Mac is off the tailnet: then a machine that does not answer is no sign of anything wrong with it.
+    private(set) var cutOff: Tailnet.Here?
+
+    /// `answered`: whether another machine answered; `failed`: whether one did not.
+    init(tailnet: Tailnet?, answered: Bool, failed: Bool) {
+        self.tailnet = tailnet
+        guard let here = tailnet?.here else { return }
+        if here.off || (here.maybeOff && failed && !answered) { cutOff = here }
+    }
+
+    init(tailnet: Tailnet?, fetched: [(Machine, Fetched)], pi: PiState?) {
+        let others = fetched.filter { $0.0.ssh != nil }.map(\.1)
+        let answered = others.contains { if case .status = $0 { true } else if case .watcher = $0 { true } else { false } } || pi?.answering == true
+        let failed = others.contains { if case .failed = $0 { true } else { false } } || pi?.failure != nil
+        self.init(tailnet: tailnet, answered: answered, failed: failed)
+    }
+
+    /// This Mac's own helper not answering is the helper alone: the Mac is up, since Fleet runs on it.
+    func silence(of machine: Machine) -> Silence { machine.ssh == nil ? .serviceDown : silence(of: machine.name) }
+
+    func silence(of name: String) -> Silence {
+        if let cutOff { return .cutOff(cutOff) }
+        // A Tailscale out of touch with its servers holds an old list.
+        guard let tailnet, tailnet.here == .connected else { return .unknown }
+        guard let peer = tailnet.peers[name.lowercased()] else { return tailnet.peers.isEmpty ? .unknown : .missing }
+        if peer.expired { return .expired }
+        return peer.online ? .serviceDown : .offline(since: peer.lastSeen)
+    }
 }
 
 extension Machine {
@@ -269,11 +457,41 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     return groups
 }
 
-// In a Terminal window, not by the app: when Tailscale wants a sign-in it prints a link and waits.
-let tailscaleUp = "TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale up && print connected"
+// In a Terminal window, not by the app: when Tailscale wants a sign-in it prints a link and waits. The app's tool where
+// there is the app (m5-macbook), else Homebrew's (m1-server and mini), which the command before 0.4.6 did not try. No
+// dollar sign or quote in it, since it goes inside both.
+let tailscaleUp = "if [[ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale up; "
+    + "else /opt/homebrew/bin/tailscale up; fi && print connected"
 
-/// What can still be done to another Mac that did not answer. `online` is what this Mac's
-/// Tailscale says about it, nil when that is not known.
+/// The warning at the top of the menu while this Mac is off the tailnet, in place of one for each machine that does not
+/// answer: what is wrong here, and what puts it back where Fleet can.
+func hereRow(_ here: Tailnet.Here, health: [String] = []) -> Row {
+    let terminal = Action.terminal(command: "print 'On this Mac'\nzsh -lic '\(tailscaleUp)'")
+    let app = URL(fileURLWithPath: "/Applications/Tailscale.app")
+    let note = ([here.sentence + "."] + health).joined(separator: "\n")
+    switch here {
+    case .stopped:
+        return Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad, note: note, action: terminal)
+    case .signedOut:
+        return Row(title: "Sign In to Tailscale", value: "signed out here", level: .bad, dot: .bad, note: note, action: terminal)
+    case .notRunning:
+        // Homebrew's daemon is started as root, which Fleet does not guess at.
+        let open = FileManager.default.fileExists(atPath: app.path)
+        return Row(title: open ? "Open Tailscale" : "Tailscale", value: "not running here", level: .bad, dot: .bad, note: note,
+                   action: open ? .open(app) : nil)
+    case .noNetwork:
+        return Row(title: "No Network", value: "on this Mac", level: .bad, dot: .bad, note: note,
+                   action: URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension").map { Action.open($0) })
+    case .absent:
+        return Row(title: "Install Tailscale", value: "not on this Mac", level: .bad, dot: .bad, note: note,
+                   action: URL(string: "https://tailscale.com/download/mac").map { Action.open($0) })
+    case .starting:
+        return Row(title: "Tailscale", value: "starting here", level: .bad, dot: .bad, note: note)
+    case .disconnected, .connected, .unknown:
+        return Row(title: "Tailscale", value: "offline on this Mac", level: .bad, dot: .bad, note: note)
+    }
+}
+
 // MARK: Waking a sleeping Mac
 
 /// What waking each Mac takes, by name: the hardware address ("mac") of the connection it last
@@ -313,26 +531,11 @@ func links() -> [String: [String: String]] {
     do { try process.run() } catch { learning.remove(machine.name) }
 }
 
-/// Whether this Mac's own Tailscale lists another Mac as online, when it can say. Online on the
-/// tailnet and silent means the Mac is up and its helper is not.
-func online(_ machine: Machine, among fetched: [(Machine, Fetched)]) -> Bool? {
-    machine.ssh == nil ? nil : onTailnet(machine.name, among: fetched)
-}
-
-/// Whether this Mac's own Tailscale lists a device by that name as online, when it can say.
-func onTailnet(_ name: String, among fetched: [(Machine, Fetched)]) -> Bool? {
-    let tailscale = fetched.lazy.compactMap { machine, result -> Status.Tailnet? in
-        if machine.ssh == nil, case .status(let status) = result { status.tailnet } else { nil }
-    }.first
-    guard tailscale?.running == true else { return nil }
-    return tailscale?.peers?.contains { $0.name.lowercased() == name.lowercased() }
-}
-
 /// Offered for a Mac that is not answering when its hardware address is remembered and a Mac that
 /// does answer is on the network it was last on: only from there can the wake packet reach it.
-func wakeRow(_ machine: Machine, among fetched: [(Machine, Fetched)]) -> Row? {
+func wakeRow(_ machine: Machine, among fetched: [(Machine, Fetched)], why: Silence) -> Row? {
     // Online and silent is a helper that is down, not a Mac that is asleep.
-    guard online(machine, among: fetched) != true,
+    guard why != .serviceDown,
           let link = links()[machine.name], let mac = link["mac"], let subnet = link["subnet"] else { return nil }
     let near = fetched.compactMap { other, result -> Machine? in
         if case .status(let status) = result, status.network?.subnet == subnet { other } else { nil }
@@ -345,17 +548,24 @@ func wakeRow(_ machine: Machine, among fetched: [(Machine, Fetched)]) -> Row? {
     return Row(title: "Wake", action: .wake(machine.name, command: senders.joined(separator: " || ")))
 }
 
-func reach(_ machine: Machine, online: Bool?) -> [Row] {
+/// What can still be done to another Mac that did not answer, by what this Mac's Tailscale says about it.
+func reachRows(_ machine: Machine, why: Silence) -> [Row] {
     guard let ssh = machine.ssh else { return [] }
-    if online == false {
-        // With its Tailscale off, only a route over its own network reaches it.
+    switch why {
+    case .cutOff:
+        // Nothing from here reaches it while this Mac is off the tailnet: the warning at the top says what to do.
+        return []
+    case .offline, .expired:
+        // With its Tailscale off or signed out, only a route over its own network reaches it.
         guard let lan = machine.lan else { return [] }
         return [Row(title: "Reconnect Tailscale", symbol: "network",
                     action: .terminal(command: "print 'On \(machine.name), over its own network (ssh \(lan))'\nssh -t \(lan) '\(tailscaleUp)'"))]
+    default:
+        break
     }
     var rows = [Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)),
                 Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)"))]
-    if online == true {
+    if why == .serviceDown {
         // The dollar sign is escaped so the user number is worked out on that Mac.
         rows.append(Row(title: "Restart Helper", symbol: "arrow.clockwise",
                         action: .run("Restart Helper", command: quietly(machine, "launchctl kickstart -k gui/\\$(id -u)/com.chetangoel.fleetd"))))
@@ -376,6 +586,7 @@ func dimmed(_ rows: [Row]) -> [Row] {
 struct Contents {
     var rows: [Row]
     var alerts: [Row]           // what needs attention; how many is shown beside the icon
+    var here: Row?              // among them, first, while this Mac is off the tailnet: the window shows it as a banner
 }
 
 /// One Mac's containers. A running one with a port opens in the browser.
@@ -398,8 +609,8 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
 }
 
 /// `pending` names the Macs asked again and not yet heard from. Their rows are dimmed. `pi` is the Raspberry Pi's
-/// watcher, nil where there is none.
-func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<String> = [], now: Date) -> Contents {
+/// watcher, nil where there is none. `reach` is what this Mac's Tailscale says of the machines that do not answer.
+func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach, pending: Set<String> = [], now: Date) -> Contents {
     var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], downloads: [Row] = [], scheduled: [Row] = []
     var fan: [Row] = []         // this Mac's fan profile, on the first screen since there is no other Mac it could mean
     var containers = 0, running = 0, active = 0, speed = 0.0, jobs = 0, failures = 0
@@ -411,14 +622,17 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
         func mine(_ rows: [Row]) -> [Row] { pending.contains(machine.name) ? dimmed(rows) : rows }
         guard case .status(let status) = result else {
             if case .failed(let reason) = result {
-                let online = online(machine, among: fetched)
-                let what = online == true ? "helper not answering" : online == false ? "offline" : "not answering"
-                let expected = machine.sleeps && online != true
+                // Why, from this Mac's Tailscale. While this Mac is off the tailnet, no Mac's silence is its own fault, and
+                // the one warning is the one at the top.
+                let why = reach.silence(of: machine)
+                let what = why.word("helper")
+                let expected = why.expected(sleeps: machine.sleeps)
+                let note = why.sentence(machine.name, "helper") + "\n" + reason
                 if !expected {
-                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: reason, action: .page(machine.name))])
+                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: note, action: .page(machine.name))])
                 }
-                macs += mine([Row(title: machine.name, value: what, dot: expected ? .off : .bad, note: reason,
-                                  children: [wakeRow(machine, among: fetched)].compactMap { $0 } + reach(machine, online: online))])
+                macs += mine([Row(title: machine.name, value: what, dot: expected ? .off : .bad, note: note,
+                                  children: [wakeRow(machine, among: fetched, why: why)].compactMap { $0 } + reachRows(machine, why: why))])
             } else {
                 macs.append(Row(title: machine.name, dot: .off))
             }
@@ -428,7 +642,8 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
         let found = problems(status, on: machine, now: now)
         // Each warning opens its Mac's page, where the reading or the container it is about is.
         alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(machine.name), more: $0.more) })
-        if machine.ssh == nil, status.tailnet?.running == false {
+        // From this Mac's own helper, where this Mac's Tailscale was not asked (a saved status); else `reach` says.
+        if reach.tailnet == nil, machine.ssh == nil, status.tailnet?.running == false {
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
                                 action: .terminal(command: onMac(machine, tailscaleUp)))])
         }
@@ -473,11 +688,16 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
     }
 
     // The Pi after the Macs, its warnings after theirs.
-    if let pi {
-        let shown = piRow(pi, among: fetched)
+    if var pi {
+        pi.why = reach.silence(of: piName)
+        let shown = piRow(pi)
         alerts += shown.alerts
         macs.append(shown.row)
     }
+
+    // This Mac off the tailnet first: it is why nothing else answers.
+    let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
+    if let here { alerts.insert(here, at: 0) }
 
     var rows = alerts
     if !alerts.isEmpty { rows.append(.separator) }
@@ -502,7 +722,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, pending: Set<
     rows += [.separator, Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt)), Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
-    return Contents(rows: rows, alerts: alerts)
+    return Contents(rows: rows, alerts: alerts, here: here)
 }
 
 // MARK: - The Raspberry Pi
@@ -514,15 +734,17 @@ struct PiState {
     var answeredAt: Date?           // when that answer landed
     var failure: String?            // why the last ask failed; nil once it answers again
     var pending = false
+    var why = Silence.unknown       // while it does not answer, what this Mac's Tailscale says of it (`Fleet.pi` sets it)
 
     var pi: Status.Pi? { answer?.pi }
     var drive: Status.PiDrive? { answer?.drive }
     var answering: Bool { answer != nil && failure == nil }
     /// Its warnings while it answers, power too low first.
     var problems: [Problem] { answering ? pi.map { piProblems($0, drive, power: true) } ?? [] : [] }
-    /// Its dot: red while it does not answer, since it is always on; grey until it first answers; else its warnings'.
+    /// Its dot: red while it does not answer, since it is always on, unless this Mac is off the tailnet; grey until it
+    /// first answers; else its warnings'.
     var level: Level {
-        if failure != nil { return .bad }
+        if failure != nil { return why.isCutOff ? .off : .bad }
         if answer == nil { return .off }
         return problems.contains { $0.level == .bad } ? .bad : problems.isEmpty ? .ok : .warn
     }
@@ -542,27 +764,28 @@ struct PiState {
 /// The Pi's row under Machines, its readings and what can be done to it in its flyout, and its warnings for the top of
 /// the menu. Its value is its temperature, and "backing up" while Time Machine writes to its drive: a battery's
 /// percentage and watts, as on a Mac's row, it has none of.
-func piRow(_ state: PiState, among fetched: [(Machine, Fetched)]) -> (row: Row, alerts: [Row]) {
+func piRow(_ state: PiState) -> (row: Row, alerts: [Row]) {
     let title = "Raspberry Pi"
     func mine(_ rows: [Row]) -> [Row] { state.pending ? dimmed(rows) : rows }
     if let failure = state.failure {
-        // As for a Mac: online on the tailnet and silent is a watcher that is down, not a Pi that is off.
-        let online = onTailnet(piName, among: fetched)
-        let what = online == true ? "watcher not answering" : online == false ? "offline" : "not answering"
-        let row = Row(title: title, value: what, dot: .bad, note: failure, children: piReach(online: online, answering: false))
-        return (mine([row])[0], mine([Row(title: title, value: what, level: .bad, dot: .bad, note: failure, action: .page(piName))]))
+        // As for a Mac: online on the tailnet and silent is a watcher that is down, not a Pi that is off; and with this Mac
+        // off the tailnet, no warning of its own.
+        let what = state.why.word("watcher")
+        let note = state.why.sentence("the Raspberry Pi", "watcher") + "\n" + failure
+        let row = Row(title: title, value: what, dot: state.level, note: note, children: piReach(state.why))
+        return (mine([row])[0], state.why.isCutOff ? [] : mine([Row(title: title, value: what, level: .bad, dot: .bad, note: note, action: .page(piName))]))
     }
     guard let pi = state.pi else { return (Row(title: title, dot: .off), []) }
     let value = [state.drive?.writing == nil ? nil : "backing up", pi.tempC.map { "\(Int($0.rounded())) °C" }].compactMap { $0 }.joined(separator: " · ")
     let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(piName)) }
-    return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state, among: fetched))])[0], mine(alerts))
+    return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state))])[0], mine(alerts))
 }
 
 /// The Pi's flyout, kept to what is worth a glance from the menu bar: its readings without the clock and the load,
 /// uptime; the SD card, the backup drive and its health, the last backup and what Time Machine is doing; its services;
 /// then a terminal on it. The window's page has the rest.
-func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
-    guard let pi = state.pi else { return piReach(online: onTailnet(piName, among: fetched), answering: state.answering) }
+func piFlyout(_ state: PiState) -> [Row] {
+    guard let pi = state.pi else { return piReach(state.answering ? nil : state.why) }
     let drive = state.drive
     var rows = piReadings(pi).filter { !["Clock", "Load"].contains($0.title) }.map { piShort($0, pi) }
     if let up = pi.uptimeS { rows.append(Row(title: "Up", value: span(up))) }
@@ -602,7 +825,7 @@ func piFlyout(_ state: PiState, among fetched: [(Machine, Fetched)]) -> [Row] {
                         }))
     }
     rows.append(.separator)
-    return rows + piReach(online: true, answering: true)
+    return rows + piReach(nil)
 }
 
 /// A reading short enough for the menu, which cuts a long value with "…": the whole of it in the tooltip. Temperature
@@ -637,10 +860,12 @@ func piShort(_ row: Row, _ pi: Status.Pi) -> Row {
 }
 
 /// What can be done to the Pi from here: a terminal on it, and Restart Watcher while it is online on the tailnet and
-/// its watcher is not answering. The watcher runs as a user with sudo for it (see the README's *The watcher on the Pi*).
-func piReach(online: Bool?, answering: Bool) -> [Row] {
+/// its watcher is not answering; nothing while this Mac is off the tailnet. `why` is nil while it answers. The watcher
+/// runs as a user with sudo for it (see the README's *The watcher on the Pi*).
+func piReach(_ why: Silence?) -> [Row] {
+    if why?.isCutOff == true { return [] }
     var rows = [Row(title: "Open Terminal", action: .terminal(command: "ssh \(piSSH)"))]
-    if !answering, online == true {
+    if why == .serviceDown {
         rows.append(Row(title: "Restart Watcher", symbol: "arrow.clockwise",
                         action: .run("Restart Watcher", command: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes \(piSSH) 'sudo -n systemctl restart fleet-watch'")))
     }
@@ -815,14 +1040,26 @@ final class Fleet {
     private(set) var seen = [Seen?](repeating: nil, count: machines.count)    // each Mac's last answer with readings
     private(set) var pending: Set<Int> = []              // asked and not yet heard from
     private(set) var answeredAt: Date?                   // when the latest answer landed
-    private(set) var pi: PiState? = watcherURL == nil ? nil : PiState()       // the Raspberry Pi, where there is one
+    private(set) var watcher: PiState? = watcherURL == nil ? nil : PiState()      // the Raspberry Pi, where there is one
+    private(set) var tailnet: Tailnet? = readsTailnet ? launchTailnet : nil      // what this Mac's Tailscale last said
     @ObservationIgnored private var askedAt = Date.distantPast
     @ObservationIgnored private var asked = [Int](repeating: 0, count: machines.count)      // how many times each has been asked
     @ObservationIgnored private var piAsked = 0
+    @ObservationIgnored private var tailnetAsked = 0
     @ObservationIgnored var changed: () -> Void = {}     // the menu redraws itself here; the window observes
 
+    /// What this Mac's Tailscale says of the machines that do not answer, and whether this Mac is off the tailnet.
+    var reach: Reach { Reach(tailnet: tailnet, fetched: Array(zip(machines, answers)), pi: watcher) }
+
+    /// The Raspberry Pi with what this Mac's Tailscale says of it.
+    var pi: PiState? {
+        guard var state = watcher else { return nil }
+        state.why = reach.silence(of: piName)
+        return state
+    }
+
     var contents: Contents {
-        menuRows(Array(zip(machines, answers)), pi: pi, pending: Set(pending.map { machines[$0].name }), now: Date())
+        menuRows(Array(zip(machines, answers)), pi: watcher, reach: reach, pending: Set(pending.map { machines[$0].name }), now: Date())
     }
 
     /// Asks every Mac at once. Until a Mac answers, its last readings stay, dimmed. Each answer
@@ -832,11 +1069,17 @@ final class Fleet {
     func refresh(unlessWithin seconds: Double = 0) {
         guard Date().timeIntervalSince(askedAt) >= seconds else { return }
         askedAt = Date()
-        // Off the main thread, since Tailscale may take up to 3 seconds; a Mac it now lists is asked again by address.
-        if askingByName {
+        // This Mac's Tailscale each time, off the main thread since it may take up to 3 seconds: whether this Mac is on the
+        // tailnet, and what the tailnet says of each machine. A Mac it now lists is asked again by address.
+        if readsTailnet {
+            tailnetAsked += 1
+            let ask = tailnetAsked, saved = savedTailnet
             Task {
-                let addresses = await Task.detached { tailnetAddresses() }.value
-                if readdress(from: addresses) { refresh() }
+                let read = await Task.detached { readTailnet(saved: saved) }.value
+                guard tailnetAsked == ask else { return }
+                tailnet = read
+                if readdress(from: read.addresses) { refresh() }
+                changed()
             }
         }
         for index in machines.indices {
@@ -860,12 +1103,12 @@ final class Fleet {
         if let url = watcherURL {
             piAsked += 1
             let ask = piAsked
-            pi?.pending = true
+            watcher?.pending = true
             Task {
                 let answer = await fetchWatcher(url)
                 guard piAsked == ask else { return }
-                pi?.take(answer)
-                pi?.pending = false
+                watcher?.take(answer)
+                watcher?.pending = false
                 answeredAt = Date()
                 changed()
             }
@@ -983,13 +1226,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pi = PiState()
                     pi?.take(answer)
                 }
-                let contents = menuRows(fetched, pi: pi, now: Date())
+                let reach = Reach(tailnet: readsTailnet ? launchTailnet : nil, fetched: fetched, pi: pi)
+                let contents = menuRows(fetched, pi: pi, reach: reach, now: Date())
                 let menu = NSMenu()
                 let began = Date()
                 sync(menu, with: contents.rows, target: nil, action: nil)       // also proves every icon exists
                 let drawn = Int(Date().timeIntervalSince(began) * 1000)
                 let beside = contents.alerts.isEmpty ? "nothing" : "\(contents.alerts.count), needs attention"
-                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms")
+                let here = reach.tailnet.map { "\($0.here)" + (reach.cutOff == nil ? "" : ", cut off") } ?? "not asked"
+                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nthis Mac's Tailscale: \(here)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms")
                 exit(0)
             }
             dispatchMain()

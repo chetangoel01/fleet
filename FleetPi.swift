@@ -29,7 +29,8 @@ struct PiPicture: View {
 
 /// The Pi as a card across the overview, under the Macs': its picture, then as on a Mac's card its CPU (with its
 /// temperature), memory and the SD card's free space, and its backup drive as a bar with what Time Machine last did
-/// there. While it does not answer, its last answer stays, faded, under "not answering". Too narrow for the picture,
+/// there. While it does not answer, its last answer stays, faded, under why ("watcher not answering", "offline", "out of
+/// reach" while this Mac is off the tailnet). Too narrow for the picture,
 /// the card goes without it.
 struct PiCard: View {
     var state: PiState
@@ -74,7 +75,7 @@ struct PiCard: View {
     /// start-up ("power good" from a watcher before 2026-12-09), or "Power too low" in red.
     @ViewBuilder private var caption: some View {
         if state.failure != nil {
-            Text("not answering").foregroundStyle(.secondary)
+            Text(state.why.word("watcher")).foregroundStyle(.secondary)
         } else if let pi = state.pi {
             if pi.underVoltageNow == true {
                 Label("Power too low", systemImage: "bolt.trianglebadge.exclamationmark").foregroundStyle(.red)
@@ -118,7 +119,7 @@ struct PiPage: View {
     var body: some View {
         if let pi = state.pi {
             let drive = state.drive
-            let reach = piReach(online: onTailnet(piName, among: Array(zip(machines, fleet.answers))), answering: state.answering)
+            let reach = piReach(state.answering ? nil : state.why)
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .center, spacing: 18) {
                     PiPicture(width: 150, off: !state.answering)
@@ -193,11 +194,10 @@ struct PiPage: View {
                     Text("Raspberry Pi").font(.title2.weight(.semibold))
                 }
             } description: {
-                Text(state.failure == nil ? "" : "Not answering")
+                Text(state.failure == nil ? "" : state.why.sentence("the Raspberry Pi", "watcher"))
             } actions: {
                 if state.failure != nil {
-                    let reach = piReach(online: onTailnet(piName, among: Array(zip(machines, fleet.answers))), answering: false)
-                    ForEach(reach, id: \.title) { Act(row: $0) }
+                    ForEach(piReach(state.why), id: \.title) { Act(row: $0) }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 400)
@@ -205,10 +205,12 @@ struct PiPage: View {
         }
     }
 
-    /// "Raspberry Pi 4 Model B Rev 1.4 · Raspberry Pi OS 12 · up 1 month", after "Not answering since 4:10 PM" while
-    /// it does not answer.
+    /// "Raspberry Pi 4 Model B Rev 1.4 · Raspberry Pi OS 12 · up 1 month", after "Offline, last heard at 4:10 PM" (or
+    /// "Watcher not answering", "Out of reach") while it does not answer.
     private func about(_ pi: Status.Pi) -> String {
-        let silent = state.failure == nil ? nil : "Not answering" + (state.answeredAt.map { ", last heard at \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+        let word = state.why.word("watcher")
+        let heard = state.answeredAt.map { ", last heard at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+        let silent: String? = state.failure == nil ? nil : word.prefix(1).uppercased() + word.dropFirst() + heard
         return [silent, pi.model, pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · ")
     }
 
