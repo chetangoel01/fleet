@@ -1,0 +1,7 @@
+{
+  "Version": "1.92.3",
+  "BackendState": "Stopped",
+  "Self": {"HostName": "mini", "DNSName": "mini.tail1234.ts.net.", "Online": false},
+  "Health": [],
+  "Peer": null
+}

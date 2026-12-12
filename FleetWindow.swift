@@ -71,6 +71,7 @@ struct Mac: Identifiable {
     var fetched: Fetched
     var pending: Bool       // asked again and not yet heard from: what is shown may be old
     var seen: Seen? = nil   // its last answer with readings since Fleet opened
+    var why = Silence.unknown   // while it does not answer, what this Mac's Tailscale says of it
 
     var id: String { machine.name }
     var status: Status? { if case .status(let status) = fetched { status } else { nil } }
@@ -78,22 +79,32 @@ struct Mac: Identifiable {
     /// What the window draws: the latest answer or, while the Mac does not answer, the last one it gave, greyed.
     var shown: Status? { status ?? (failure == nil ? nil : seen?.status) }
     var stale: Bool { status == nil && shown != nil }
-    /// "Not answering: timed out. Last answered at 10:42 PM", for a tooltip.
+    /// "m1-server is online on the tailnet, but its helper is not answering." over "The request timed out. Last answered
+    /// at 10:42 PM", for a tooltip.
     var silence: String {
         guard let failure else { return "" }
         // URLSession's reasons end in a full stop of their own ("The request timed out.").
         let reason = failure.hasSuffix(".") ? String(failure.dropLast()) : failure
-        return "Not answering: \(reason)" + (seen.map { ". Last answered \(answered($0.at))" } ?? "")
+        return why.sentence(machine.name, "helper") + "\n" + reason + (seen.map { ". Last answered \(answered($0.at))" } ?? "")
     }
+    /// "Helper not answering", "Offline", "Out of reach": why it does not answer, for its page.
+    var silentWord: String {
+        let word = why.word("helper")
+        return word.prefix(1).uppercased() + word.dropFirst()
+    }
+    /// Red while it does not answer, unless that is no warning: a Mac often asleep gone quiet, or this Mac off the tailnet.
     var level: Level {
         if let status { return ownLevel(problems(status, on: machine, now: Date()), on: machine) }
-        return failure != nil && !machine.sleeps ? .bad : .off
+        return failure != nil && !why.expected(sleeps: machine.sleeps) ? .bad : .off
     }
 }
 
 extension Fleet {
     var macs: [Mac] {
-        machines.indices.map { Mac(machine: machines[$0], fetched: answers[$0], pending: pending.contains($0), seen: seen[$0]) }
+        let reach = self.reach
+        return machines.indices.map {
+            Mac(machine: machines[$0], fetched: answers[$0], pending: pending.contains($0), seen: seen[$0], why: reach.silence(of: machines[$0]))
+        }
     }
 }
 
@@ -194,7 +205,15 @@ struct FleetWindow: View {
             // when the page changes, and each page opens at its top (mini, m5 and the Pi opened scrolled to where the page
             // before was left, their names and buttons out of sight, 2026-12-09).
             ScrollView {
-                page(contents).padding(20).frame(maxWidth: .infinity, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: 24) {
+                    // On every page while this Mac is off the tailnet: it is why nothing else answers.
+                    if let here = contents.here, let cutOff = fleet.reach.cutOff {
+                        CutOffBanner(here: cutOff, row: here).transition(.opacity)
+                    }
+                    page(contents)
+                }
+                .padding(20).frame(maxWidth: .infinity, alignment: .topLeading)
+                .animation(.easeOut(duration: 0.25), value: contents.here?.title)
             }
             .id(shown.page)
             .navigationTitle("Fleet")
@@ -252,7 +271,8 @@ struct Overview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let alerts = contents.alerts
+        // Without this Mac off the tailnet, which the banner over every page says.
+        let alerts = contents.alerts.filter { $0.title != contents.here?.title }
         VStack(alignment: .leading, spacing: 24) {
             if !alerts.isEmpty {
                 // The menu's warnings, with what a warning counts beside it (Syncthing's folders), which the menu has room for
@@ -281,7 +301,8 @@ struct Overview: View {
                 }
                 // The Pi across the width under the Macs, once it has answered or failed to: it is not one of them.
                 if let pi = fleet.pi, pi.answer != nil || pi.failure != nil {
-                    Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12)).help(pi.failure ?? "")
+                    Button { shown.page = .pi } label: { PiCard(state: pi) }.buttonStyle(Pressable(corner: 12))
+                        .help(pi.failure.map { pi.why.sentence("The Raspberry Pi", "watcher") + "\n" + $0 } ?? "")
                 }
             }
             // What runs across the Macs, from the same rows as the menu: every container, and downloads while there are any.
@@ -310,7 +331,7 @@ struct CardCorner: View {
                 if let awake = details(status, on: mac.machine, now: Date()).quick.first(where: { if case .awake? = $0.action { true } else { $0.title == "Keep Awake" } }) {
                     Act(row: awake, compact: true)
                 }
-            } else if mac.failure != nil, let wake = wakeRow(mac.machine, among: Array(zip(machines, fleet.answers))) {
+            } else if mac.failure != nil, let wake = wakeRow(mac.machine, among: Array(zip(machines, fleet.answers)), why: mac.why) {
                 Act(row: wake, compact: true)
             }
         }
@@ -391,7 +412,7 @@ struct Card: View {
                 .lineLimit(1)
                 .fixedSize()
             } else {
-                Text(mac.failure == nil || !silence ? "" : "not answering").foregroundStyle(.secondary).fixedSize()
+                Text(mac.failure == nil || !silence ? "" : mac.why.word("helper")).foregroundStyle(.secondary).fixedSize()
             }
         }
     }
@@ -432,11 +453,11 @@ struct MacPage: View {
                             Text(mac.machine.name).font(.title2.weight(.semibold))
                         }
                         if mac.stale {
-                            Text("Not answering" + (mac.seen.map { ", last answered \(answered($0.at))" } ?? "")).foregroundStyle(mac.machine.sleeps ? Color.secondary : .red)
-                                .help(mac.failure ?? "")
+                            Text(mac.silentWord + (mac.seen.map { ", last answered \(answered($0.at))" } ?? "")).foregroundStyle(mac.level == .bad ? Color.red : .secondary)
+                                .help(mac.silence)
                                 .transition(Self.arriving)
                         }
-                        // Swapped, not cross-faded, as it moves down a line for "Not answering": it showed in two places.
+                        // Swapped, not cross-faded, as it moves down a line for "Offline" and the like: it showed in two places.
                         Text(about(status.hardware, battery: status.power.batteryPct != nil, up: mac.stale ? nil : up?.value)).foregroundStyle(.secondary)
                             .contentTransition(.identity)
                     }
@@ -533,7 +554,7 @@ struct MacPage: View {
             ContentUnavailableView {
                 Label(mac.machine.name, systemImage: "desktopcomputer")
             } description: {
-                Text(mac.failure == nil ? "" : "Not answering")
+                Text(mac.failure == nil ? "" : mac.why.sentence(mac.machine.name, "helper"))
             } actions: {
                 if mac.failure != nil { ForEach(silentRows, id: \.title) { Act(row: $0) } }
             }
@@ -552,7 +573,7 @@ struct MacPage: View {
     /// The rows the menu gives a Mac that is not answering: Wake, and the ways still open to reach it.
     private var silentRows: [Row] {
         let fetched = Array(zip(machines, fleet.answers))
-        return [wakeRow(mac.machine, among: fetched)].compactMap { $0 } + reach(mac.machine, online: online(mac.machine, among: fetched))
+        return [wakeRow(mac.machine, among: fetched, why: mac.why)].compactMap { $0 } + reachRows(mac.machine, why: mac.why)
     }
 
     /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known. A model this Mac's
@@ -603,6 +624,30 @@ struct MacPage: View {
             rows.append(Row(title: "Vnodes free", value: "\(Int((free / limit * 100).rounded()))%"))
         }
         return rows
+    }
+}
+
+// MARK: - This Mac off the tailnet
+
+/// Across the top of every page while this Mac is off the tailnet: that nothing else answers is no sign of trouble
+/// there, and the menu's warning row as the button that puts it back (Connect Tailscale, Sign In to Tailscale, …).
+struct CutOffBanner: View {
+    var here: Tailnet.Here
+    var row: Row
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: here == .noNetwork ? "wifi.slash" : "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(here.sentence).font(.headline)
+                Text("Fleet cannot reach the other Macs or the Raspberry Pi until it is back, so they show as out of reach, not as down.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            if row.action != nil { Act(row: Row(title: row.title, note: row.note, action: row.action)) }
+        }
+        .tile()
+        .help(row.note ?? "")
     }
 }
 
