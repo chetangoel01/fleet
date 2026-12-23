@@ -377,7 +377,7 @@ struct DriveLine: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(disk.name).lineLimit(1)
                 Spacer(minLength: 8)
-                Text("\(gigabytes(disk.freeGb)) free").monospacedDigit().foregroundStyle(low ? .orange : .secondary)
+                Text("\(freeSpace(disk.freeGb)) free").monospacedDigit().foregroundStyle(low ? .orange : .secondary)
             }
             ProgressView(value: min(max(1 - disk.freeGb / max(disk.totalGb, 1), 0), 1)).tint(low ? .orange : .accentColor)
         }

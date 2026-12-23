@@ -98,7 +98,7 @@ struct PiCard: View {
             rows.append(Row(title: "Memory", value: "\(Int(memory.rounded()))% · " + (used ?? "used")))
         }
         if let free = pi.sdFreeGb {
-            rows.append(Row(title: "SD card", value: "\(gigabytes(free)) · free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
+            rows.append(Row(title: "SD card", value: "\(freeSpace(free)) · free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
         }
         return rows
     }
@@ -169,13 +169,10 @@ struct PiPage: View {
                 }
                 if let services = pi.services, !services.isEmpty {
                     let running = services.filter(\.active).count
+                    let serviceRows = services.map { piServiceRow($0, drive, push: state.answer?.push) }
                     Box(title: "Services", symbol: "gearshape.2", value: running == services.count ? "\(running) running" : "\(running) of \(services.count) running",
-                        level: running == services.count ? nil : .bad) {
-                        Rows(rows: services.map { service in
-                            Row(title: serviceName(service.unit), value: piServiceValue(service, drive, watching: state.answer?.push?.watching),
-                                level: service.active ? nil : .bad, dot: service.active ? .ok : .bad, note: service.unit)
-                        })
-                        .tile()
+                        level: worstLevel(serviceRows)) {
+                        Rows(rows: serviceRows).tile()
                     }
                 }
                 let links = network(pi)

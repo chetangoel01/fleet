@@ -60,7 +60,7 @@ struct PiCard: View {
                                 Reading(value: "\(Int(cpu.rounded()))%", title: hot ? "CPU \(Int((pi.tempC ?? 0).rounded()))°" : "CPU", hot: hot)
                             }
                             if let memory = pi.memoryUsedPct { Reading(value: "\(Int(memory.rounded()))%", title: "Memory") }
-                            if let free = pi.sdFreeGb { Reading(value: gigabytes(free), title: "Free") }
+                            if let free = pi.sdFreeGb { Reading(value: freeSpace(free), title: "Free") }
                         }
                     }
                 }
@@ -209,7 +209,7 @@ struct PiPage: View {
                     if let services = pi.services, !services.isEmpty {
                         Panel(title: "Services") {
                             ForEach(services, id: \.unit) { service in
-                                Line(title: serviceName(service.unit), value: piServiceValue(service, drive, watching: store.piWatching), level: service.active ? nil : .bad, note: service.unit)
+                                Line(title: serviceName(service.unit), value: piServiceValue(service, drive, push: store.piPush), level: service.active ? nil : .bad, note: service.unit)
                             }
                         }
                     }

@@ -1050,7 +1050,7 @@ struct Drive: View {
                 HStack {
                     Text(disk.name).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text("\(gigabytes(disk.freeGb)) free").foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(freeSpace(disk.freeGb)) free").foregroundStyle(.secondary).lineLimit(1)
                 }
             } else {
                 HStack(spacing: 5) {
@@ -1060,7 +1060,7 @@ struct Drive: View {
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(gigabytes(disk.freeGb)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                    Text(freeSpace(disk.freeGb)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
                     Text("free of \(gigabytes(disk.totalGb))").foregroundStyle(.secondary)
                 }
             }

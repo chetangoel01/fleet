@@ -806,12 +806,12 @@ func piFlyout(_ state: PiState) -> [Row] {
     if let up = pi.uptimeS { rows.append(Row(title: "Up", value: span(up))) }
     rows.append(.separator)
     if let free = pi.sdFreeGb {
-        rows.append(Row(title: "SD card", value: "\(gigabytes(free)) free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
+        rows.append(Row(title: "SD card", value: "\(freeSpace(free)) free", level: free / max(pi.sdTotalGb ?? free, 1) < 0.1 ? .warn : nil))
     }
     if let drive {
         if var row = piDriveRow(drive) {
             // Its temperature is on Drive health, the row under it.
-            if drive.fresh, drive.mounted == true, let free = drive.freeGb { row.value = "\(gigabytes(free)) free" }
+            if drive.fresh, drive.mounted == true, let free = drive.freeGb { row.value = "\(freeSpace(free)) free" }
             rows.append(row)
         }
         // Health always; wear, heat and USB errors only once they are worth a look.
@@ -832,12 +832,9 @@ func piFlyout(_ state: PiState) -> [Row] {
     if let services = pi.services, !services.isEmpty {
         rows.append(.separator)
         let running = services.filter(\.active).count
+        let children = services.map { piServiceRow($0, drive, push: state.answer?.push) }
         rows.append(Row(title: "Services", value: running == services.count ? "\(running) running" : "\(running) of \(services.count) running",
-                        level: running == services.count ? nil : .bad,
-                        children: services.map { service in
-                            Row(title: serviceName(service.unit), value: piServiceValue(service, drive, watching: state.answer?.push?.watching),
-                                level: service.active ? nil : .bad, dot: service.active ? .ok : .bad, note: service.unit)
-                        }))
+                        level: worstLevel(children), children: children))
     }
     rows.append(.separator)
     return rows + piReach(nil)

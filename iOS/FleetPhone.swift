@@ -174,8 +174,9 @@ final class Store {
     /// Whether this iPhone has a Pi (one an earlier answer showed to be the watcher) that has not answered since the
     /// app opened: its card's place is held, as a Mac's is, so the first screen has a card for every machine.
     var piUnheard: Bool { pi == nil && saved.contains { $0.watcher == true } }
-    /// The Macs the watcher watches for this iPhone's notifications, as it last told them.
-    private(set) var piWatching: [String]?
+    /// What the watcher holds for this iPhone's notifications, as it last told it: the Macs it watches, and from a
+    /// watcher of 2026-12-23 on whether its alerts can go out.
+    private(set) var piPush: Status.Push?
 
     /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
     @discardableResult private func watching() async -> Status.Push? {
@@ -192,7 +193,7 @@ final class Store {
         piAnswering = answer != nil
         if let drive = answer?.drive { piDrive = drive }
         if let pi = answer?.pi { self.pi = pi }
-        if answer != nil { piWatching = answer?.push?.watching }
+        if answer != nil { piPush = answer?.push }
         return answer?.push
     }
 

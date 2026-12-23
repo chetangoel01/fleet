@@ -342,6 +342,13 @@ func gigabytes(_ gb: Double) -> String {
     gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
 }
 
+/// Free space as `gigabytes` writes it, but rounded down, as a warning about it has to be (one that fires under 25 GB
+/// must not say "25 GB free"). Every free figure goes through it, so a drive's row, card and warning read the same
+/// number: until 2026-12-23 a warning said 18 GB free where the drive's row, rounded to the nearest, said 19.
+func freeSpace(_ gb: Double) -> String {
+    gigabytes(gb < 1000 ? gb.rounded(.down) : (gb / 100).rounded(.down) * 100)
+}
+
 func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
 }
@@ -510,8 +517,7 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
         found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn))
     }
     for disk in status.lowDisks {
-        let free = disk.freeGb < 1000 ? disk.freeGb.rounded(.down) : disk.freeGb
-        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(gigabytes(free)) free", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(freeSpace(disk.freeGb)) free", level: .warn))
     }
     if machine.server, status.power.onAdapter == false {
         found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
@@ -666,7 +672,7 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
 
     if status.disks.state == "unknown" { groups.storage.append(unread("Drives", status.disks.error)) }
     for disk in status.disks.items ?? [] {
-        groups.storage.append(Row(title: disk.name, value: "\(gigabytes(disk.freeGb)) free"))
+        groups.storage.append(Row(title: disk.name, value: "\(freeSpace(disk.freeGb)) free"))
     }
     let backup = status.timeMachine
     if let latest = backup.latest {

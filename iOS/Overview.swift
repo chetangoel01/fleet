@@ -184,7 +184,7 @@ struct Card: View {
                             Reading(value: "\(Int(used.rounded()))%", title: "Memory", hot: (status.memory.freePct ?? 100) < 10)
                         }
                         if let disk = tightest(status) {
-                            Reading(value: gigabytes(disk.freeGb), title: "Free", hot: status.lowDisks.contains { $0.name == disk.name })
+                            Reading(value: freeSpace(disk.freeGb), title: "Free", hot: status.lowDisks.contains { $0.name == disk.name })
                         }
                     }
                     .transition(.opacity)
