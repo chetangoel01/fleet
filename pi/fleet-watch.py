@@ -2,8 +2,17 @@
 """Fleet's watcher, run on the always-on Raspberry Pi.
 
 Every minute it asks each Mac the iPhone named for its status. A Mac that misses five rounds in a row gets one
-"Not answering" notification on the iPhone, and one "Answering again" when it is back. The iPhone gives the Pi its
-notification token and the Macs to watch with POST /push/register, and GET /status shows what the Pi holds.
+"Not answering" notification on the iPhone, and one "Answering again" when it is back. Rounds while the Pi itself is
+off the tailnet, or out of touch with Tailscale's servers, ask nothing and forget what was missed before, and so does
+a notification that gets no answer at all: the misses start over once the Pi is back, so its own outage sends nothing.
+Only Macs on the tailnet are asked, by the address Tailscale gives them (one that is not counts as not answering), and
+a redirect is never followed.
+The iPhone gives the Pi its notification token and the Macs to watch with POST /push/register, which must carry
+X-Fleet and no Origin, as the helper's commands must, so no web page can send one; with Fleet's key in the key folder
+(`key`, as on the Macs) it must also carry X-Fleet-Proof, the hex HMAC-SHA256 under that key of "fleet-watch sign-up",
+a newline and the query as sent.
+GET /status shows what the Pi holds, when the last round ended and whether it failed, and since when notifications
+have not gone out, so a watcher that has stopped alerting says so.
 GET /status also carries the Pi itself: its model, operating system and kernel, temperature, power (under-voltage
 and throttling, now and since start-up), CPU, load, clock, memory, SD card space, uptime, its Tailscale address and
 wired link, and whether the services it is there for are running and since when. From its own rounds it adds the
@@ -15,7 +24,7 @@ to show on the Pi's page and that Mac's; with --backups, the backups Time Machin
 The Pi takes these requests on its Tailscale address only, so nothing outside the tailnet reaches it.
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
 """
-import argparse, base64, calendar, collections, datetime, glob, hashlib, json, os, platform, plistlib, re, socket, subprocess, sys, tempfile, threading, time
+import argparse, base64, calendar, collections, datetime, glob, hashlib, hmac, ipaddress, json, math, os, platform, plistlib, re, select, socket, subprocess, sys, tempfile, threading, time
 import urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -45,11 +54,38 @@ args = p.parse_args()
 os.makedirs(args.state_folder, exist_ok=True)
 REGISTRATION = os.path.join(args.state_folder, "push.json")
 ALERTED = os.path.join(args.state_folder, "alerted")
-lock = threading.Lock()
+lock = threading.Lock()     # one sign-up at a time
+# How the rounds and the notifications are going, for /status: a watcher that has stopped alerting must say so.
+rounds = {"last": None, "error": None}
+# Since when notifications have not gone out, from the first that did not after the last that did, and why the latest
+# did not. It stays until one goes out, or a sign-up brings a new token: an alert that never arrived is worth knowing
+# about after its Mac is back.
+pushes = {"failing_since": None, "error": None}
 
 
 def log(*parts):
     print(*parts, file=sys.stderr, flush=True)
+
+
+def iso(at):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def fleet_key():
+    """Fleet's key, as the Macs hold it, when it has been put in the key folder; a sign-up must then prove it has it."""
+    try:
+        with open(os.path.join(args.key_folder, "key")) as f:
+            key = f.read().strip()
+    except (OSError, ValueError):
+        return None
+    return key if len(key) >= 32 else None
+
+
+def proof(key, query):
+    """What a sign-up carries to show it was made with the key, good for that sign-up alone, without the key itself
+    crossing the network: the hex HMAC-SHA256, under the key, of "fleet-watch sign-up", a newline and the query as
+    sent. A host that is not the Pi, but was asked as if it were, can then only pass on the sign-up it was given."""
+    return hmac.new(key.encode(), b"fleet-watch sign-up\n" + query.encode(), hashlib.sha256).hexdigest()
 
 
 def push_key():
@@ -70,16 +106,24 @@ def mark(token):
 def registration():
     try:
         with open(REGISTRATION) as f:
-            return json.load(f)
+            found = json.load(f)
     except (OSError, ValueError):
         return None
+    return found if isinstance(found, dict) else None
 
 
 def save(path, text):
     fd, temporary = tempfile.mkstemp(dir=args.state_folder)
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def tailscale():
@@ -91,14 +135,23 @@ def tailscale():
         return None
 
 
+TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
 def address(host, status):
-    """The Pi runs without Tailscale's DNS, so a Mac's short name is looked up in Tailscale's own peer list."""
+    """A Mac's address on the tailnet, or None for a host that is not on it, which the Pi does not ask. The Pi runs
+    without Tailscale's DNS, so a name is looked up in Tailscale's own peer list; an address must be a tailnet one."""
     for peer in (status or {}).get("Peer", {}).values():
         names = {peer.get("HostName", "").lower(), peer.get("DNSName", "").rstrip(".").lower()}
         names |= {n.split(".")[0] for n in names if n}
-        if host.lower() in names and peer.get("TailscaleIPs"):
-            return peer["TailscaleIPs"][0]
-    return host
+        ips = peer.get("TailscaleIPs") or []
+        if (host.lower() in names or host in ips) and ips:
+            return next((ip for ip in ips if "." in ip), f"[{ips[0]}]")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return (host if ip.version == 4 else f"[{host}]") if any(ip in net for net in TAILNET) else None
 
 
 def b64(data):
@@ -119,45 +172,94 @@ def jwt(key, team):
     return signed["text"]
 
 
-def notify(registered, key, title, body):
-    """'taken', 'refused' (Apple will never take it, so don't retry) or 'failed' (try again next round)."""
+def failing(why):
+    if not pushes["failing_since"]:
+        pushes["failing_since"] = iso(time.time())
+    pushes["error"] = why[:200]
+
+
+def notify(registered, key, title, body, renewed=False):
+    """'taken'; 'refused' (Apple will never take it, so don't retry); 'failed' (try again next round); or 'offline'
+    (no answer at all: the Pi's own network is in doubt, and so is every miss it counted)."""
     try:
         token = jwt(key, registered["team"])
     except (ValueError, TypeError) as error:
         log("fleet-watch: the push key is unreadable:", error)
+        failing("the push key is unreadable")
         return "refused"
     payload = json.dumps({"aps": {"alert": {"title": title, "body": body}, "sound": "default"}})
-    # The signed token goes to curl in a header file, never on its command line where any process could read it.
-    with tempfile.NamedTemporaryFile("w", dir=args.state_folder, delete=True) as headers:
-        headers.write(f"authorization: bearer {token}\napns-topic: {registered['topic']}\napns-push-type: alert\n"
-                      f"apns-expiration: {int(time.time()) + 24 * 60 * 60}\ncontent-type: application/json\n")
-        headers.flush()
-        try:
-            done = subprocess.run(["curl", "-s", "--http2", "-m", "10", "-o", "-", "-w", "\n%{http_code}", "-H", "@" + headers.name,
-                                   "--data-binary", "@-", f"{args.push_host}/3/device/{registered['token']}"],
-                                  input=payload.encode(), capture_output=True, timeout=15)
-        except subprocess.TimeoutExpired:
-            return "failed"
+    headers = (f"authorization: bearer {token}\napns-topic: {registered['topic']}\napns-push-type: alert\n"
+               f"apns-expiration: {int(time.time()) + 24 * 60 * 60}\ncontent-type: application/json\n")
+    # The signed token goes to curl through a pipe, never on its command line, where any process could read it, and
+    # never into a file: the state folder is on the SD card, which can fill up or turn read-only, and a notification
+    # must still go out then.
+    reading, writing = os.pipe()
+    try:
+        os.write(writing, headers.encode())
+        os.close(writing)
+        writing = None
+        done = subprocess.run(["curl", "-s", "--http2", "-m", "10", "-o", "-", "-w", "\n%{http_code}", "-H", f"@/dev/fd/{reading}",
+                               "--data-binary", "@-", f"{args.push_host}/3/device/{registered['token']}"],
+                              input=payload.encode(), capture_output=True, timeout=15, pass_fds=(reading,))
+    except (OSError, subprocess.SubprocessError) as error:
+        failing(f"curl could not be run: {error}")
+        return "failed"
+    finally:
+        os.close(reading)
+        if writing is not None:
+            os.close(writing)
     reply, _, code = done.stdout.decode(errors="replace").rpartition("\n")
     if code == "200":
+        pushes.update(failing_since=None, error=None)
         return "taken"
-    log(f"fleet-watch: Apple answered {code or 'nothing'} to a notification: {reply[:200]}")
+    if code in ("", "000"):
+        log(f"fleet-watch: no answer from Apple to a notification (curl ended with {done.returncode})")
+        failing("no answer from Apple")
+        return "offline"
+    try:
+        reason = json.loads(reply).get("reason", "")
+    except (ValueError, AttributeError):
+        reason = ""
+    log(f"fleet-watch: Apple answered {code} to a notification: {reply[:200]}")
     if code == "403":
         signed["with"] = None
-    return "refused" if code in ("400", "403", "410") else "failed"
+        # A token can run out between two notifications; a new one is made and the notification sent again, once.
+        if reason == "ExpiredProviderToken" and not renewed:
+            return notify(registered, key, title, body, renewed=True)
+    failing(f"Apple answered {code} {reason}".strip())
+    return "refused" if code in ("400", "410") or (code == "403" and reason != "ExpiredProviderToken") else "failed"
+
+
+def read_alerted():
+    """The Macs already reported as not answering, a line each: a name may hold spaces, and a damaged byte must not
+    stop the watcher from starting."""
+    try:
+        with open(ALERTED, "rb") as f:
+            text = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return set()
+    return {line for line in text.split("\n") if line}
 
 
 missed = {}
-try:
-    alerted = set(open(ALERTED).read().split())
-except OSError:
-    alerted = set()
+alerted = read_alerted()
+on_disk = set(alerted)      # what the file holds: one that could not be written is written again the next round
+off_tailnet = set()         # registered Macs the Pi does not ask, since they are not on the tailnet
+
+
+class Unredirected(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None     # a redirect is an answer from the wrong place: not answering
+
+
+# Straight to the Mac: no proxy and no redirect.
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Unredirected)
 
 
 def answers(url):
     try:
-        with urllib.request.urlopen(url, timeout=8) as reply:
-            reply.read()
+        with opener.open(url, timeout=8) as reply:
+            reply.read(1 << 20)
             return reply.status == 200
     except Exception:
         return False
@@ -166,27 +268,58 @@ def answers(url):
 def round_():
     global alerted
     key, registered = push_key(), registration()
-    if not key or not registered or not registered["watch"]:
-        return
-    status = tailscale()
-    if not status or status.get("BackendState") != "Running":
-        return  # the Pi itself is off the tailnet; every Mac would look down
-    for gone in set(missed) - set(registered["watch"]):
+    if registered is None and os.path.exists(REGISTRATION):
+        # What was missed and reported stays as it is, and the status says why nothing is asked.
+        raise RuntimeError("the iPhone's sign-up cannot be read")
+    watch = (registered or {}).get("watch") or []
+    # Macs no longer signed up for are forgotten, also when none is left.
+    for gone in set(missed) - set(watch):
         del missed[gone]
-    before = set(alerted)
-    alerted &= set(registered["watch"])
-    for entry in registered["watch"]:
-        name, _, host = entry.partition("@")
-        if answers(f"http://{address(host, status)}:{args.mac_port}/status"):
-            missed[entry] = 0
-            if entry in alerted and notify(registered, key, name, "Answering again") != "failed":
-                alerted.discard(entry)
-        else:
-            missed[entry] = missed.get(entry, 0) + 1
-            if missed[entry] >= args.misses and entry not in alerted and notify(registered, key, name, "Not answering") != "failed":
-                alerted.add(entry)
-    if alerted != before:
-        save(ALERTED, "\n".join(sorted(alerted)))
+    off_tailnet.intersection_update(watch)
+    alerted &= set(watch)
+    try:
+        if not key or not watch:
+            return
+        status = tailscale()
+        if not status or status.get("BackendState") != "Running" or (status.get("Self") or {}).get("Online") is False:
+            # The Pi itself is off the tailnet or out of touch with it: every Mac would look down, and what was missed
+            # before proves nothing either, so the misses start over once the Pi is back.
+            missed.clear()
+            return
+        for entry in watch:
+            name, _, host = entry.partition("@")
+            target = address(host, status)
+            # A Mac that is not on the tailnet is not asked, and counts as not answering.
+            if target is None:
+                if entry not in off_tailnet:
+                    log(f"fleet-watch: {entry} is not on the tailnet, so it is not asked")
+                    off_tailnet.add(entry)
+            else:
+                off_tailnet.discard(entry)
+            if target is not None and answers(f"http://{target}:{args.mac_port}/status"):
+                missed[entry] = 0
+                if entry not in alerted:
+                    continue
+                sent = notify(registered, key, name, "Answering again")
+            else:
+                missed[entry] = missed.get(entry, 0) + 1
+                if missed[entry] < args.misses or entry in alerted:
+                    continue
+                sent = notify(registered, key, name, "Not answering")
+            if sent == "offline":
+                # No answer from Apple at all: the Pi's own network is in doubt, and with it every miss counted.
+                missed.clear()
+                break
+            if sent != "failed":        # taken, or refused for good: either way it is not sent again
+                if entry in alerted:
+                    alerted.discard(entry)
+                else:
+                    alerted.add(entry)
+    finally:
+        if alerted != on_disk:
+            save(ALERTED, "".join(entry + "\n" for entry in sorted(alerted)))
+            on_disk.clear()
+            on_disk.update(alerted)
 
 
 ONE = {"token": r"[0-9a-f]{64,200}", "topic": r"[A-Za-z0-9.-]{1,155}", "team": r"[A-Z0-9]{10}"}
@@ -194,46 +327,72 @@ WATCH = re.compile(r"[^@\x00-\x1f\x7f]{1,64}@[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
 
 
 def number(text):
+    """A finite number, or None: "nan" and "inf" parse as floats, and JSON has no way to write them."""
     try:
-        return float(text)
+        value = float(text)
     except (TypeError, ValueError):
         return None
+    return value if math.isfinite(value) else None
 
 
 def share_cap():
-    """The size Samba lets Time Machine fill on the share, from its 'fruit:time machine max size', in GB."""
+    """The size Samba lets Time Machine fill on the share, from its 'fruit:time machine max size', in GB. Samba reads
+    the letter in powers of 1,024: 440G is 472.4 GB."""
     try:
         for line in open(args.share_config):
             key, _, value = line.partition("=")
             if key.strip().lower() == "fruit:time machine max size":
                 found = re.fullmatch(r"\s*([0-9.]+)\s*([KMGT]?)B?\s*", value.upper())
-                if found:
-                    return round(float(found[1]) * {"": 1e-9, "K": 1e-6, "M": 1e-3, "G": 1, "T": 1e3}[found[2]], 1)
-    except OSError:
+                if found and number(found[1]) is not None:
+                    return round(number(found[1]) * 1024 ** ("", "K", "M", "G", "T").index(found[2]) / 1e9, 1)
+    except (OSError, ValueError):
         pass
     return None
+
+
+kept_samples = {"key": None, "rows": []}
+SAMPLES_READ = 1 << 20      # the last MB of samples: about six weeks of them
+
+
+def sample_lines():
+    """The samples file's header and its last lines. It gains a line every 5 minutes for good, so only its end is
+    read, and only when it has changed since the last status."""
+    found = os.stat(args.drive_samples)
+    if kept_samples["key"] == (found.st_size, found.st_mtime_ns):
+        return kept_samples["rows"]
+    with open(args.drive_samples, "rb") as f:
+        header = f.readline()
+        start = max(f.tell(), found.st_size - SAMPLES_READ)
+        f.seek(start)
+        lines = f.read().decode(errors="replace").splitlines()
+    if start > len(header):
+        lines = lines[1:]       # read from the middle of a line
+    rows = [header.decode(errors="replace").strip()] + lines
+    kept_samples.update(key=(found.st_size, found.st_mtime_ns), rows=rows)
+    return rows
 
 
 def drive():
     """The Time Machine drive's latest sample: when it was taken, whether the drive is mounted, its space, SMART
     health, temperature, wear, media errors, whether the Mac is connected and how fast it was written; then the
-    last day's hottest reading and what was written. Readings the sample left blank are left out."""
+    last day's hottest reading and what was written. Readings the sample left blank, or that are not numbers, are
+    left out."""
     result = {"for": args.drive_for}
     try:
-        with open(args.drive_samples) as f:
-            rows = f.read().splitlines()
+        rows = sample_lines()
         names = rows[0].split(",")
         samples = [dict(zip(names, line.split(","))) for line in rows[1:] if line]
         row = samples[-1] if samples else {}
         taken = time.mktime(time.strptime(row["time"], "%Y-%m-%d %H:%M:%S"))
         result["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(taken))
-    except (OSError, KeyError, ValueError, IndexError):
+    except (OSError, KeyError, ValueError, IndexError, OverflowError):
         return result
     result["mounted"] = row.get("mounted") == "yes"
-    if row.get("used_gb") and row.get("free_gb"):
-        result["free_gb"] = float(row["free_gb"])
-        result["used_gb"] = float(row["used_gb"])
-        result["total_gb"] = float(row["used_gb"]) + float(row["free_gb"])
+    used, free = number(row.get("used_gb")), number(row.get("free_gb"))
+    if used is not None and free is not None:
+        result["free_gb"] = free
+        result["used_gb"] = used
+        result["total_gb"] = used + free
     if row.get("smart"):
         result["health"] = row["smart"]
     for key, name in (("temp_c", "temp_c"), ("media_errors", "media_errors"), ("pct_used", "wear_pct"),
@@ -250,7 +409,7 @@ def drive():
         if last is not None and last + 1 < len(clients) and not result["mac_connected"]:
             try:
                 result["mac_disconnected"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.mktime(time.strptime(clients[last + 1][0], "%Y-%m-%d %H:%M:%S"))))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
     if number(row.get("write_mbs")) is not None:
         result["write_mbs"] = number(row["write_mbs"])
@@ -285,7 +444,7 @@ def backups():
     try:
         data = subprocess.run(command, capture_output=True, timeout=10).stdout
         record = plistlib.loads(data)
-    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
+    except Exception:   # a record cut off mid-write fails in the XML parser, with errors of its own
         backed_up["value"] = None
         return None
     found = []
@@ -379,7 +538,8 @@ def services():
             # Since when it has run and, for a timer, when it last fired. systemd 252 (the Pi's) prints a timer's last run
             # as a date even with --timestamp=unix ("Wed 2026-12-09 02:34:00 EST"), and its monotonic twin as a span
             # ("1month 4d 4h 34min"); the date is read where neither is a number.
-            times = "ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,LastTriggerUSec,LastTriggerUSecMonotonic"
+            times = ("ActiveEnterTimestamp,ActiveEnterTimestampMonotonic,InactiveEnterTimestamp,InactiveEnterTimestampMonotonic,"
+                     "LastTriggerUSec,LastTriggerUSecMonotonic")
             done = subprocess.run(["systemctl", "show", unit, "--timestamp=unix", "-p", "LoadState,ActiveState,SubState," + times],
                                   capture_output=True, text=True, timeout=5)
             if done.returncode != 0:            # a systemd too old for --timestamp
@@ -390,7 +550,9 @@ def services():
         if state.get("LoadState") != "loaded":
             continue
         entry = {"unit": unit, "active": state.get("ActiveState") == "active", "state": state.get("SubState", "")}
-        for key, name in (("ActiveEnterTimestamp", "since"), ("LastTriggerUSec", "last")):
+        # A running unit has run since it last started; a failed or stopped one has been down since it last stopped.
+        since = "ActiveEnterTimestamp" if entry["active"] else "InactiveEnterTimestamp"
+        for key, name in ((since, "since"), ("LastTriggerUSec", "last")):
             value, monotonic = state.get(key, ""), state.get(key + "Monotonic", "")
             if value[:1] == "@" and value[1:].isdigit() and int(value[1:]) > 0:
                 at = int(value[1:])
@@ -466,7 +628,7 @@ def power_dips():
         return dips["value"]
     dips["read"] = time.monotonic()
     command = [args.journalctl, "-k", "-b", "-o", "short-unix", "--no-pager", "-q"]
-    dips["value"] = None
+    value = None    # the last reading stays in the status until this one is done
     for attempt in (command, ["sudo", "-n"] + command):
         try:
             done = subprocess.run(attempt, capture_output=True, text=True, timeout=20)
@@ -484,23 +646,25 @@ def power_dips():
                 times.append(stamp)
         start = journal_start(attempt[:-len(command)])
         first = min(first, start) if first is not None and start is not None else first if first is not None else start
-        iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
-        dips["value"] = {"under_voltage_events": len(times)} | ({"under_voltage_counted_from": iso(first)} if first else {})
+        value = {"under_voltage_events": len(times)} | ({"under_voltage_counted_from": iso(first)} if first else {})
         if times:
-            dips["value"]["under_voltage_last"] = iso(max(times))
+            value["under_voltage_last"] = iso(max(times))
         break
-    return dips["value"]
+    dips["value"] = value
+    return value
 
 
-def journal_start(prefix):
+def journal_start(prefix, wait=10):
     """The time of the first line the journal keeps for this start-up, from any unit; nil when it cannot be read. Only
-    that line is read: journalctl is stopped once it has printed it."""
+    that line is read: journalctl is stopped once it has printed it, or after `wait` seconds without a line, since the
+    rounds wait for this and must not stop with it."""
     try:
         with subprocess.Popen(prefix + [args.journalctl, "-b", "-o", "short-unix", "--no-pager", "-q"],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True) as reading:
-            line = reading.stdout.readline()
+            ready, _, _ = select.select([reading.stdout], [], [], wait)
+            line = reading.stdout.readline() if ready else ""
             reading.kill()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return number(line.split(" ", 1)[0]) if line.strip() else None
 
@@ -561,6 +725,47 @@ def pi(status=None):
     return result
 
 
+def part(name, read):
+    """One part of the status, or None when it cannot be read."""
+    try:
+        return read()
+    except Exception as error:
+        log(f"fleet-watch: the status's {name} could not be read:", repr(error))
+        return None
+
+
+def finite(value):
+    """The answer with every number JSON cannot write (NaN, infinity) taken out: json.dumps would write them as bare
+    words, and the apps would then read nothing at all."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite(v) for v in value]
+    return value
+
+
+def alerting():
+    """What the Pi holds for the iPhone's notifications, and how they are going: when the last round ended and whether
+    it failed, since when notifications have failed and why, the Macs it does not ask because they are not on the
+    tailnet, and whether a sign-up must prove it holds Fleet's key."""
+    registered = registration() or {}
+    result = {"watching": registered.get("watch", []), "keyed": fleet_key() is not None}
+    if registered.get("token"):
+        result["device"] = mark(registered["token"])
+    if rounds["last"]:
+        result["last_round"] = rounds["last"]
+    if rounds["error"]:
+        result["round_error"] = rounds["error"]
+    if pushes["failing_since"]:
+        result["failing_since"] = pushes["failing_since"]
+        result["failure"] = pushes["error"]
+    if off_tailnet:
+        result["not_on_tailnet"] = sorted(off_tailnet)
+    return result
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, body=b""):
         self.send_response(code)
@@ -572,22 +777,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/status":
             return self.reply(404)
-        result = {"watcher": "fleet-watch", "pi": pi()}
+        # Each part is read on its own, so one that fails is left out instead of taking the whole answer with it: the
+        # apps would show the Pi as not answering.
+        result = {"watcher": "fleet-watch", "pi": part("pi", pi) or {}}
         if push_key():
-            registered = registration() or {}
-            result["push"] = {"watching": registered.get("watch", [])}
-            if registered.get("token"):
-                result["push"]["device"] = mark(registered["token"])
+            result["push"] = part("push", alerting)
         if args.drive_for:
-            result["drive"] = drive()
-            done = backups()
+            result["drive"] = part("drive", drive) or {"for": args.drive_for}
+            done = part("backups", backups)
             if done is not None:
                 result["drive"]["backups"] = done
-        self.reply(200, json.dumps(result).encode())
+        self.reply(200, json.dumps(finite({k: v for k, v in result.items() if v is not None})).encode())
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
-        if parts.path != "/push/register" or not push_key():
+        # As the helper's commands: X-Fleet and no Origin, so no web page can send one, every refusal the same 404.
+        if parts.path != "/push/register" or not push_key() or self.headers.get("X-Fleet") is None \
+                or self.headers.get("Origin") is not None:
+            return self.reply(404)
+        key = fleet_key()
+        if key and not hmac.compare_digest(self.headers.get("X-Fleet-Proof", "").strip().lower().encode(), proof(key, parts.query).encode()):
             return self.reply(404)
         query = urllib.parse.parse_qs(parts.query)
         values = {n: query.get(n, []) for n in ONE}
@@ -595,8 +804,15 @@ class Handler(BaseHTTPRequestHandler):
         if any(len(v) != 1 or not re.fullmatch(ONE[n], v[0]) for n, v in values.items()) \
                 or len(watch) > 16 or not all(WATCH.fullmatch(w) for w in watch):
             return self.reply(400)
-        with lock:
-            save(REGISTRATION, json.dumps({**{n: v[0] for n, v in values.items()}, "watch": sorted(watch)}))
+        try:
+            with lock:
+                before = (registration() or {}).get("token")
+                save(REGISTRATION, json.dumps({**{n: v[0] for n, v in values.items()}, "watch": sorted(set(watch))}))
+        except OSError as error:
+            log("fleet-watch: a sign-up could not be saved:", error)
+            return self.reply(500)
+        if before != values["token"][0]:
+            pushes.update(failing_since=None, error=None)     # a new device: what failed for the last one is past
         self.reply(200)
 
     def log_message(self, *_):
@@ -606,17 +822,19 @@ class Handler(BaseHTTPRequestHandler):
 def watching():
     while True:
         started = time.monotonic()
-        sample_cpu()
         try:
+            sample_cpu()
             sample_health()
             power_dips()
         except Exception as error:
             log("fleet-watch: a health sample failed:", repr(error))
         try:
-            with lock:
-                round_()
+            round_()
+            rounds["error"] = None
         except Exception as error:  # one bad round must not end the watcher
             log("fleet-watch: a round failed:", repr(error))
+            rounds["error"] = repr(error)[:200]
+        rounds["last"] = iso(time.time())
         time.sleep(max(1, args.every - (time.monotonic() - started)))
 
 
