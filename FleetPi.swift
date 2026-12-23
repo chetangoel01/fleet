@@ -142,7 +142,8 @@ struct PiPage: View {
                 }
                 if !state.problems.isEmpty {
                     Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                        Rows(rows: state.problems.map { Row(title: $0.detail.prefix(1).uppercased() + $0.detail.dropFirst(), level: $0.level, dot: $0.level) }).tile()
+                        // With what a warning counts beside it (the Macs it does not watch), and why in the tooltip.
+                        Rows(rows: state.problems.map { Row(title: $0.whole.prefix(1).uppercased() + $0.whole.dropFirst(), level: $0.level, dot: $0.level, note: $0.note) }).tile()
                     }
                 }
                 Spread(minimum: 160) {        // across the width, as a Mac's tiles
@@ -206,10 +207,10 @@ struct PiPage: View {
     }
 
     /// "Raspberry Pi 4 Model B Rev 1.4 · Raspberry Pi OS 12 · up 1 month", after "Offline, last heard at 4:10 PM" (or
-    /// "Watcher not answering", "Out of reach") while it does not answer.
+    /// "Watcher not answering", "Out of reach") while it does not answer; "last heard Tuesday at 4:10 PM" from another day.
     private func about(_ pi: Status.Pi) -> String {
         let word = state.why.word("watcher")
-        let heard = state.answeredAt.map { ", last heard at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+        let heard = state.answeredAt.map { ", last heard \(answered($0))" } ?? ""
         let silent: String? = state.failure == nil ? nil : word.prefix(1).uppercased() + word.dropFirst() + heard
         return [silent, pi.model, pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · ")
     }
@@ -231,7 +232,7 @@ struct PiPage: View {
         }
         if let memory = pi.memoryUsedPct {
             let used = pi.memoryUsedGb.flatMap { used in pi.memoryTotalGb.map { "\(String(format: "%.1f", used)) of \(memorySize($0))" } }
-            let swap = pi.swapUsedGb.flatMap { $0 >= 0.01 ? "\(megabytes($0 * 1000)) swap" : nil } ?? ""
+            let swap = pi.swapUsedGb.flatMap { $0 >= 0.01 ? "\(piGigabytes($0)) swap" : nil } ?? ""
             tiles.append((Row(title: "Memory", value: "\(Int(memory.rounded()))% · " + (used ?? "used")), memory / 100, swap))
         }
         // How many times power dipped since start-up, large, and when it last did; Too low in red while it is. From a

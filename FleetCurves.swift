@@ -181,15 +181,29 @@ struct CurveEditor: View {
     }
 
     private func use(_ profile: FanProfile) {
-        commitFields()
-        baseline = Double(profile.baseline)
-        chip = Self.points(profile.chip)
-        palm = Self.points(profile.palm)
-        selection = 0
+        afterTyping {
+            baseline = Double(profile.baseline)
+            chip = Self.points(profile.chip)
+            palm = Self.points(profile.palm)
+            selection = 0
+        }
     }
 
     /// A value still being typed is taken before anything reads the curve.
     private func commitFields() { NSApp.keyWindow?.makeFirstResponder(nil) }
+
+    /// Takes a value still being typed, then makes a change on the next turn, once that value has landed in the curve:
+    /// read before it lands, the curve is the one from before it (a point added against the old curve), and landing after
+    /// the change, it goes to the point that now has the selected place (2026-12-23).
+    private func afterTyping(_ change: @escaping @MainActor () -> Void) {
+        commitFields()
+        DispatchQueue.main.async { change() }
+    }
+
+    /// The widest gap between two neighbouring points, in degrees, and the first point of it.
+    private static func widestGap(_ points: [CurvePoint]) -> (index: Int, degrees: Double)? {
+        (0..<max(points.count - 1, 0)).map { (index: $0, degrees: points[$0 + 1].temperature - points[$0].temperature) }.max { $0.degrees < $1.degrees }
+    }
 
     var body: some View {
         // Everything below keeps the curve it was made for, so switching curves can't redirect an edit.
@@ -213,8 +227,9 @@ struct CurveEditor: View {
                 .frame(height: 230)
             HStack(spacing: 14) {
                 ControlGroup {
+                    // A new point goes a whole degree from each neighbour: with no gap of 2° there is no room for one.
                     Button { add(to: curve) } label: { Image(systemName: "plus") }
-                        .help("Add point").disabled(count >= 20)
+                        .help("Add point").disabled(count >= 20 || (Self.widestGap(curve.wrappedValue)?.degrees ?? 0) < 2)
                     Button { remove(from: curve) } label: { Image(systemName: "minus") }
                         .help("Remove point").disabled(!removable)
                 }
@@ -266,33 +281,37 @@ struct CurveEditor: View {
         Binding(get: { baseline }, set: { baseline = min(2500, max(1200, $0.rounded())) })
     }
 
-    /// Adds a point in the widest gap and selects it.
+    /// Adds a point in the middle of the widest gap and selects it. Only into a gap of 2° or more: the rounded middle of a
+    /// 1° gap is one of its ends, and the + button stacked a second point there.
     private func add(to curve: Binding<[CurvePoint]>) {
-        commitFields()
-        let points = curve.wrappedValue
-        guard points.count < 20, let widest = (0..<(points.count - 1)).max(by: {
-            points[$0 + 1].temperature - points[$0].temperature < points[$1 + 1].temperature - points[$1].temperature
-        }) else { return }
-        curve.wrappedValue.insert(CurvePoint(temperature: ((points[widest].temperature + points[widest + 1].temperature) / 2).rounded(),
-                                             fraction: (points[widest].fraction + points[widest + 1].fraction) / 2), at: widest + 1)
-        selection = widest + 1
+        afterTyping {
+            let points = curve.wrappedValue
+            guard points.count < 20, let widest = Self.widestGap(points), widest.degrees >= 2 else { return }
+            let (low, high) = (points[widest.index], points[widest.index + 1])
+            curve.wrappedValue.insert(CurvePoint(temperature: ((low.temperature + high.temperature) / 2).rounded(),
+                                                 fraction: (low.fraction + high.fraction) / 2), at: widest.index + 1)
+            selection = widest.index + 1
+        }
     }
 
-    /// A double-click on the graph: a new point on the curve at that temperature.
+    /// A double-click on the graph: a new point on the curve at that temperature, a whole degree from each neighbour.
     private func insert(_ temperature: Double, in curve: Binding<[CurvePoint]>) {
-        let points = curve.wrappedValue, degrees = temperature.rounded()
-        guard points.count < 20, degrees >= 10, let index = points.firstIndex(where: { $0.temperature > degrees }),
-              index == 0 || points[index - 1].temperature < degrees else { return }
-        commitFields()
-        curve.wrappedValue.insert(CurvePoint(temperature: degrees, fraction: (demand(at: degrees, on: points) * 100).rounded() / 100), at: index)
-        selection = index
+        let degrees = temperature.rounded()
+        afterTyping {
+            let points = curve.wrappedValue
+            guard points.count < 20, degrees >= 10, let index = points.firstIndex(where: { $0.temperature > degrees }),
+                  index == 0 || points[index - 1].temperature < degrees else { return }
+            curve.wrappedValue.insert(CurvePoint(temperature: degrees, fraction: (demand(at: degrees, on: points) * 100).rounded() / 100), at: index)
+            selection = index
+        }
     }
 
     private func remove(from curve: Binding<[CurvePoint]>) {
-        commitFields()
-        guard let index = selection, index < curve.wrappedValue.count - 1, curve.wrappedValue.count > 2 else { return }
-        curve.wrappedValue.remove(at: index)
-        selection = max(0, index - 1)
+        afterTyping {
+            guard let index = selection, index < curve.wrappedValue.count - 1, curve.wrappedValue.count > 2 else { return }
+            curve.wrappedValue.remove(at: index)
+            selection = max(0, index - 1)
+        }
     }
 
     /// The selected point's exact values, and the speed each fan runs at there. Typed values are held between the neighbours, like dragging.

@@ -1,0 +1,40 @@
+{
+  "watcher": "fleet-watch",
+  "pi": {
+    "model": "Raspberry Pi 4 Model B Rev 1.4",
+    "hostname": "raspberrypi",
+    "os": "Raspberry Pi OS 12 (bookworm)",
+    "temp_c": 51.6,
+    "temp_max_c_day": 58.0,
+    "cores": 4,
+    "cpu_pct": 3.2,
+    "loads": [0.08, 0.06, 0.05],
+    "memory_used_pct": 18.4,
+    "memory_used_gb": 1.45,
+    "memory_total_gb": 8.32,
+    "swap_used_gb": 0.21,
+    "swap_total_gb": 0.54,
+    "under_voltage_now": false,
+    "throttled_now": false,
+    "freq_capped_now": false,
+    "soft_temp_limit_now": false,
+    "under_voltage_events": 0,
+    "sd_free_gb": 41.2,
+    "sd_total_gb": 59.4,
+    "uptime_s": 1209600,
+    "services": [
+      {"unit": "smbd", "active": true, "state": "active", "since": "2026-12-01T09:00:00Z"},
+      {"unit": "tailscaled", "active": true, "state": "active", "since": "2026-12-01T09:00:00Z"},
+      {"unit": "fleet-watch", "active": true, "state": "active", "since": "2026-12-01T09:00:00Z"}
+    ]
+  },
+  "push": {
+    "device": "3f9a1c2e",
+    "watching": ["m1-server@m1-server.tail1234.ts.net", "mini@mini.tail1234.ts.net", "m5-macbook@192.0.2.20"],
+    "keyed": true,
+    "last_round": "2026-12-20T08:15:00Z",
+    "failing_since": "2026-12-20T08:02:00Z",
+    "failure": "Apple answered 403: ExpiredProviderToken",
+    "not_on_tailnet": ["m5-macbook@192.0.2.20"]
+  }
+}

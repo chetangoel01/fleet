@@ -1,10 +1,10 @@
 // Fleet's menu bar item: one icon, and a menu that shows how each Mac is doing. The window
 // (FleetWindow.swift) shows the same answers with more room.
 //
-// It keeps no timers. A status is fetched from each Mac's helper (fleetd), and this Mac's
-// Tailscale is asked whether this Mac is on the tailnet, when the app starts, each time the
-// menu opens, and when the window opens or comes to the front, so with both closed it does
-// nothing. The menu opens at once on the last readings and fills in as the answers land.
+// A status is fetched from each Mac's helper (fleetd), and this Mac's Tailscale is asked whether
+// this Mac is on the tailnet, when the app starts, each time the menu opens, when the window opens
+// or comes to the front, every 30 minutes, and in the seconds after an action it ran, so the change
+// shows. The menu opens at once on the last readings and fills in as the answers land.
 //
 //   Fleet.app/Contents/MacOS/Fleet                  run in the menu bar
 //   Fleet.app/Contents/MacOS/Fleet --dump           print the menu as text, and its width, and exit
@@ -73,15 +73,18 @@ var watcherURL: URL? = {
     return URL(string: "http://\(launchAddresses[piName] ?? piName):4791/status")
 }()
 
-/// Points each Mac asked by name, and the Pi, at the address Tailscale now lists for it. Says whether one changed.
+/// Points each other Mac, and the Pi, at the address Tailscale now lists for it: one asked by name until Tailscale listed
+/// it, and one whose address has changed since (a device added to the tailnet again gets a new one), which until
+/// 2026-12-23 went on being asked at the old address until Fleet restarted. One Tailscale does not list keeps what it
+/// has. Says whether one changed.
 func readdress(from addresses: [String: String]) -> Bool {
     var changed = false
-    for index in machines.indices where machines[index].ssh != nil && machines[index].url.host == machines[index].name {
-        guard let address = addresses[machines[index].name] else { continue }
+    for index in machines.indices where machines[index].ssh != nil {
+        guard let address = addresses[machines[index].name], machines[index].url.host != address else { continue }
         machines[index].url = URL(string: "http://\(address):4791/status")!
         changed = true
     }
-    if watcherURL?.host == piName, let address = addresses[piName] {
+    if let url = watcherURL, !url.isFileURL, let address = addresses[piName], url.host != address {
         watcherURL = URL(string: "http://\(address):4791/status")
         changed = true
     }
@@ -186,16 +189,28 @@ nonisolated func parseTailnet(_ data: Data) -> Tailnet? {
     case "Starting", "NoState": .starting
     default: .unknown
     }
-    var peers: [String: Tailnet.Peer] = [:]
+    // Where two devices could have one name, the device it is: one known by the first part of its DNS name before one
+    // known by its host name (only the DNS name is kept unique on a tailnet: a second "mini" is "mini-1"), one on this
+    // tailnet before one shared into it, then the one online, then the one seen last. The list is in no set order, and
+    // until 2026-12-23 whichever came first took the name.
+    var claims: [String: (rank: [Double], peer: Tailnet.Peer)] = [:]
+    let ours = (root["MagicDNSSuffix"] as? String)?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
     for peer in ((root["Peer"] as? [String: [String: Any]]) ?? [:]).values {
         let found = Tailnet.Peer(online: peer["Online"] as? Bool == true, expired: peer["Expired"] as? Bool == true,
                                  lastSeen: (peer["LastSeen"] as? String).flatMap(tailscaleTime),
                                  address: (peer["TailscaleIPs"] as? [String])?.first { $0.contains(".") })
-        let label = (peer["DNSName"] as? String)?.split(separator: ".").first.map(String.init)
-        let host = (peer["HostName"] as? String).flatMap { $0 == "localhost" ? nil : $0 }
-        for name in [label, host].compactMap({ $0?.lowercased() }) where peers[name] == nil { peers[name] = found }
+        let dns = (peer["DNSName"] as? String)?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let label = dns?.split(separator: ".").first.map(String.init)
+        let host = (peer["HostName"] as? String).flatMap { $0 == "localhost" ? nil : $0.lowercased() }
+        let onThisTailnet: Double = ours.map { dns?.hasSuffix("." + $0) == true } == true ? 1 : 0
+        let standing = [onThisTailnet, found.online ? 1 : 0, found.lastSeen?.timeIntervalSince1970 ?? 0]
+        for (name, byDNS) in [(label, 1.0), (host, 0.0)] {
+            guard let name else { continue }
+            let rank = [byDNS] + standing
+            if claims[name].map({ $0.rank.lexicographicallyPrecedes(rank) }) ?? true { claims[name] = (rank, found) }
+        }
     }
-    return Tailnet(here: here, peers: peers, health: root["Health"] as? [String] ?? [])
+    return Tailnet(here: here, peers: claims.mapValues { $0.peer }, health: root["Health"] as? [String] ?? [])
 }
 
 /// A time as Tailscale writes it, RFC 3339 with up to nine digits of a second, which ISO8601DateFormatter does not read:
@@ -641,7 +656,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
 
         let found = problems(status, on: machine, now: now)
         // Each warning opens its Mac's page, where the reading or the container it is about is.
-        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(machine.name), more: $0.more) })
+        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.note, action: .page(machine.name), more: $0.more) })
         // From this Mac's own helper, where this Mac's Tailscale was not asked (a saved status); else `reach` says.
         if reach.tailnet == nil, machine.ssh == nil, status.tailnet?.running == false {
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
@@ -739,8 +754,8 @@ struct PiState {
     var pi: Status.Pi? { answer?.pi }
     var drive: Status.PiDrive? { answer?.drive }
     var answering: Bool { answer != nil && failure == nil }
-    /// Its warnings while it answers, power too low first.
-    var problems: [Problem] { answering ? pi.map { piProblems($0, drive, power: true) } ?? [] : [] }
+    /// Its warnings while it answers, power too low first; with them, whether its notifications can go out.
+    var problems: [Problem] { answering ? pi.map { piProblems($0, drive, power: true, push: answer?.push) } ?? [] : [] }
     /// Its dot: red while it does not answer, since it is always on, unless this Mac is off the tailnet; grey until it
     /// first answers; else its warnings'.
     var level: Level {
@@ -777,7 +792,7 @@ func piRow(_ state: PiState) -> (row: Row, alerts: [Row]) {
     }
     guard let pi = state.pi else { return (Row(title: title, dot: .off), []) }
     let value = [state.drive?.writing == nil ? nil : "backing up", pi.tempC.map { "\(Int($0.rounded())) °C" }].compactMap { $0 }.joined(separator: " · ")
-    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, action: .page(piName)) }
+    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.note, action: .page(piName), more: $0.more) }
     return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state))])[0], mine(alerts))
 }
 
@@ -1119,30 +1134,83 @@ final class Fleet {
 
 let fleet = Fleet()
 
-/// Runs a command with no window, and nothing said when it works: the status asked for afterwards
-/// shows the change. When it fails, what the command printed is the explanation. `then` hears how it went.
-func runQuietly(_ name: String, _ command: String, then: (@MainActor (Bool) -> Void)? = nil) {
+/// Runs a command with no window, and nothing said when it works: the statuses asked for afterwards show the change.
+/// They are asked for at once and, once it worked, again `asksAgain` seconds later, since the answer at once is often
+/// from before the change: a helper keeps its snapshot for 5 seconds, a helper or watcher just restarted is not
+/// listening yet, and a backup or a fan switch takes a moment to show (until 2026-12-23 it asked once, and the window
+/// went on showing things as they were). When it fails, what the command printed is the explanation. One still running
+/// after `limit` seconds, an ssh that hangs say, is stopped with all it started, and said so. `then` hears how it went.
+func runQuietly(_ name: String, _ command: String, asksAgain: [Double] = [6, 15], limit: Double = 60, then: (@MainActor (Bool) -> Void)? = nil) {
     let process = Process(), output = Pipe()
     process.executableURL = URL(fileURLWithPath: "/bin/zsh")
     process.arguments = ["-c", command]
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = output
     process.standardError = output
+    let overdue = Overdue()
     process.terminationHandler = { finished in
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.main.async {
+            let worked = finished.terminationStatus == 0 && !overdue.stopped
             fleet.refresh()
-            then?(finished.terminationStatus == 0)
-            guard finished.terminationStatus != 0 else { return }
+            if worked {
+                for wait in asksAgain { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { fleet.refresh() } }
+            }
+            then?(worked)
+            guard !worked else { return }
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "\(name) did not work"
-            alert.informativeText = said.isEmpty ? "The command ended with status \(finished.terminationStatus)." : String(said.suffix(600))
+            let stopped = overdue.stopped ? "It was still running after \(Int(limit)) seconds, so Fleet stopped it." : nil
+            let printed = said.isEmpty ? nil : String(said.suffix(600))
+            alert.informativeText = [stopped, printed].compactMap { $0 }.joined(separator: "\n\n")
+            if alert.informativeText.isEmpty { alert.informativeText = "The command ended with status \(finished.terminationStatus)." }
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
         }
     }
-    do { try process.run() } catch { then?(false); NSAlert(error: error).runModal() }
+    do { try process.run() } catch { then?(false); NSAlert(error: error).runModal(); return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + limit) {
+        guard process.isRunning else { return }
+        overdue.stopped = true
+        let root = process.processIdentifier
+        DispatchQueue.global().async { stopAll(from: root) }
+    }
+}
+
+/// Whether a command `runQuietly` ran went past its limit and was stopped.
+final class Overdue { var stopped = false }
+
+/// Stops a command and all it started, the deepest first: zsh started for a pipeline or an interactive login shell keeps
+/// its children when it gets SIGTERM (an interactive shell ignores it), and those hold the output open. What is still
+/// running 3 seconds later is killed. The parents come from `ps`, which every Mac has.
+nonisolated func stopAll(from root: pid_t) {
+    let ps = Process(), output = Pipe()
+    ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+    ps.arguments = ["-A", "-o", "pid=", "-o", "ppid="]
+    ps.standardInput = FileHandle.nullDevice
+    ps.standardOutput = output
+    ps.standardError = FileHandle.nullDevice
+    var tree = [root]
+    if (try? ps.run()) != nil {
+        let listed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        ps.waitUntilExit()
+        var children: [pid_t: [pid_t]] = [:]
+        for line in listed.split(separator: "\n") {
+            let numbers = line.split(separator: " ").compactMap { pid_t($0) }
+            if numbers.count == 2 { children[numbers[1], default: []].append(numbers[0]) }
+        }
+        var next = 0
+        while next < tree.count {
+            tree += children[tree[next]] ?? []
+            next += 1
+        }
+    }
+    for pid in tree.reversed() { kill(pid, SIGTERM) }
+    let stopping = tree
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+        for pid in stopping where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+    }
 }
 
 func carryOut(_ action: Action) {
@@ -1171,40 +1239,58 @@ func carryOut(_ action: Action) {
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.
-            let key = (try? String(contentsOfFile: NSHomeDirectory() + "/" + keyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard key.utf8.count >= 32 else { return }
+            guard let key = helperKey() else { return }
             let board = NSPasteboard.general
             board.clearContents()
             board.setString(key, forType: .string)
             board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))   // clipboard managers skip what carries this
-            // Two minutes to paste it on the iPhone, then it is taken off the clipboard unless something else was copied since.
-            let copied = board.changeCount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { if board.changeCount == copied { board.clearContents() } }
+            // Two minutes to paste it on the iPhone, by the wall clock, which runs on while the Mac sleeps (the wait it
+            // had stopped with the Mac and was lost when Fleet quit); Fleet also takes it off when it quits or starts.
+            DispatchQueue.main.asyncAfter(wallDeadline: .now() + 120) { takeKeyOffClipboard() }
         }
     case .wake(let name, let command):
         // A Mac takes some seconds to wake and to rejoin the tailnet, so it is asked after a few times.
-        runQuietly("Wake \(name)", command) { worked in
-            guard worked else { return }
-            for wait in [8.0, 20, 40] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { fleet.refresh() } }
-        }
+        runQuietly("Wake \(name)", command, asksAgain: [8, 20, 40])
     case .curves(let machine):
         shown.curves = machine.name
         openWindow(.machine(machine.name))
     case .page(let name):
         openWindow(Page(named: name) ?? .overview)
     case .terminal(let command):
-        // Opening a .command file runs it in a Terminal window, without asking for permission to control Terminal.
+        // Opening a .command file runs it in a Terminal window, without asking for permission to control Terminal. A file
+        // of its own each time, which takes itself away once Terminal has started it: two opened at once both ran the
+        // second's command through one shared file (2026-12-23).
         let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("com.chetangoel.fleet")
-        let script = folder.appendingPathComponent("run.command")
+        let script = folder.appendingPathComponent("run-\(UUID().uuidString).command")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try "#!/bin/zsh\n\(command)\n".write(to: script, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            sweepScripts(in: folder)
+            try "#!/bin/zsh\nrm -f -- \"$0\"\n\(command)\n".write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
             NSWorkspace.shared.open(script)
         } catch {
             NSAlert(error: error).runModal()
         }
     }
+}
+
+/// Takes away the scripts of Terminal windows that never started them, a day on, and the one file all shared before.
+func sweepScripts(in folder: URL) {
+    let old = Date().addingTimeInterval(-86400)
+    let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    for file in files where file.pathExtension == "command" && file.lastPathComponent.hasPrefix("run") {
+        let made = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        if made < old { try? FileManager.default.removeItem(at: file) }
+    }
+}
+
+/// Takes this Mac's key off the clipboard while it is still there: two minutes after Copy iPhone Key, and when Fleet
+/// quits or starts, so a key copied just before a quit, a crash or a sleep does not stay on it. Whatever else was copied
+/// since is left alone.
+func takeKeyOffClipboard() {
+    guard let key = helperKey() else { return }
+    let board = NSPasteboard.general
+    if board.string(forType: .string) == key { board.clearContents() }
 }
 
 // MARK: - The menu bar item
@@ -1276,6 +1362,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu?.addItem(holder)
         fleet.changed = { [weak self] in self?.show() }
         fleet.refresh()
+        takeKeyOffClipboard()       // a key left there when Fleet last stopped
         let arguments = CommandLine.arguments
         // "--recheck SECONDS" asks again that often instead of every 30 minutes, for checking the re-check.
         recheck(every: arguments.firstIndex(of: "--recheck").flatMap { arguments.dropFirst($0 + 1).first }.flatMap { Double($0) } ?? 30 * 60)
@@ -1296,6 +1383,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         fleet.refresh()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        takeKeyOffClipboard()
     }
 
     /// Asks every Mac again every 30 minutes, as opening the menu does (chosen by Chetan on 2026-12-10), unless the
