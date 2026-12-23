@@ -52,7 +52,7 @@ struct PiCard: View {
                                     Label(pi.shortModel.map { "\($0) · \(power)" } ?? power, systemImage: "bolt")
                                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                                 }
-                                ForEach(Array(piProblems(pi, drive).enumerated()), id: \.offset) { ProblemLabel(problem: $1) }
+                                ForEach(keyed(piProblems(pi, drive, push: store.piPush)) { $0.whole }) { ProblemLabel(problem: $0.item) }
                             }
                         }
                         HStack(alignment: .top, spacing: 0) {
@@ -164,11 +164,11 @@ struct PiPage: View {
                         Text(pi.shortModel.map { "Raspberry \($0)" } ?? "Raspberry Pi").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                         Text([store.piAnswering ? nil : "Not answering", pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        // Power too low first, as on the card, where it has its own line.
-                        let problems = store.piAnswering ? piProblems(pi, drive, power: true) : []
+                        // Power too low first, as on the card, where it has its own line; here each with why, where known.
+                        let problems = store.piAnswering ? piProblems(pi, drive, power: true, push: store.piPush) : []
                         if !problems.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(problems.enumerated()), id: \.offset) { ProblemLabel(problem: $1) }
+                                ForEach(keyed(problems) { $0.whole }) { ProblemLabel(problem: $0.item, noted: true) }
                             }
                             .padding(.top, 10)
                         }
@@ -209,7 +209,9 @@ struct PiPage: View {
                     if let services = pi.services, !services.isEmpty {
                         Panel(title: "Services") {
                             ForEach(services, id: \.unit) { service in
-                                Line(title: serviceName(service.unit), value: piServiceValue(service, drive, push: store.piPush), level: service.active ? nil : .bad, note: service.unit)
+                                // The watcher's row coloured by its alerts, as on the Mac; their reasons are in the warnings above.
+                                let row = piServiceRow(service, drive, push: store.piPush)
+                                Line(title: row.title, value: row.value, level: row.level, note: service.unit)
                             }
                         }
                     }

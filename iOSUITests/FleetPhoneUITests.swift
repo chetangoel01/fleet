@@ -1,8 +1,9 @@
 // End to end, against the real helpers on the tailnet: add Macs in the editor, read the overview,
 // open a Mac's page, and keep m5-macbook awake and let it go again, from its card and from its page,
-// which leaves it as it was. Run from a Mac on the tailnet (the simulator uses the Mac's network):
+// which leaves it as it was. Run from a Mac on the tailnet (the simulator uses the Mac's network), in Fleet's own
+// simulator, never a shared one:
 //
-//   TEST_RUNNER_FLEET_TAILNET=tail1234.ts.net xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=iPhone 17' -resultBundlePath build/phone-e2e.xcresult
+//   TEST_RUNNER_FLEET_TAILNET=tail1234.ts.net xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=Fleet iPhone 17' -resultBundlePath build/phone-e2e.xcresult
 //
 // With FLEET_TAILNET (your tailnet's MagicDNS suffix) m1-server is added by its full name, as on a phone
 // whose DNS goes through Tailscale; without it, by its bare name.

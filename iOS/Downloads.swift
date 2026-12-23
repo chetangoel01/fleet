@@ -10,9 +10,10 @@ struct Downloads: View {
     var macs: [Mac]
 
     var body: some View {
+        // A Mac whose imports could not be read is shown too, to say so: until 2026-12-23 that read as none to import.
         let shown = macs.filter { mac in
             guard let downloads = mac.status?.downloads else { return false }
-            return !(downloads.items ?? []).isEmpty || !(downloads.imports?.items ?? []).isEmpty
+            return !(downloads.items ?? []).isEmpty || !(downloads.imports?.items ?? []).isEmpty || downloads.imports?.state == "unknown"
         }
         ForEach(shown) { mac in
             // Downloads are on m1-server alone today; a second Mac's panel says whose it is.
@@ -28,8 +29,10 @@ private struct DownloadPanel: View {
 
     var body: some View {
         let downloads = mac.status?.downloads
-        let items = (downloads?.items ?? []).sorted { (shelf($0).order, -$0.pct) < (shelf($1).order, -$1.pct) }
-        let imports = downloads?.imports?.items ?? []
+        // Keyed by name, numbered from the second of a name: two downloads of one name shared a row (until 2026-12-23).
+        let items = keyed((downloads?.items ?? []).sorted { (shelf($0).order, -$0.pct) < (shelf($1).order, -$1.pct) }) { $0.name }
+        let imports = keyed(downloads?.imports?.items ?? []) { "\($0.app) \($0.title)" }
+        let unreadImports = downloads?.imports?.state == "unknown" ? downloads?.imports : nil
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -37,19 +40,20 @@ private struct DownloadPanel: View {
                     if named { Text(mac.machine.name).font(.subheadline).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Text(summary(downloads, items)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                Text(summary(downloads, items.map(\.item))).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
                     .contentTransition(.numericText())
                 DownloadControls(mac: mac)
             }
             Panel(inset: 56) {
-                ForEach(items, id: \.name) { DownloadLine(item: $0) }
-                ForEach(Array(imports.enumerated()), id: \.offset) { _, item in
-                    let state = importState(item)
+                ForEach(items) { DownloadLine(item: $0.item) }
+                ForEach(imports) { entry in
+                    let item = entry.item, state = importState(item)
                     Line(title: item.title, value: state.words, level: state.level, note: item.reason, service: item.app)
                 }
+                if let unreadImports { Line(unread("Imports", unreadImports.error)) }
             }
         }
-        .animation(.smooth(duration: 0.25), value: items.map(\.name))
+        .animation(.smooth(duration: 0.25), value: items.map(\.id))
     }
 
     /// Beside the title: the speed of all of them and the cap in force ("4.2 MB/s · cap 5 MB/s"), or Paused.
@@ -107,7 +111,10 @@ private struct DownloadControls: View {
     var body: some View {
         if let downloads = mac.status?.downloads, let cap = downloads.capBytesPerS, store.commands(mac) {
             let paused = wantedPause ?? (downloads.paused == true)
-            let capped = wantedCap ?? (cap > 0 ? max(1, Int((cap / 1_000_000).rounded())) : 0)
+            // The cap offered that is in force, or nil for one set elsewhere, which ticks none of them and is named as it
+            // is: rounded to whole MB a second with a floor of 1, a cap under 1.5 MB/s read 1 MB/s (until 2026-12-23).
+            let capped: Int? = wantedCap ?? (cap > 0 ? wholeMegabytes(cap).flatMap { caps.contains($0) ? $0 : nil } : 0)
+            let on = capped.map { $0 > 0 } ?? true
             HStack(spacing: -8) {
                 if !(downloads.items ?? []).isEmpty {
                     Button {
@@ -120,15 +127,15 @@ private struct DownloadControls: View {
                     .accessibilityIdentifier("pause downloads \(mac.machine.name)")
                 }
                 Menu {
-                    Picker("Speed Cap", selection: Binding(get: { capped }, set: { new in
+                    Picker("Speed Cap", selection: Binding(get: { capped ?? -1 }, set: { new in
                         send("cap/\(new)") { wantedCap = new }
                     })) {
                         ForEach(caps, id: \.self) { Text($0 == 0 ? "No Cap" : "\($0) MB/s").tag($0) }
                     }
                 } label: {
-                    glyph("gauge.with.dots.needle.33percent", tinted: capped > 0, waiting: busy && wantedCap != nil)
+                    glyph("gauge.with.dots.needle.33percent", tinted: on, waiting: busy && wantedCap != nil)
                 }
-                .accessibilityLabel(capped > 0 ? "Speed cap, \(capped) MB/s" : "Speed cap, none")
+                .accessibilityLabel(on ? "Speed cap, \(capped.map { "\($0) MB/s" } ?? capWords(cap))" : "Speed cap, none")
                 .accessibilityIdentifier("cap downloads \(mac.machine.name)")
             }
             .disabled(busy)

@@ -50,22 +50,25 @@ struct Overview: View {
         let time = at.formatted(date: Calendar.current.isDateInToday(at) ? .omitted : .abbreviated, time: .shortened)
         guard store.answeredAt != nil else { return time }
         let look = store.macs.contains { !$0.found.isEmpty || $0.level == .bad || $0.level == .warn }
-            || store.pi.map { store.piAnswering && ($0.underVoltageNow == true || !piProblems($0, store.piDrive).isEmpty) } == true
+            || store.pi.map { store.piAnswering && ($0.underVoltageNow == true || !piProblems($0, store.piDrive, push: store.piPush).isEmpty) } == true
         return "\(look ? "Needs a look" : "All well") · \(time)"
     }
 
     private var content: some View {
         let macs = store.macs
         // Each problem is said once, where its subject is: a Mac's own on its card, the rest (stopped
-        // containers) here, each leading to its Mac. The store's full list is still what counts.
-        let alerts = macs.flatMap { mac in
+        // containers) here, each leading to its Mac. The store's full list is still what counts. Each row is
+        // keyed by its Mac and what it says: keyed by place, the rows under one that cleared took its place
+        // with their words changing in it.
+        let alerts = keyed(macs.flatMap { mac in
             mac.found.filter { $0.subject != mac.machine.name }.map { (mac: mac.id, name: mac.machine.name, problem: $0) }
-        }
+        }) { "\($0.mac) \($0.problem.subject) \($0.problem.detail)" }
         return ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if !alerts.isEmpty {
                     Panel(inset: 56) {
-                        ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
+                        ForEach(alerts) { entry in
+                            let alert = entry.item
                             HStack(spacing: 0) {
                                 NavigationLink(value: alert.mac) {
                                     Line(title: alert.problem.subject, value: alert.problem.whole, level: alert.problem.level,
@@ -156,9 +159,7 @@ struct Card: View {
                         PowerCaption(status: status)
                     }
                     if mac.status != nil {
-                        ForEach(Array(mac.found.filter { $0.subject == mac.machine.name }.enumerated()), id: \.offset) { _, problem in
-                            ProblemLabel(problem: problem)
-                        }
+                        ForEach(keyed(mac.found.filter { $0.subject == mac.machine.name }) { $0.whole }) { ProblemLabel(problem: $0.item) }
                     } else if waiting {
                         // Holds the power line's place until the first answer.
                         Label("100% · 00 W", systemImage: "battery.100percent")

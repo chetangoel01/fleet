@@ -102,9 +102,32 @@ func reading(_ value: String, unit: Font, hot: Bool = false) -> Text {
     return Text("\(Text(lead).foregroundStyle(quiet))\(Text(number))\(Text(value[space...]).font(unit).foregroundStyle(quiet))")
 }
 
-/// The helper's history as the charts take it: points with all five readings (time, CPU, memory, down, up).
+/// The helper's history as the charts take it: points with all five readings (time, CPU, memory, down, up), from the
+/// three hours up to its status. A helper before 0.4.7 keeps its last 180 points whatever their age, so after a sleep it
+/// sends points from before it too: drawn as the last three hours, an old peak set the scale and flattened them.
 func history(_ status: Status) -> [[Double]] {
-    status.history?.points?.filter { $0.count == 5 } ?? []
+    let points = status.history?.points?.filter { $0.count == 5 } ?? []
+    guard let until = status.time?.timeIntervalSince1970 ?? points.last?[0] else { return [] }
+    return points.filter { $0[0] >= until - 3 * 3600 && $0[0] <= until }
+}
+
+/// An item of a list with an id of its own, for a list whose items can say the same (two downloads of one name, two
+/// warnings alike): keyed by what they say alone they shared a row, and keyed by place a row that went handed its
+/// place to the next, whose words then changed in it.
+struct Keyed<Item>: Identifiable {
+    var id: String
+    var item: Item
+}
+
+/// Each item with an id from what it says, numbered from the second that says the same ("name #2").
+func keyed<Item>(_ items: [Item], by name: (Item) -> String) -> [Keyed<Item>] {
+    var seen: [String: Int] = [:]
+    return items.map { item in
+        let said = name(item)
+        seen[said, default: 0] += 1
+        let count = seen[said] ?? 1
+        return Keyed(id: count == 1 ? said : "\(said) #\(count)", item: item)
+    }
 }
 
 /// Cards give slightly when pressed, so a tap is felt to land. With Reduce Motion they dim instead.
@@ -150,7 +173,8 @@ struct PanelTitle: View {
     }
 }
 
-/// A group of rows on a rounded panel, as in Settings, under its title when it has one.
+/// A group of rows on a rounded panel, as in Settings, under its title when it has one. Each row keeps the id it came
+/// with, so a row that goes takes its own place with it, where its rows come with ids of their own.
 struct Panel<Content: View>: View {
     var title: String? = nil
     var value: String = ""
@@ -162,7 +186,7 @@ struct Panel<Content: View>: View {
             if let title { PanelTitle(title: title, value: value) }
             VStack(spacing: 0) {
                 Group(subviews: content) { rows in
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 { Divider().padding(.leading, inset) }
                         row
                     }
@@ -206,15 +230,23 @@ extension Line {
     init(_ row: Row) { self.init(title: row.title, value: row.value, level: row.level) }
 }
 
-/// A Mac's own warning, in its colour, as a sentence.
+/// A Mac's own warning, in its colour, as a sentence; with `noted`, where there is room, why under it, where that is known
+/// (the Pi's notifications not going out).
 struct ProblemLabel: View {
     var problem: Problem
+    var noted = false
 
     var body: some View {
-        Label(problem.whole.prefix(1).uppercased() + problem.whole.dropFirst(),
-              systemImage: problem.level == .bad ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(problem.level.color)
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(problem.whole.prefix(1).uppercased() + problem.whole.dropFirst())
+                if noted, let note = problem.note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            }
+        } icon: {
+            Image(systemName: problem.level == .bad ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(problem.level.color)
     }
 }
 
