@@ -75,7 +75,8 @@ struct Failure: Error { let message: String }
 
 final class Box<T> { var value: T?; init() {} }
 
-/// One queue owns all state, so nothing here needs a lock.
+/// One queue owns the helper's state: the connections, the history, the keep-awake hold, the snapshot. The readings
+/// that need none of it are taken side by side off this queue (see `status`), so what they share has a lock of its own.
 let work = DispatchQueue(label: "fleetd.work")
 let counters = NSLock()
 var spawned = 0
@@ -103,41 +104,58 @@ func within<T>(_ seconds: Double, _ body: @escaping () -> T) -> T? {
     return done.wait(timeout: .now() + seconds) == .success ? box.value : nil
 }
 
-/// Runs a tool and returns what it printed. The tool is stopped at the deadline.
-func run(_ tool: String, _ toolArguments: [String], environment: [String: String] = [:],
-         includeErrors: Bool = false, input: Data? = nil, mustSucceed: Bool = false, timeout: Double) throws -> String {
+/// A pipe, or a failure when the helper has no file left to make one with, which `Pipe` cannot report. With the
+/// readings taken side by side, a helper allowed few open files (the soak's fd-limit case allows 20) can run out.
+/// No other tool started meanwhile inherits either end: only the tool a pipe is made for gets a copy of its end.
+func makePipe() throws -> (reading: FileHandle, writing: FileHandle) {
+    var ends: [Int32] = [-1, -1]
+    guard pipe(&ends) == 0 else { throw Failure(message: "pipe: \(String(cString: strerror(errno)))") }
+    for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+    return (FileHandle(fileDescriptor: ends[0], closeOnDealloc: true), FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
+}
+
+/// Runs a tool and returns what it printed. The tool is stopped at the deadline, unless `stopAtDeadline` is false:
+/// then the deadline only ends the wait, and the tool is left to finish.
+func run(_ tool: String, _ toolArguments: [String], environment: [String: String] = [:], includeErrors: Bool = false,
+         input: Data? = nil, mustSucceed: Bool = false, stopAtDeadline: Bool = true, timeout: Double) throws -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: tool)
     process.arguments = toolArguments
     process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
-    let output = Pipe()
-    let entry = input.map { _ in Pipe() }
-    process.standardInput = entry ?? FileHandle.nullDevice
-    process.standardOutput = output
-    process.standardError = includeErrors ? output : FileHandle.nullDevice
+    let output = try makePipe()
+    let entry = try input.map { _ in try makePipe() }
+    process.standardInput = entry?.reading ?? FileHandle.nullDevice
+    process.standardOutput = output.writing
+    process.standardError = includeErrors ? output.writing : FileHandle.nullDevice
     try process.run()
+    // The tool has its own copies now. Ours of the ends it uses are closed, or reading its output would never end.
+    try? output.writing.close()
+    try? entry?.reading.close()
     if let entry, let input {    // a few hundred bytes at most, which the pipe holds whether or not the tool reads them
-        try? entry.fileHandleForWriting.write(contentsOf: input)
-        try? entry.fileHandleForWriting.close()
+        try? entry.writing.write(contentsOf: input)
+        try? entry.writing.close()
     }
     counters.lock(); spawned += 1; counters.unlock()
 
     // The reader owns the pipe: it reads until the tool lets go of its end, then closes ours.
     // Closing it from this thread while that read was still going crashed the helper on 2026-11-18,
     // the first time a tool ran past its deadline.
-    let reading = output.fileHandleForReading
+    let reading = output.reading
     let box = Box<Data>()
     let done = DispatchSemaphore(value: 0)
     DispatchQueue.global(qos: .utility).async {
         box.value = (try? reading.readToEnd()) ?? Data()
         try? reading.close()
         done.signal()
+        withExtendedLifetime(process) {}    // a tool left to finish keeps its Process until then
     }
     guard done.wait(timeout: .now() + timeout) == .success else {
+        let name = URL(fileURLWithPath: tool).lastPathComponent
+        guard stopAtDeadline else { throw Failure(message: "\(name) still running after \(Int(timeout)) s, left to finish") }
         process.terminate()
         let pid = process.processIdentifier   // a tool that ignores the polite request is killed
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(pid, SIGKILL) } }
-        throw Failure(message: "\(URL(fileURLWithPath: tool).lastPathComponent) timed out after \(Int(timeout)) s")
+        throw Failure(message: "\(name) timed out after \(Int(timeout)) s")
     }
     if mustSucceed {
         process.waitUntilExit()
@@ -183,8 +201,12 @@ func openFiles() -> [String: Any] {
           let limit = sysctlValue("kern.maxfiles", Int32(0)),
           let freeVnodes = sysctlValue("kern.free_vnodes", Int32(0)),
           let vnodeLimit = sysctlValue("kern.maxvnodes", Int32(0)) else { return unknown("sysctl failed") }
+    // The kernel makes vnodes as files are opened, up to its limit, and only then takes free ones back: what is left
+    // is the free ones and those not made yet. Read as 64 bits, which also takes a 32-bit count; where the count made
+    // cannot be read, the free ones alone, as before.
+    let made = sysctlValue("kern.num_vnodes", Int64(0)).map { Int($0) } ?? Int(vnodeLimit)
     return ["state": "ok", "open": Int(open), "limit": Int(limit),
-            "vnodes_free": Int(freeVnodes), "vnodes_limit": Int(vnodeLimit)]
+            "vnodes_free": Int(freeVnodes) + max(0, Int(vnodeLimit) - made), "vnodes_limit": Int(vnodeLimit)]
 }
 
 func uptimeSeconds() -> Any {
@@ -215,13 +237,17 @@ func power() -> [String: Any] {
 
 func disks() -> [String: Any] {
     let keys: [URLResourceKey] = [.volumeNameKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey,
-                                  .volumeIsInternalKey, .volumeIsLocalKey]
+                                  .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsReadOnlyKey]
     let found: [[String: Any]]? = within(3) {
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys,
                                                            options: [.skipHiddenVolumes]) ?? []
         return volumes.compactMap { url -> [String: Any]? in
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true,
                   let total = values.volumeTotalCapacity, total > 0 else { return nil }
+            // A read-only volume, such as a mounted disk image, is as full as it was made and never fills: shown, it read
+            // as a drive with no room left. The startup disk is read-only too, a sealed system volume that shares its
+            // space with the data volume, and is the one kept.
+            if values.volumeIsReadOnly == true, url.path != "/" { return nil }
             return ["name": values.volumeName ?? url.lastPathComponent, "path": url.path,
                     "free_gb": oneDecimal(Double(values.volumeAvailableCapacity ?? 0) / 1e9),
                     "total_gb": oneDecimal(Double(total) / 1e9),
@@ -400,6 +426,8 @@ func downloadState(_ state: String?) -> String {
 /// Radarr, Sonarr or whoever added it gave it), which the apps sort into movies, TV and books. With them come the
 /// speed of all of them, the download limit in force (0 for none) and what Radarr and Sonarr have yet to import.
 func downloads(_ containers: [String: Any]) -> [String: Any] {
+    // With the containers unread, whether qBittorrent runs is not known either, which is not the same as no downloads.
+    if containers["state"] as? String == "unknown" { return unknown("the containers could not be read") }
     let running = (containers["items"] as? [[String: Any]])?.contains {
         $0["name"] as? String == "qbittorrent" && $0["state"] as? String == "running"
     }
@@ -448,7 +476,9 @@ let importers = [("radarr", 7878, "v3"), ("sonarr", 8989, "v3")]
 /// left out, as the Syncthing reading leaves out paths. Read at most every 30 s (`slowImports`): a queue changes
 /// slowly, and each app is one more command run in a container.
 func imports() -> [String: Any] {
-    let running = Set(((containers()["items"] as? [[String: Any]]) ?? []).filter { $0["state"] as? String == "running" }
+    let list = containers()
+    if list["state"] as? String == "unknown" { return unknown("the containers could not be read") }
+    let running = Set(((list["items"] as? [[String: Any]]) ?? []).filter { $0["state"] as? String == "running" }
         .compactMap { $0["name"] as? String })
     let present = importers.filter { running.contains($0.0) }
     guard !present.isEmpty else { return ["state": "none"] }
@@ -672,7 +702,7 @@ func schedules() -> [String: Any] {
 
 func jobs() -> [String: Any] {
     do {
-        let text = try run("/bin/launchctl", ["list"], timeout: 3)
+        let text = try run("/bin/launchctl", ["list"], mustSucceed: true, timeout: 3)
         var count = 0
         var failed: [[String: Any]] = []
         for line in text.split(separator: "\n").dropFirst() {
@@ -760,6 +790,7 @@ func wake(_ address: String) -> String? {
 /// What a command asks for, such as "/awake/on", or nil for a request that is not a command: it must be a
 /// POST with an X-Fleet header and no Origin. A web page cannot add the header without first asking the
 /// helper's leave, which is never given, and a browser puts Origin on every request a page sends this way.
+/// `lines` are the request line and the headers, and nothing after the blank line that ends them.
 func commandTarget(_ lines: [String]) -> String? {
     let headers = lines.dropFirst().map { $0.lowercased() }
     let request = (lines.first ?? "").split(separator: " ")
@@ -836,23 +867,28 @@ func fanCommand(_ target: String) -> (() -> Bool)? {
     guard target.hasPrefix(prefix) else { return nil }
     let name = target.dropFirst(prefix.count), profile = fanProfiles.first { fanPath($0.name) == name }
     guard name == "automatic" || profile != nil else { return nil }
+    // A switch still going at 18 s is answered 502 and left to finish: stopped there, Cooler's script could be cut off
+    // halfway, before its clean-up had put back the setup it found.
     return {
         (try? run(applyProfile[0], Array(applyProfile.dropFirst()) + [profile == nil ? "automatic" : "curve"],
-                  input: Data((profile?.edit ?? "").utf8), mustSucceed: true, timeout: 18)) != nil
+                  input: Data((profile?.edit ?? "").utf8), mustSucceed: true, stopAtDeadline: false, timeout: 18)) != nil
     }
 }
 
-/// "/power/sleep", the Apple menu's Sleep, as the work to do, or nil when the command is not that. The Mac sleeps a
-/// second after the work says it will, so the answer gets out first. A hold that keeps the Mac awake does not stop
-/// it: that is against sleeping when idle, and comes back when the Mac wakes. A Mac set never to sleep refuses,
-/// as macOS would: m1-server, on 2026-12-02, answered that it would sleep and stayed awake.
+/// "/power/sleep", the Apple menu's Sleep, as the work to do, or nil when the command is not that. The work only says
+/// whether the Mac will sleep; it sleeps a second after the answer is out (`afterAnswer`). A hold that keeps the Mac
+/// awake does not stop it: that is against sleeping when idle, and comes back when the Mac wakes. A Mac set never to
+/// sleep refuses, as macOS would: m1-server, on 2026-12-02, answered that it would sleep and stayed awake.
 func sleepCommand(_ target: String) -> (() -> Bool)? {
     guard target == "/power/sleep" else { return nil }
-    return {
-        guard !sleepDisabled() else { return false }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) { _ = try? run(sleepTool[0], Array(sleepTool.dropFirst()), timeout: 10) }
-        return true
-    }
+    return { !sleepDisabled() }
+}
+
+/// What a command that was carried out leaves for a second after its answer is out, or nil. Sleep is put off until
+/// then: put off from the end of the work instead, it could come first, while a status held up the answer.
+func afterAnswer(_ target: String) -> (() -> Void)? {
+    guard target == "/power/sleep" else { return nil }
+    return { _ = try? run(sleepTool[0], Array(sleepTool.dropFirst()), timeout: 10) }
 }
 
 /// "/power/restart" as the work to do, or nil when the command is not that. System Events is asked for a restart, as
@@ -939,12 +975,17 @@ func carriedInstaller(beside folder: String) -> String? {
         return (try? String(contentsOfFile: folder + "/version", encoding: .utf8)) == version ? nil : installer
     }
     // The controller's own read-only check says whether it knows this Mac's sensors and fans. Asked once: hardware does not change.
-    if canCool == nil {
+    learned.lock(); var can = canCool; learned.unlock()
+    if can == nil {
         let checked = try? run(helpers.appendingPathComponent("cooler").path, ["check", carried.appendingPathComponent("config.json").path], timeout: 3)
-        canCool = checked?.contains("\"mode\":\"custom\"") == true
+        can = checked?.contains("\"mode\":\"custom\"") == true
+        learned.lock(); canCool = can; learned.unlock()
     }
-    return canCool == true ? installer : nil
+    return can == true ? installer : nil
 }
+/// What the helper learns once and keeps: whether Cooler could run this Mac's fans, and what the fans can do
+/// (`fanHardware`). The readings that learn them run side by side, so both are behind this lock.
+let learned = NSLock()
 var canCool: Bool?
 
 /// Cooler, the fan controller, where it is installed: whether its controller is running and the
@@ -980,8 +1021,12 @@ func cooling() -> [String: Any] {
        let baseline = custom["baselineRPM"] as? Double, let curve = points(custom["curve"]), let palm = points(custom["palmCurve"]) {
         result["custom"] = ["baseline_rpm": Int(baseline), "curve": curve, "palm_curve": palm]
     }
-    if fanHardware == nil { fanHardware = readFanHardware(folder + "/cooler") }
-    if let fanHardware { result.merge(fanHardware) { old, _ in old } }
+    learned.lock(); var fans = fanHardware; learned.unlock()
+    if fans == nil {
+        fans = readFanHardware(folder + "/cooler")
+        learned.lock(); fanHardware = fans; learned.unlock()
+    }
+    if let fans { result.merge(fans) { old, _ in old } }
     return result
 }
 
@@ -1039,9 +1084,11 @@ func sleepDisabled() -> Bool {
 func thermal() -> [String: Any] {
     let folder = "/Library/Application Support/Cooler"
     guard FileManager.default.isExecutableFile(atPath: folder + "/cooler") else { return ["state": "none"] }
-    // While Cooler's fan curve is running it rewrites this file every few seconds, so reading it is free.
+    // While Cooler's fan curve is running it rewrites this file every few seconds, so reading it is free. In automatic
+    // mode it is rewritten too, with no fan speeds: macOS sets them, and only the probe reads them.
     if let data = FileManager.default.contents(atPath: folder + "/status.json"),
        let written = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       written["mode"] as? String == "custom",
        let time = (written["time"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }),
        Date().timeIntervalSince(time) < 60, let cpu = written["cpu"] as? Double {
         let targets = (written["targets"] as? [NSNumber] ?? []).map { $0.intValue }
@@ -1073,7 +1120,7 @@ func thermal() -> [String: Any] {
 
 func busiest() -> [String: Any] {
     do {
-        let text = try run("/bin/ps", ["-Aco", "pcpu=,rss=,comm="], timeout: 3)
+        let text = try run("/bin/ps", ["-Aco", "pcpu=,rss=,comm="], mustSucceed: true, timeout: 3)
         var topCPU = (name: "", value: -1.0)
         var topMemory = (name: "", value: -1.0)
         for line in text.split(separator: "\n") {
@@ -1114,10 +1161,12 @@ func brewOutdated() -> [String: Any] {
     let brew = "/opt/homebrew/bin/brew"
     guard FileManager.default.isExecutableFile(atPath: brew) else { return ["state": "none"] }
     do {
-        // Uses brew's last fetched data: this never contacts the network.
+        // Uses brew's last fetched data: this never contacts the network. Asked of no package in particular it ends
+        // with 0 whatever is outdated (`Homebrew.failed = args.named.present? && outdated.present?` in its
+        // cmd/outdated.rb), so any other end is a failure, not a Mac with nothing to upgrade.
         let text = try run(brew, ["outdated", "--quiet"],
                            environment: ["HOMEBREW_NO_AUTO_UPDATE": "1", "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"],
-                           timeout: 60)
+                           mustSucceed: true, timeout: 60)
         let names = text.split(separator: "\n").map(String.init)
         return ["state": "ok", "outdated": names.count, "names": names]
     } catch let failure as Failure {
@@ -1128,36 +1177,51 @@ func brewOutdated() -> [String: Any] {
 }
 
 /// A slow reading. A request never waits for it: it gets the last value, and a
-/// refresh starts in the background when that value is older than `maxAge`, or when
-/// `changed` reports something newer than the last read began. In that second case the
-/// old value is known to be wrong, so requests get "pending" until the new one is in.
+/// refresh starts in the background when that value is older than `maxAge` (`retryAfter` for
+/// a read that failed), or when `changed` reports something newer than the last read began.
+/// In that second case the old value is known to be wrong, so requests get "pending" until
+/// the new one is in. Asked from readings that run side by side, so behind a lock.
 final class Slow {
     let maxAge: Double
+    let retryAfter: Double
     let read: () -> [String: Any]
     let changed: () -> Date?
-    var value: [String: Any] = ["state": "pending"]
-    var checked: Date?
-    var began = Date.distantPast
-    var busy = false
+    private let lock = NSLock()
+    private var value: [String: Any] = ["state": "pending"]
+    private var checked: Date?
+    private var began = Date.distantPast
+    private var busy = false
 
-    init(maxAge: Double, changed: @escaping () -> Date? = { nil }, read: @escaping () -> [String: Any]) {
-        self.maxAge = maxAge; self.changed = changed; self.read = read
+    init(maxAge: Double, retryAfter: Double? = nil, changed: @escaping () -> Date? = { nil }, read: @escaping () -> [String: Any]) {
+        self.maxAge = maxAge; self.retryAfter = retryAfter ?? maxAge; self.changed = changed; self.read = read
     }
 
     func current() -> [String: Any] {
-        let stale = changed().map { $0 > began } ?? false
-        if !busy, stale || (checked.map { Date().timeIntervalSince($0) > maxAge } ?? true) {
+        let newest = changed()
+        lock.lock()
+        defer { lock.unlock() }
+        let stale = newest.map { $0 > began } ?? false
+        let keep = value["state"] as? String == "unknown" ? retryAfter : maxAge
+        if !busy, stale || (checked.map { Date().timeIntervalSince($0) > keep } ?? true) {
             busy = true
             began = Date()
             if stale { value = ["state": "pending"]; checked = nil }
             DispatchQueue.global(qos: .utility).async {
                 let fresh = self.read()
-                work.async { self.value = fresh; self.checked = Date(); self.busy = false }
+                self.lock.lock(); self.value = fresh; self.checked = Date(); self.busy = false; self.lock.unlock()
             }
         }
         var result = value
         if let checked { result["checked"] = iso(checked) }
         return result
+    }
+
+    /// Reads now, on this thread, as a refresh that has just ended would have: for `--once`, which leaves before a
+    /// refresh in the background could come in.
+    func readNow() {
+        lock.lock(); began = Date(); lock.unlock()
+        let fresh = read()
+        lock.lock(); value = fresh; checked = Date(); lock.unlock()
     }
 }
 
@@ -1171,7 +1235,8 @@ func brewChanged() -> Date? {
     return watched.compactMap { (try? files.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }.max()
 }
 
-let slowBrew = Slow(maxAge: 6 * 60 * 60, changed: brewChanged, read: brewOutdated)
+/// Every 6 hours, or 10 minutes after a read that failed, so that one failure is not kept for 6 hours.
+let slowBrew = Slow(maxAge: 6 * 60 * 60, retryAfter: 10 * 60, changed: brewChanged, read: brewOutdated)
 
 // MARK: Load and network
 
@@ -1179,7 +1244,7 @@ let slowBrew = Slow(maxAge: 6 * 60 * 60, changed: brewChanged, read: brewOutdate
 struct Counts {
     var at = Date()
     var cores: [(busy: UInt32, total: UInt32)] = []     // ticks, per core
-    var received: UInt32 = 0, sent: UInt32 = 0          // bytes, across the en interfaces
+    var traffic: [String: (received: UInt32, sent: UInt32)] = [:]   // bytes, per en interface that is up
     var addresses: [String: String] = [:]               // interface: its IPv4 address
     var subnets: [String: String] = [:]                 // interface: the network it is on, as "10.0.0.0/24"
     var broadcasts: [String] = []                       // the address that reaches everyone on each en interface's network
@@ -1214,8 +1279,7 @@ func counts() -> Counts {
         guard let address = current.pointee.ifa_addr, current.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
         if address.pointee.sa_family == UInt8(AF_LINK), name.hasPrefix("en"), let data = current.pointee.ifa_data {
             let bytes = data.assumingMemoryBound(to: if_data.self).pointee
-            found.received &+= bytes.ifi_ibytes
-            found.sent &+= bytes.ifi_obytes
+            found.traffic[name] = (bytes.ifi_ibytes, bytes.ifi_obytes)
         } else if address.pointee.sa_family == UInt8(AF_INET) {
             found.addresses[name] = numeric(address)
             if let mask = current.pointee.ifa_netmask {
@@ -1234,12 +1298,27 @@ func counts() -> Counts {
     return found
 }
 
+/// The bytes received and sent between two counts, over the en interfaces up at both. One that came up or went down
+/// in between would otherwise add, or take away, all it had ever counted, read as tens of MB a second for a minute.
+/// Each counter is 32 bits and wraps, which the subtraction allows for.
+func moved(_ before: Counts, _ now: Counts) -> (received: UInt64, sent: UInt64) {
+    var received: UInt64 = 0, sent: UInt64 = 0
+    for (name, new) in now.traffic {
+        guard let old = before.traffic[name] else { continue }
+        received += UInt64(new.received &- old.received)
+        sent += UInt64(new.sent &- old.sent)
+    }
+    return (received, sent)
+}
+
 // MARK: History
 
 /// The last three hours, a point a minute, for the window's graphs. This is the helper's one timer:
 /// it reads the counters every 20 seconds, adds up what changed, and closes a point once a minute.
-/// The history is kept in memory, so a restarted helper starts with none.
-var history: [[Int]] = []       // unix time, CPU %, memory free %, bytes a second down, bytes a second up
+/// The history is kept in memory, so a restarted helper starts with none. Points go by age, not only by count:
+/// after a night's sleep the points from before it are hours old, and drawn they squeezed the last three hours.
+var history: [[Int]] = []       // unix time, CPU %, memory used %, bytes a second down, bytes a second up
+let historySpan = 3 * 60 * 60   // seconds
 var ticks: [Counts] = []        // the last two counts, older first
 var minute = (since: Date(), busy: UInt64(0), total: UInt64(0), received: UInt64(0), sent: UInt64(0))
 let sampler = DispatchSource.makeTimerSource(queue: work)
@@ -1247,6 +1326,8 @@ let sampler = DispatchSource.makeTimerSource(queue: work)
 func sample() {
     let now = counts()
     defer { ticks = Array((ticks + [now]).suffix(2)) }
+    let oldest = Int(now.at.timeIntervalSince1970) - historySpan
+    history.removeAll { $0[0] < oldest }
     // A count more than 45 s old means the Mac slept, and nothing is known about the time between.
     guard let before = ticks.last, now.at.timeIntervalSince(before.at) < 45, before.cores.count == now.cores.count else {
         minute = (now.at, 0, 0, 0, 0)
@@ -1256,8 +1337,9 @@ func sample() {
         minute.busy += UInt64(new.busy &- old.busy)
         minute.total += UInt64(new.total &- old.total)
     }
-    minute.received += UInt64(now.received &- before.received)
-    minute.sent += UInt64(now.sent &- before.sent)
+    let traffic = moved(before, now)
+    minute.received += traffic.received
+    minute.sent += traffic.sent
     let seconds = now.at.timeIntervalSince(minute.since)
     guard seconds >= 55 else { return }
     history.append([Int(now.at.timeIntervalSince1970),
@@ -1290,9 +1372,9 @@ func loadAndNetwork() -> (cpu: [String: Any], network: [String: Any]) {
     let cpu: [String: Any] = cores.isEmpty ? unknown("processor counters unreadable")
         : ["state": "ok", "usage_pct": cores.reduce(0, +) / cores.count, "cores_pct": cores, "over_s": over]
 
+    let traffic = moved(before, now)
     var network: [String: Any] = ["state": "ok", "over_s": over,
-                                  "down_bps": Int(Double(now.received &- before.received) / seconds),
-                                  "up_bps": Int(Double(now.sent &- before.sent) / seconds)]
+                                  "down_bps": Int(Double(traffic.received) / seconds), "up_bps": Int(Double(traffic.sent) / seconds)]
     // The interface the default route uses, under the name System Settings gives it ("Wi-Fi", "Ethernet").
     let global = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
     if let primary = global?["PrimaryInterface"] as? String {
@@ -1342,8 +1424,9 @@ func startTailscaleAfterStartUp() {
 }
 
 /// The other devices on the tailnet that are online, and whether this Mac reaches each directly or
-/// through one of Tailscale's relays. A peer nothing has been sent to lately has no path to report.
-func tailnet() -> [String: Any] {
+/// through one of Tailscale's relays. A peer nothing has been sent to lately has no path to report. `started` is
+/// when the helper started Tailscale after a start-up, read on the work queue, which owns it.
+func tailnet(started: Date?) -> [String: Any] {
     guard FileManager.default.isExecutableFile(atPath: tailscaleTool) else { return ["state": "absent"] }
     do {
         guard let parsed = try tailscaleStatus() else { return unknown("status unreadable") }
@@ -1353,7 +1436,7 @@ func tailnet() -> [String: Any] {
             return ["name": name, "direct": direct, "active": direct || peer["Active"] as? Bool == true, "relay": peer["Relay"] as? String ?? ""]
         }
         var result: [String: Any] = ["state": "ok", "running": parsed["BackendState"] as? String == "Running", "peers": peers.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }]
-        if let started = tailscaleStarted { result["started_by_fleet"] = iso(started) }
+        if let started { result["started_by_fleet"] = iso(started) }
         return result
     } catch let failure as Failure {
         return unknown(failure.message)
@@ -1402,9 +1485,58 @@ func hostName() -> String {
     return String(String(cString: buffer).prefix { $0 != "." })
 }
 
+/// The readings a status takes off the work queue, each kept as it comes in, with how long it took.
+final class Taken {
+    private let lock = NSLock()
+    private var values: [String: [String: Any]] = [:]
+    private var times: [String: Int] = [:]
+
+    func put(_ name: String, _ value: [String: Any], since began: Date) {
+        let ms = Int(Date().timeIntervalSince(began) * 1000)
+        lock.lock(); values[name] = value; times[name] = ms; lock.unlock()
+    }
+
+    func all() -> (values: [String: [String: Any]], times: [String: Int]) {
+        lock.lock(); defer { lock.unlock() }
+        return (values, times)
+    }
+}
+
+/// How long a status waits for its readings, in seconds. The apps give up after 6, and each reading has its own limit
+/// as well (3 s for most). One still going then is reported as not read, and named in `slow_ms`.
+let statusWait = 4.0
+
+/// The status. The readings that need nothing the work queue owns are taken side by side, off it: taken one after
+/// another, each within its own limit, a bad moment added theirs up to about 30 seconds.
 func status() -> [String: Any] {
     let start = Date()
     var slow: [String: Int] = [:]   // readings that took 100 ms or more, so a slow status names its cause
+    let taken = Taken()
+    let group = DispatchGroup()
+    var aside: [String] = []
+    func takeAside(_ names: [String], _ read: @escaping () -> Void) {
+        aside += names
+        group.enter()
+        DispatchQueue.global(qos: .utility).async { read(); group.leave() }
+    }
+    // The downloads are read once the containers say whether qBittorrent runs.
+    takeAside(["containers", "downloads"]) {
+        let began = Date(), list = containers()
+        taken.put("containers", list, since: began)
+        let next = Date()
+        taken.put("downloads", downloads(list), since: next)
+    }
+    let started = tailscaleStarted
+    let readings: [(String, () -> [String: Any])] = [
+        ("power", power), ("disks", disks), ("jobs", jobs), ("busiest", busiest), ("thermal", thermal),
+        ("cooling", cooling), ("time_machine", timeMachine), ("schedules", schedules),
+        ("tailnet", { tailnet(started: started) }), ("syncthing", syncthing),
+    ]
+    for (name, read) in readings {
+        takeAside([name]) { let began = Date(); taken.put(name, read(), since: began) }
+    }
+
+    // Meanwhile, the readings that use what the work queue owns, or that are quick.
     func timed(_ name: String, _ read: () -> [String: Any]) -> [String: Any] {
         let began = Date()
         let value = read()
@@ -1412,19 +1544,29 @@ func status() -> [String: Any] {
         if ms >= 100 { slow[name] = ms }
         return value
     }
-    let containerList = timed("containers", containers)
+    let measuring = Date()
     let measured = loadAndNetwork()
+    let measuredMs = Int(Date().timeIntervalSince(measuring) * 1000)
+    if measuredMs >= 100 { slow["cpu_network"] = measuredMs }
+    let since = Int(start.timeIntervalSince1970) - historySpan
     var result: [String: Any] = [
         "host": hostName(), "build": version, "time": iso(start), "uptime_s": uptimeSeconds(), "hardware": hardware(),
-        "memory": memory(), "files": openFiles(), "power": timed("power", power), "disks": timed("disks", disks),
-        "containers": containerList, "downloads": timed("downloads") { downloads(containerList) },
-        "jobs": timed("jobs", jobs), "busiest": timed("busiest", busiest),
-        "awake": timed("awake", awake), "thermal": timed("thermal", thermal), "cooling": timed("cooling", cooling),
-        "time_machine": timeMachine(), "brew": slowBrew.current(), "schedules": timed("schedules", schedules),
-        "cpu": measured.cpu, "network": measured.network, "tailnet": timed("tailnet", tailnet),
-        "syncthing": timed("syncthing", syncthing),
-        "history": ["every_s": 60, "points": history],
+        "memory": memory(), "files": openFiles(), "awake": timed("awake", awake), "brew": slowBrew.current(),
+        "cpu": measured.cpu, "network": measured.network,
+        "history": ["every_s": 60, "points": history.filter { $0[0] >= since }],
     ]
+
+    _ = group.wait(timeout: .now() + max(0, statusWait - Date().timeIntervalSince(start)))
+    let (values, times) = taken.all()
+    for name in aside {
+        if let value = values[name] {
+            result[name] = value
+            if let ms = times[name], ms >= 100 { slow[name] = ms }
+        } else {
+            result[name] = unknown("not read within \(Int(statusWait)) s")
+            slow[name] = Int(Date().timeIntervalSince(start) * 1000)
+        }
+    }
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
     if screenLocked() { result["locked"] = true }
@@ -1474,52 +1616,118 @@ func tailscaleAddress(_ host: String) -> Bool {
     return parts.count == 4 && host.split(separator: ".").count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
 }
 
+/// Whether a request is addressed to this Mac, by its one Host header: the loopback address or `localhost`, on any
+/// port, which is how Fleet on this Mac and the checks ask; a Tailscale address (100.64.0.0/10), on any port, which is
+/// how an iPhone whose DNS does not go through Tailscale asks; or this Mac's own name, bare or under `.ts.net`, on
+/// port 4791 only, which is how the other Macs ask, through Tailscale's forward. A web page that points some other
+/// name at this helper gets nothing. One that points this Mac's own name at it, from a network whose DNS it controls,
+/// reaches it on 4790, the helper's own port, and gets nothing either. An address cannot be pointed anywhere, so
+/// allowing one does not open that door.
+func addressedHere(_ headers: [String]) -> Bool {
+    let hosts = headers.filter { $0.lowercased().hasPrefix("host:") }
+    guard hosts.count == 1 else { return false }
+    let value = hosts[0].dropFirst(5).trimmingCharacters(in: .whitespaces).lowercased()
+    let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+    let host = parts[0], port = parts.count > 1 ? parts[1] : nil
+    if ["127.0.0.1", "localhost"].contains(host) || tailscaleAddress(host) { return true }
+    let name = hostName().lowercased()
+    return (host == name || (host.hasPrefix("\(name).") && host.hasSuffix(".ts.net"))) && port == "4791"
+}
+
+/// A connection that is open, and whether its request is still coming in.
+struct OpenConnection {
+    let connection: NWConnection
+    var waiting = true
+}
+/// The connections open now, numbered in the order they came. Like the rest, on the work queue.
+var openConnections: [Int: OpenConnection] = [:]
+var connectionsSoFar = 0
+/// At most this many at once. Each holds one of the helper's open files, of which launchd allows it 256: with no cap,
+/// a few hundred connections that sent nothing held them all until each was dropped, 20 seconds later.
+let mostConnections = 64
+
 func handle(_ connection: NWConnection) {
+    connectionsSoFar += 1
+    let number = connectionsSoFar
+    if openConnections.count >= mostConnections {
+        // Room is made by dropping the oldest connection whose request has not come in. When every one's has, the
+        // helper is busy with them all, and this one is turned away.
+        guard let oldest = openConnections.filter({ $0.value.waiting }).keys.min(),
+              let dropped = openConnections.removeValue(forKey: oldest) else {
+            connection.cancel()
+            return
+        }
+        dropped.connection.cancel()
+    }
+    openConnections[number] = OpenConnection(connection: connection)
+    connection.stateUpdateHandler = { [weak connection] state in
+        switch state {
+        case .failed: connection?.cancel()
+        case .cancelled: openConnections[number] = nil
+        default: break
+        }
+    }
     connection.start(queue: work)
-    work.asyncAfter(deadline: .now() + 20) { connection.cancel() }  // no connection outlives 20 s
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
-        let lines = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: "\r\n")
-        // Only a request addressed to this Mac is answered: the loopback address, this Mac's
-        // own name, which is how another Mac reaches it through Tailscale's forward (on
-        // another port, since Tailscale holds its own), or a Tailscale address (100.64.0.0/10),
-        // which is how an iPhone whose DNS does not go through Tailscale reaches it. A web
-        // page that points some other name at this helper gets nothing; an address cannot be
-        // pointed anywhere, so it does not open that door.
-        let name = hostName().lowercased()
-        let addressedHere = lines.contains { line in
-            let line = line.lowercased()
-            guard line.hasPrefix("host: ") else { return false }
-            let host = line.dropFirst(6).prefix { $0 != ":" }
-            return ["127.0.0.1", "localhost", name].contains(String(host))
-                || (host.hasPrefix("\(name).") && host.hasSuffix(".ts.net"))
-                || tailscaleAddress(String(host))
+    // A request has 5 s to come in, and no connection outlives 20 s.
+    work.asyncAfter(deadline: .now() + 5) { if openConnections[number]?.waiting == true { connection.cancel() } }
+    work.asyncAfter(deadline: .now() + 20) { connection.cancel() }
+    readRequest(connection, number, Data())
+}
+
+/// Reads a request's head, the request line and the headers up to the blank line after them, 8 KB at most, and
+/// answers it. Nothing after the blank line is read, so nothing in a body can pass for a header.
+func readRequest(_ connection: NWConnection, _ number: Int, _ head: Data) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 8192 - head.count) { data, _, ended, error in
+        guard error == nil else {
+            connection.cancel()
+            return
         }
-        func answer(_ code: String, _ body: Data = Data("{}".utf8), kind: String = "application/json") {
-            let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
-        }
-        let command = addressedHere ? commandTarget(lines) : nil
-        if addressedHere, lines.first?.hasPrefix("GET /status ") == true {
-            requests += 1
-            answer("200 OK", snapshot())
-        } else if addressedHere, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
-            // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
-            answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
-        } else if let command, awakeCommand(command) {
-            answer("200 OK")
-        } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
-                    ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command) {
-            // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
-            DispatchQueue.global(qos: .utility).async {
-                let did = job()
-                work.async {
-                    lastSnapshot = nil  // the next status shows the change, also one given up waiting for
-                    answer(did ? "200 OK" : "502 Bad Gateway")
-                }
-            }
+        var received = head
+        if let data { received.append(data) }
+        if let end = received.range(of: Data("\r\n\r\n".utf8)) {
+            openConnections[number]?.waiting = false
+            respond(connection, String(decoding: received[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n"))
+        } else if ended || received.count >= 8192 {
+            openConnections[number]?.waiting = false
+            respond(connection, [])     // cut short, or longer than any app's: a 404
         } else {
-            answer("404 Not Found")
+            readRequest(connection, number, received)
         }
+    }
+}
+
+/// Answers a request, from the lines of its head: the request line, then the headers.
+func respond(_ connection: NWConnection, _ lines: [String]) {
+    /// Sends the answer and closes the connection; `then` runs a second after the answer is out.
+    func answer(_ code: String, _ body: Data = Data("{}".utf8), kind: String = "application/json", then: (() -> Void)? = nil) {
+        let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in
+            connection.cancel()
+            if let then { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1, execute: then) }
+        })
+    }
+    let here = addressedHere(Array(lines.dropFirst()))
+    let command = here ? commandTarget(lines) : nil
+    if here, lines.first?.hasPrefix("GET /status ") == true {
+        requests += 1
+        answer("200 OK", snapshot())
+    } else if here, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
+        // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
+        answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
+    } else if let command, awakeCommand(command) {
+        answer("200 OK")
+    } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
+                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command) {
+        // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
+        DispatchQueue.global(qos: .utility).async {
+            let did = job()
+            work.async {
+                lastSnapshot = nil  // the next status shows the change, also one given up waiting for
+                answer(did ? "200 OK" : "502 Bad Gateway", then: did ? afterAnswer(command) : nil)
+            }
+        }
+    } else {
+        answer("404 Not Found")
     }
 }
 
@@ -1546,8 +1754,7 @@ if picturing {
 }
 
 if once {
-    slowBrew.value = brewOutdated()
-    slowBrew.checked = Date()
+    slowBrew.readNow()
     let body = try JSONSerialization.data(withJSONObject: status(), options: [.sortedKeys, .prettyPrinted])
     FileHandle.standardOutput.write(body + Data("\n".utf8))
     exit(0)

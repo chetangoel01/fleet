@@ -11,10 +11,17 @@
 # to be one, with no key sent, with a wrong one, with part of the right one, or with the key in the address
 # and not the header; an old key still taken after a new one is saved; the key itself readable in the status.
 #
+# How reading a request could fail, each checked below: the status answered under a Host that is not this Mac's own
+# (this Mac's name on another port than 4791, Tailscale forwards to; another name; an address outside 100.64.0.0/10;
+# two Host headers; none), or refused under one that is; a line after the blank line that ends the headers taken for
+# a header; a request that comes in two pieces not answered; connections that send nothing kept for 20 s, or so many
+# of them that a status cannot get in.
+#
 # The fan command runs a stand-in for Cooler's apply-profile, which only writes down what it was given: this
 # Mac's fans are not touched. How it could fail, each checked below: taken without the key; a name that is no
 # profile, or a curve of the caller's own, reaching Cooler; a name given another profile's curve; Automatic sent
-# as a curve; Cooler refusing and the helper saying it switched.
+# as a curve; Cooler refusing and the helper saying it switched; a switch still going after 18 s stopped there, which
+# could cut Cooler's script off before its clean-up.
 #
 # The restart command runs a stand-in that only writes down that it was asked: this Mac is not restarted. How it
 # could fail, each checked below: taken without the key; System Events refusing (the permission not given) and
@@ -140,7 +147,7 @@ SH
 chmod +x $dir/tmutil
 wakeport=40009
 sleeper=02:11:22:33:44:55       # locally administered: no network card is made with it
-print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
+print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\n[ -e "$0.slow" ] && { sleep 20; echo done > "$0.finished"; exit 0; }\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
 $bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart \
     --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport --logout-notices fleet.check.$$ 2>/dev/null &
 helper=$!
@@ -168,6 +175,7 @@ mark() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; pri
 
 check "no key on this Mac: a command carrying one is refused, and the status shows none" "$(send $url/containers/web/start) $(mark) $(asked)" "404 None nothing"
 print -n short > $dir/key
+sleep 6     # the status is kept a few seconds, and the one before said the same of no key at all
 check "a key file too short to be a key: the same" "$(code -X POST -H 'X-Fleet: 1' -H 'X-Fleet-Key: short' $url/containers/web/start) $(mark) $(asked)" "404 None nothing"
 print -n $key > $dir/key
 check "no key sent, a wrong one, part of the right one, the key in the address: refused" "$(code -X POST -H 'X-Fleet: 1' $url/containers/web/start) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/start) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: ${key[1,40]}" $url/containers/web/start) $(code -X POST -H 'X-Fleet: 1' "$url/containers/web/start?key=$key") $(asked)" "404 404 404 404 nothing"
@@ -176,6 +184,63 @@ check "the status carries a mark of the key and not the key" "$(mark) $(curl -s 
 (( failed )) && exit 1      # with the key not holding, the rest would only mislead, and the sleep checks could sleep this Mac
 
 check "the helper lists the stand-in's containers" "$(curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print([(c["name"], c["state"]) for c in json.load(sys.stdin)["containers"]["items"]])')" "[('db_1', 'running'), ('qbittorrent', 'running'), ('web', 'exited')]"
+# A request written out in full, sent in one piece, and the code it is answered with (000 for none). Python, since curl
+# adds a Host header of its own and may send a body apart from the headers.
+raw() { /usr/bin/python3 -I -c '
+import os, socket, sys
+reply = b""
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=25)
+    s.sendall(os.fsencode(sys.argv[2]))
+    while part := s.recv(65536):
+        reply += part
+except OSError:
+    pass
+print(reply.split(b" ")[1].decode() if reply.startswith(b"HTTP/") else "000")' $port "$1"; }
+crlf=$'\r\n'
+hosts() { for host in "$@"; do raw "GET /status HTTP/1.1${crlf}Host: $host${crlf}${crlf}"; done | tr '\n' ' ' | sed 's/ $//'; }
+name=${(L)$(hostname -s)}
+check "the status, asked as 127.0.0.1 or localhost on any port, by a Tailscale address on any port, or by this Mac's name on 4791, bare or under .ts.net" \
+    "$(hosts 127.0.0.1:$port localhost:$port localhost 100.64.0.1:$port 100.127.255.254 $name:4791 $name.tail-check.ts.net:4791)" "200 200 200 200 200 200 200"
+check "the status, asked by this Mac's name on another port or on none, under another domain, by an address outside Tailscale's range or another name: refused" \
+    "$(hosts $name:$port $name $name.tail-check.ts.net:$port $name.example.com:4791 100.128.0.1 100.63.255.255 10.0.0.1 example.com:4791 100.64.0.1.example.com)" \
+    "404 404 404 404 404 404 404 404 404"
+check "the status, with two Host headers, one of them good, or with none: refused" \
+    "$(raw "GET /status HTTP/1.1${crlf}Host: example.com${crlf}Host: 127.0.0.1:$port${crlf}${crlf}") $(raw "GET /status HTTP/1.1${crlf}${crlf}")" "404 404"
+check "a request that comes in two pieces, half a second apart, is answered" "$(/usr/bin/python3 -I -c '
+import socket, sys, time
+port = int(sys.argv[1])
+s = socket.create_connection(("127.0.0.1", port), timeout=25)
+s.sendall(b"GET /status HTTP/1.1\r\nHo")
+time.sleep(0.5)
+s.sendall(b"st: 127.0.0.1:%d\r\n\r\n" % port)
+reply = s.recv(64)
+print(reply.split(b" ")[1].decode() if reply.startswith(b"HTTP/") else "000")' $port)" "200"
+# 70 connections that send nothing, then a status: at most 64 are kept, so the oldest seven make room for the rest and
+# the status at once, and each of the others is dropped 5 s after it came.
+check "70 connections that send nothing: a status still gets in, the oldest make room at once, and the rest go after 5 s" "$(/usr/bin/python3 -I -c '
+import select, socket, sys, time
+port = int(sys.argv[1])
+idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(70)]
+time.sleep(0.5)
+s = socket.create_connection(("127.0.0.1", port), timeout=25)
+s.sendall(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port)
+reply = s.recv(64)
+def dropped():
+    count = 0
+    for c in idle:
+        if select.select([c], [], [], 0)[0]:
+            try:
+                count += c.recv(1) == b""
+            except OSError:
+                count += 1
+    return count
+time.sleep(0.3)
+early = dropped()
+time.sleep(6)
+late = dropped()
+print(reply.split(b" ")[1].decode() if reply.startswith(b"HTTP/") else "000",
+      "room-made" if 7 <= early <= 10 else "%d-dropped-at-once" % early, "all-gone" if late == 70 else "%d-gone" % late)' $port)" "200 room-made all-gone"
 check "a request without the X-Fleet header is refused" "$(code -X POST -H "X-Fleet-Key: $key" $url/containers/web/start) $(asked)" "404 nothing"
 check "a request a web page could send (with Origin) is refused" "$(send -H 'Origin: http://example.com' $url/containers/web/start) $(asked)" "404 nothing"
 check "a GET does nothing" "$(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/containers/web/start) $(asked)" "404 nothing"
@@ -198,6 +263,9 @@ check "fans: a profile's name gives Cooler that profile's curve" "$(send $url/fa
 check "fans: Automatic is not a curve" "$(send $url/fans/automatic) $(fans)" "200 curve:1200:5:4 curve:1800:2:2 automatic"
 touch $dir/apply.refuses
 check "fans: Cooler refusing is not reported as done" "$(send $url/fans/cooler) $(fans)" "502 curve:1200:5:4 curve:1800:2:2 automatic"
+rm $dir/apply.refuses; touch $dir/apply.slow
+check "fans: a switch still going after 18 s is answered 502 and left to finish" "$(send $url/fans/quiet) $(sleep 4; cat $dir/apply.finished 2>/dev/null || print stopped)" "502 done"
+rm $dir/apply.slow
 print -n $other > $dir/key
 check "a new key saved: the old one is refused and the new one taken, with no restart" "$(send $url/containers/web/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/restart) $(asked)" "404 200 /containers/aa11/start /containers/bb22/restart /containers/aa11/restart"
 print -n $key > $dir/key
@@ -211,6 +279,8 @@ fi
 restarts() { [[ -e $dir/restart.given ]] && wc -l < $dir/restart.given | tr -d ' ' || print 0; }
 check "restart: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/power/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/power/restart) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/restart) $(send -H 'Origin: http://example.com' $url/power/restart) $(restarts)" "404 404 404 404 0"
 check "restart: with the key, asked for once" "$(send $url/power/restart) $(restarts)" "200 1"
+check "a header after the blank line that ends the headers is none: refused, and nothing asked for" \
+    "$(raw "POST /power/restart HTTP/1.1${crlf}Host: 127.0.0.1:$port${crlf}X-Fleet-Key: $key${crlf}Content-Length: 12${crlf}${crlf}X-Fleet: 1${crlf}") $(restarts)" "404 1"
 touch $dir/restart.refuses
 check "restart: System Events refusing is not reported as restarting" "$(send $url/power/restart) $(restarts)" "502 1"
 locks() { [[ -e $dir/lock.given ]] && wc -l < $dir/lock.given | tr -d ' ' || print 0; }

@@ -24,7 +24,9 @@ shape() { print "fds $(lsof -n -p $1 2>/dev/null | tail -n +2 | wc -l | tr -d ' 
 ok() { [[ $(curl -s -m 10 -o /dev/null -w '%{http_code}' ${1:-$url}) == 200 ]] }
 took() { curl -s -m 20 ${1:-$url} | sed -n 's/.*"took_ms":\([0-9]*\).*/\1/p' }
 yesno() { [[ $1 == 0 ]] && print yes || print no }
-port_free() { ! nc -z 127.0.0.1 $1 2>/dev/null }
+# Whether a copy could listen on a port, tried as the copy would: by taking it. Asking it, as until 2026-12-23, missed a
+# port held on other addresses only, as Tailscale's forward holds 4791 on a Mac's tailnet addresses.
+port_free() { $py -I -c 'import socket, sys; socket.socket().bind(("127.0.0.1", int(sys.argv[1])))' $1 2>/dev/null }
 
 children=()
 pid=$(helper_pid)
@@ -131,7 +133,8 @@ conflict)  # a second copy on the same port must give up and leave the first alo
     detail="second copy $([[ $gave_up == 0 ]] && print 'gave up' || print 'KEPT RUNNING on the same port'): $(head -c 160 $tmp/fleetd-conflict.$$ | tr '\n' ' '); first copy answered $served of 20"
     ;;
 hung-docker)  # a Docker socket that accepts and never answers, as on 2026-11-18
-    if ! port_free 4791; then detail="port 4791 is in use, test not run"; else
+    # Not on 4791, where Tailscale's forward listens on a Mac that has one: there the copy could not start (2026-12-23).
+    if ! port_free 4795; then detail="port 4795 is in use, test not run"; else
         sock=$tmp/fleet-hung.sock; rm -f $sock
         $py -I -c '
 import socket, sys, time
@@ -141,28 +144,33 @@ while time.time() < end:
     try: held.append(s.accept()[0])
     except socket.timeout: pass' $sock & children+=($!)
         sleep 1
-        $bin --port 4791 --docker-socket $sock 2>/dev/null & copy=$!; children+=($copy)
+        $bin --port 4795 --docker-socket $sock 2>$tmp/fleetd-conflict.$$ & copy=$!; children+=($copy)
         sleep 1
         times=(); slowest=0
-        for i in {1..8}; do t=$(took http://127.0.0.1:4791/status); times+=($t); (( t > slowest )) && slowest=$t; sleep 5.5; done
-        state=$(curl -s -m 20 http://127.0.0.1:4791/status | sed -n 's/.*"containers":{\([^}]*\)}.*/\1/p')
+        for i in {1..8}; do t=$(took http://127.0.0.1:4795/status); times+=($t); (( t > slowest )) && slowest=$t; sleep 5.5; done
+        answer=$(curl -s -m 20 http://127.0.0.1:4795/status)
+        state=$(print -r -- "$answer" | sed -n 's/.*"containers":{\([^}]*\)}.*/\1/p')
+        downloads=$(print -r -- "$answer" | sed -n 's/.*"downloads":{\([^}]*\)}.*/\1/p')     # unknown too: not the same as none
         fds=$(lsof -n -p $copy 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
-        [[ $state == *unknown* && $fds -lt 30 && ${#times} == 8 && $slowest -lt 5000 ]]; result=$?
-        detail="8 statuses took ${times} ms; containers reported {$state}; test copy ended with $(shape $copy), cpu $(secs $copy) s"
+        [[ $state == *unknown* && $downloads == *unknown* && $fds -lt 30 && ${#times} == 8 && $slowest -lt 5000 ]]; result=$?
+        detail="8 statuses took ${times} ms; containers reported {$state}, downloads {$downloads}; test copy ended with $(shape $copy), cpu $(secs $copy) s; said: $(head -c 120 $tmp/fleetd-conflict.$$ | tr '\n' ' ')"
     fi
     ;;
-stuck-tool)  # every tool a copy starts is frozen past its deadline, then let go
+stuck-tool)  # every tool a copy starts is frozen past its deadline, then let go; a status asked meanwhile comes within 5 s
     if ! port_free 4793; then detail="port 4793 is in use, test not run"; else
         $bin --port 4793 2>$tmp/fleetd-conflict.$$ & copy=$!; children+=($copy)
         ( end=$(( SECONDS + 5 )); while (( SECONDS < end )); do pkill -STOP -P $copy 2>/dev/null; sleep 0.01; done; pkill -CONT -P $copy 2>/dev/null ) >/dev/null 2>&1 & children+=($!)
         sleep 0.3
         during=$(curl -s -m 40 http://127.0.0.1:4793/status | sed -n 's/.*"slow_ms":\({[^}]*}\).*"took_ms":\([0-9]*\).*/took \2 ms, slow \1/p')
+        took_during=$(print -r -- "$during" | sed -n 's/^took \([0-9]*\) ms.*/\1/p')
         sleep 12
         if kill -0 $copy 2>/dev/null; then alive=0; else alive=1; fi
         next=$(took http://127.0.0.1:4793/status)
         fds=$(lsof -n -p $copy 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
         left=$(pgrep -P $copy | wc -l | tr -d ' ')
-        [[ $alive == 0 && -n $next && $next -lt 2000 && $fds -lt 30 && $left -le 1 ]]; result=$?    # brew may still be running, with its own 60 s deadline
+        # The status asked while the tools were frozen must have come, within the 4 s a status waits for its readings
+        # and a little; brew may still be running afterwards, with its own 60 s deadline.
+        [[ $alive == 0 && -n $took_during && $took_during -lt 5000 && -n $next && $next -lt 2000 && $fds -lt 30 && $left -le 1 ]]; result=$?
         detail="status while tools were frozen: ${during:-no answer}; afterwards alive: $(yesno $alive), next status ${next:-none} ms, open files $fds, tools still running $left; said: $(head -c 120 $tmp/fleetd-conflict.$$ | tr '\n' ' ')"
     fi
     ;;
