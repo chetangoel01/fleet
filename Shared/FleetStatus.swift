@@ -342,11 +342,12 @@ func gigabytes(_ gb: Double) -> String {
     gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
 }
 
-/// Free space as `gigabytes` writes it, but rounded down, as a warning about it has to be (one that fires under 25 GB
-/// must not say "25 GB free"). Every free figure goes through it, so a drive's row, card and warning read the same
-/// number: until 2026-12-23 a warning said 18 GB free where the drive's row, rounded to the nearest, said 19.
+/// Free space as `gigabytes` writes it, but under a terabyte rounded down, as a warning about it has to be (one that
+/// fires under 25 GB must not say "25 GB free"); a terabyte figure keeps its nearest tenth, which rounding down would cut
+/// by up to 100 GB. Every free figure goes through it, so a drive's row, card and warning read the same number: until
+/// 2026-12-23 a warning said 18 GB free where the drive's row, rounded to the nearest, said 19.
 func freeSpace(_ gb: Double) -> String {
-    gigabytes(gb < 1000 ? gb.rounded(.down) : (gb / 100).rounded(.down) * 100)
+    gigabytes(gb < 1000 ? gb.rounded(.down) : gb)
 }
 
 func rate(_ bytesPerSecond: Double) -> String {
