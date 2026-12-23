@@ -1,10 +1,10 @@
 // Fleet for iPhone: the menu bar item's answers, asked of each Mac's helper over the tailnet.
 //
-// Like the Mac app it keeps no timers. It asks every Mac when it opens, when it comes back to the
-// front (unless it asked in the last 5 seconds, since the helper would send the same snapshot) and
-// on a pull to refresh. The Macs are the ones added on the phone, by their names on the tailnet.
+// It keeps no timers. It asks every Mac when it opens, when it comes back to the front (unless it
+// asked in the last 5 seconds, since the helper would send the same snapshot) and on a pull to
+// refresh, and after a command only the Mac it went to. The Macs are the ones added on the phone, by
+// their names on the tailnet.
 
-import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -111,10 +111,10 @@ struct Mac: Identifiable {
         }
         return failure != nil && saved.alwaysOn && saved.change == nil ? .bad : .off
     }
-    /// Restarting or Asleep while a change sent from this iPhone runs its course, else nil.
+    /// Restarting, Going to sleep or Asleep while a change sent from this iPhone runs its course, else nil.
     var changing: String? {
         guard let change = saved.change, !change.stopped else { return nil }
-        return change.restart ? "Restarting…" : status == nil ? "Asleep" : nil
+        return change.restart ? "Restarting…" : status == nil ? "Asleep" : "Going to sleep…"
     }
     /// Why there is nothing to show, and when it last answered: "Not answering · seen 2 hours ago".
     var absence: String {
@@ -128,7 +128,16 @@ struct Mac: Identifiable {
 @Observable
 final class Store {
     var saved: [Saved] {
-        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "macs") }
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "macs")
+            // The Pi taken off the list takes its card with it, and what the Pi watches follows the list at once: until
+            // 2026-12-23 the card stayed until the app was opened again, and the Pi watched the old list until the app
+            // next came back to the front, so a Mac just marked always on was not watched and one deleted still was.
+            if let old = Self.watcherName(oldValue), Self.watcherName(saved) != old { forgetPi() }
+            if Self.watchList(saved) != Self.watchList(oldValue) || Self.watcherName(saved) != Self.watcherName(oldValue) {
+                Task { await register() }
+            }
+        }
     }
     private(set) var answers: [String: Fetched] = [:]
     private(set) var pending: Set<String> = []          // asked and not yet heard from
@@ -149,8 +158,7 @@ final class Store {
     /// Whether this iPhone may send a Mac the commands that need the key: its helper takes them (0.3.4 on) and
     /// holds the same key, which the mark in its status shows without the key being sent.
     func commands(_ mac: Mac) -> Bool {
-        guard let key, let status = mac.status, status.helper(atLeast: "0.3.4"), let theirs = status.key else { return false }
-        return theirs == SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        mac.status?.takes(key) == true
     }
 
     /// This iPhone's token for notifications, which iOS gives afresh at each launch once notifications are allowed.
@@ -161,8 +169,18 @@ final class Store {
     /// fleet-watch answers on the same port as the helpers. It is the one added in the Macs sheet, by its address on a
     /// phone that cannot look up Tailscale names, else the name FleetWatcher gives in Info.plist.
     private var watcher: URL? {
-        (saved.first { $0.watcher == true }?.name ?? Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String)
+        (Self.watcherName(saved) ?? Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String)
             .flatMap { URL(string: "http://\($0):4791/") }
+    }
+
+    /// The address of the Pi on the list: the entry an answer showed to be the watcher.
+    private static func watcherName(_ saved: [Saved]) -> String? {
+        saved.first { $0.watcher == true }?.name
+    }
+
+    /// The Macs the watcher is to watch for this iPhone's notifications: those marked always on, as "name@address".
+    private static func watchList(_ saved: [Saved]) -> [String] {
+        saved.filter { $0.alwaysOn && $0.watcher != true }.map { "\($0.machine.name)@\($0.name)" }.sorted()
     }
 
     /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time
@@ -175,25 +193,41 @@ final class Store {
     /// app opened: its card's place is held, as a Mac's is, so the first screen has a card for every machine.
     var piUnheard: Bool { pi == nil && saved.contains { $0.watcher == true } }
     /// What the watcher holds for this iPhone's notifications, as it last told it: the Macs it watches, and from a
-    /// watcher of 2026-12-23 on whether its alerts can go out.
+    /// watcher of 2026-12-23 on whether its alerts can go out, which `alertProblems` turns into the Pi's warnings.
     private(set) var piPush: Status.Push?
+    @ObservationIgnored private var piAsked = 0
 
-    /// What the watcher holds for notifications, or nil when it is out of reach or has no push key.
+    /// Forgets what the Pi last said, once it is off the list.
+    private func forgetPi() {
+        piAsked += 1        // an answer still on its way is from the Pi taken off
+        pi = nil
+        piDrive = nil
+        piPush = nil
+        piAnswering = true
+    }
+
+    /// What the watcher holds for notifications, or nil when it is out of reach or has no push key. What it says of the
+    /// Pi is taken from the latest ask alone, and an ask cut short as the app leaves the front says nothing of the Pi:
+    /// until 2026-12-23 either could have a Pi that was fine read Not answering, an older ask's late answer over a newer
+    /// one's. An answer that is not fleet-watch's, from whatever else answers at the default name, is none.
     @discardableResult private func watching() async -> Status.Push? {
-        struct Answer: Decodable { var push: Status.Push?; var drive: Status.PiDrive?; var pi: Status.Pi? }
+        struct Answer: Decodable { var watcher: String?; var push: Status.Push?; var drive: Status.PiDrive?; var pi: Status.Pi? }
         guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }) else { return nil }
-        guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4)) else {
-            piAnswering = false
-            return nil
-        }
+        piAsked += 1
+        let ask = piAsked
+        let data = try? await directSession.data(for: URLRequest(url: url, timeoutInterval: 4)).0
+        if Task.isCancelled { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601
-        let answer = try? decoder.decode(Answer.self, from: data)
+        let answer = data.flatMap { try? decoder.decode(Answer.self, from: $0) }.flatMap { $0.watcher == "fleet-watch" ? $0 : nil }
+        guard ask == piAsked else { return answer?.push }      // asked again since: that answer is the one to show
         piAnswering = answer != nil
-        if let drive = answer?.drive { piDrive = drive }
-        if let pi = answer?.pi { self.pi = pi }
-        if answer != nil { piPush = answer?.push }
+        if let answer {
+            if let drive = answer.drive { piDrive = drive }
+            if let pi = answer.pi { self.pi = pi }
+            piPush = answer.push
+        }
         return answer?.push
     }
 
@@ -209,24 +243,26 @@ final class Store {
         }
     }
 
-    /// Gives the watcher this iPhone's token and the Macs marked always on, unless it has both already.
+    @ObservationIgnored private var signingUp: Task<Void, Never>?
+
+    /// Gives the watcher this iPhone's token and the Macs marked always on, unless it has both already. One sign-up at
+    /// a time, each after the one before, so the list the Pi keeps is the latest; one that waited asks the Pi afresh.
     func register(_ known: Status.Push? = nil) async {
-        guard let deviceToken, let watcher, let topic = Bundle.main.bundleIdentifier,
+        let before = signingUp
+        let this = Task { await before?.value; await signUp(before == nil ? known : nil) }
+        signingUp = this
+        await this.value
+    }
+
+    private func signUp(_ known: Status.Push?) async {
+        guard let deviceToken, let topic = Bundle.main.bundleIdentifier,
               let team = Bundle.main.object(forInfoDictionaryKey: "FleetTeam") as? String else { return }
         var push = known
         if push == nil { push = await watching() }
-        guard let push else { return }
-        let mark = SHA256.hash(data: Data(deviceToken.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-        let watch = saved.filter { $0.alwaysOn && $0.watcher != true }.map { "\($0.machine.name)@\($0.name)" }.sorted()
-        guard push.device != mark || push.watching != watch else { return }
-        var parts = URLComponents()
-        parts.path = "push/register"
-        parts.queryItems = [URLQueryItem(name: "token", value: deviceToken), URLQueryItem(name: "topic", value: topic),
-                            URLQueryItem(name: "team", value: team)] + watch.map { URLQueryItem(name: "watch", value: $0) }
-        guard let url = parts.string.flatMap({ URL(string: $0, relativeTo: watcher) }) else { return }
-        var request = URLRequest(url: url, timeoutInterval: 6)
-        request.httpMethod = "POST"
-        _ = try? await URLSession.shared.data(for: request)
+        let watch = Self.watchList(saved)
+        guard let push, let watcher, push.device != keyMark(deviceToken) || push.watching != watch,
+              let request = signUpRequest(to: watcher, token: deviceToken, topic: topic, team: team, watch: watch, key: key) else { return }
+        _ = try? await directSession.data(for: request)
     }
 
     /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).
@@ -267,6 +303,7 @@ final class Store {
             let ask = asked[name]
             pending.insert(name)
             return Task {
+                let sent = Date()
                 let answer = await fetch(machine)
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
@@ -283,7 +320,7 @@ final class Store {
                     saved[index].watcher = true
                     saved[index].title = "Raspberry Pi"
                 }
-                settle(name, answer)
+                settle(name, answer, sent: sent)
             }
         }
         for ask in asks { await ask.value }
@@ -303,20 +340,35 @@ final class Store {
         let worked = await command(mac.machine, restart ? "power/restart" : "power/sleep", key: key, timeout: restart ? 25 : 6)
         if worked, let index = saved.firstIndex(where: { $0.name == mac.id }) {
             saved[index].change = Change(restart: restart, since: Date())
-            Task { await follow() }
+            if restart {
+                Task { await follow() }
+            } else {
+                Task {
+                    try? await Task.sleep(for: .seconds(Self.goneToSleep))
+                    await refresh(named: mac.id)
+                }
+            }
         }
         return worked
     }
 
+    /// How long after a sleep is sent its Mac is asked whether it went: the helper sleeps it a second after answering,
+    /// and an ask sent sooner can be answered while it is still awake.
+    private static let goneToSleep: TimeInterval = 10
+
     /// Ends a Mac's change once an answer shows how it went. A restart is over when the Mac has started up since it
     /// was sent; one the helper says an app stopped, or one still on its old start-up after two and a half minutes,
-    /// was stopped on the Mac, as by an app that asks about unsaved work, which is shown for ten minutes. A sleep is over when the Mac answers.
+    /// was stopped on the Mac, as by an app that asks about unsaved work, which is shown for ten minutes. A sleep is over when
+    /// the Mac answers an ask `sent` once it has had time to go: until 2026-12-23 the ask straight after the command could be
+    /// answered before the Mac had gone, which ended the sleep at once, and its card never said Asleep.
     /// A restart that leaves the Mac not answering for a quarter of an hour is shown as not answering.
-    private func settle(_ name: String, _ answer: Fetched) {
+    private func settle(_ name: String, _ answer: Fetched, sent: Date) {
         guard let index = saved.firstIndex(where: { $0.name == name }), let change = saved[index].change else { return }
         let elapsed = Date().timeIntervalSince(change.since)
         if case .status(let status) = answer {
-            if !change.restart || (status.uptimeS ?? .infinity) < elapsed + 30 || elapsed > 10 * 60 {
+            if !change.restart {
+                if sent.timeIntervalSince(change.since) >= Self.goneToSleep { saved[index].change = nil }
+            } else if (status.uptimeS ?? .infinity) < elapsed + 30 || elapsed > 10 * 60 {
                 saved[index].change = nil
             } else if elapsed > 150 || status.restartStoppedBy != nil {
                 saved[index].change?.stopped = true
@@ -328,17 +380,20 @@ final class Store {
 
     @ObservationIgnored private var following = false
 
-    /// While a Mac is restarting, or has a restart sent minutes ago that it has not yet started up from, asks it
-    /// every 5 seconds, so its card follows it down and back. Stops when none is, or when the app leaves the front.
+    /// While Macs are restarting, or have a restart sent minutes ago that they have not yet started up from, asks each
+    /// of them every 5 seconds, so their cards follow them down and back. Stops when none is, or when the app leaves the
+    /// front. All at once: until 2026-12-23 only the first was asked, and a second waited until the first was back.
     func follow() async {
         guard !following else { return }
         following = true
         defer { following = false }
-        while let name = saved.first(where: { $0.change?.restart == true && $0.change?.stopped == false })?.name {
+        while true {
+            let restarting = saved.filter { $0.change?.restart == true && $0.change?.stopped == false }.map(\.name)
+            guard !restarting.isEmpty else { return }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            await refresh(named: name)
+            let asks = restarting.map { name in Task { await refresh(named: name) } }
+            for ask in asks { await ask.value }
         }
-        for name in saved.filter({ $0.change?.restart == false }).map(\.name) { await refresh(named: name) }
     }
 
     /// Locks a Mac's screen and sleeps its display, then asks it again.
@@ -369,11 +424,13 @@ final class Store {
     }
 
     /// Has another Mac send a sleeping one its wake packet, then asks the sleeper until it answers, for a minute:
-    /// nothing else says the packet arrived. Says whether it answered.
+    /// nothing else says the packet arrived. Says whether it answered. The minute is kept by the clock: an ask that goes
+    /// unanswered waits out its own 6 seconds, and twelve rounds of 5 seconds took about two minutes (until 2026-12-23).
     func wake(_ mac: Mac) async -> Bool {
         guard let waker = waker(of: mac), await command(waker.machine, "wake/\(mac.machine.name)", key: key) else { return false }
-        for _ in 0..<12 {
-            try? await Task.sleep(for: .seconds(5))
+        let until = Date().addingTimeInterval(60)
+        while Date() < until {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return false }
             await refresh(named: mac.id)
             if answers[mac.id].map({ if case .status = $0 { true } else { false } }) == true { return true }
         }

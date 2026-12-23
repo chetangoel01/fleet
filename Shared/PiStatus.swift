@@ -1,7 +1,9 @@
 // The Raspberry Pi beside m1-server, as both apps show it: its own warnings and the rows of its readings, from what
-// fleet-watch (pi/fleet-watch.py) answers on /status. Foundation only, like FleetStatus.swift, so the iPhone target
-// builds it too. A watcher from before 2026-12-08 gives fewer readings, and the rows it does not give are left out.
+// fleet-watch (pi/fleet-watch.py) answers on /status. Foundation, and CryptoKit for the sign-up's proof: both on the
+// iPhone too, so the iPhone target builds it. A watcher from before 2026-12-08 gives fewer readings, and the rows it
+// does not give are left out.
 
+import CryptoKit
 import Foundation
 
 /// What fleet-watch's /status carries: the Pi itself, the Time Machine drive plugged into it, and what it holds for
@@ -34,6 +36,28 @@ func fetchWatcher(_ url: URL) async -> WatcherAnswer {
     } catch {
         return .failed(error.localizedDescription)
     }
+}
+
+/// The iPhone's sign-up with the watcher (`/push/register`, in pi/fleet-watch.py): its token for notifications, its topic
+/// and team, and the Macs to watch, as "name@address". It carries X-Fleet, which no web page can send and without which the
+/// watcher of 2026-12-23 on refuses it, and with Fleet's key X-Fleet-Proof, which that watcher asks for once the key is on
+/// the Pi too: the hex HMAC-SHA256, under the key, of "fleet-watch sign-up", a newline and the query as sent, so the key
+/// itself never crosses the network (`proof` in the watcher).
+func signUpRequest(to watcher: URL, token: String, topic: String, team: String, watch: [String], key: String?) -> URLRequest? {
+    var parts = URLComponents()
+    parts.path = "push/register"
+    parts.queryItems = [URLQueryItem(name: "token", value: token), URLQueryItem(name: "topic", value: topic),
+                        URLQueryItem(name: "team", value: team)] + watch.map { URLQueryItem(name: "watch", value: $0) }
+    guard let url = parts.string.flatMap({ URL(string: $0, relativeTo: watcher) })?.absoluteURL else { return nil }
+    var request = URLRequest(url: url, timeoutInterval: 6)
+    request.httpMethod = "POST"
+    request.setValue("1", forHTTPHeaderField: "X-Fleet")
+    if let key {
+        let signed = Data("fleet-watch sign-up\n\(url.query(percentEncoded: true) ?? "")".utf8)
+        let proof = HMAC<SHA256>.authenticationCode(for: signed, using: SymmetricKey(data: Data(key.utf8)))
+        request.setValue(proof.map { String(format: "%02x", $0) }.joined(), forHTTPHeaderField: "X-Fleet-Proof")
+    }
+    return request
 }
 
 /// The Pi's own warnings, said once where it is shown: a service stopped, its notifications not going out (with `push`,
