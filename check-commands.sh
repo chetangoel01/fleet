@@ -20,7 +20,8 @@
 # The fan command runs a stand-in for Cooler's apply-profile, which only writes down what it was given: this
 # Mac's fans are not touched. How it could fail, each checked below: taken without the key; a name that is no
 # profile, or a curve of the caller's own, reaching Cooler; a name given another profile's curve; Automatic sent
-# as a curve; Cooler refusing and the helper saying it switched.
+# as a curve; Cooler refusing and the helper saying it switched; a switch still going after 18 s stopped there, which
+# could cut Cooler's script off before its clean-up.
 #
 # The restart command runs a stand-in that only writes down that it was asked: this Mac is not restarted. How it
 # could fail, each checked below: taken without the key; System Events refusing (the permission not given) and
@@ -146,7 +147,7 @@ SH
 chmod +x $dir/tmutil
 wakeport=40009
 sleeper=02:11:22:33:44:55       # locally administered: no network card is made with it
-print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
+print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\n[ -e "$0.slow" ] && { sleep 20; echo done > "$0.finished"; exit 0; }\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
 $bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart \
     --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport --logout-notices fleet.check.$$ 2>/dev/null &
 helper=$!
@@ -262,6 +263,9 @@ check "fans: a profile's name gives Cooler that profile's curve" "$(send $url/fa
 check "fans: Automatic is not a curve" "$(send $url/fans/automatic) $(fans)" "200 curve:1200:5:4 curve:1800:2:2 automatic"
 touch $dir/apply.refuses
 check "fans: Cooler refusing is not reported as done" "$(send $url/fans/cooler) $(fans)" "502 curve:1200:5:4 curve:1800:2:2 automatic"
+rm $dir/apply.refuses; touch $dir/apply.slow
+check "fans: a switch still going after 18 s is answered 502 and left to finish" "$(send $url/fans/quiet) $(sleep 4; cat $dir/apply.finished 2>/dev/null || print stopped)" "502 done"
+rm $dir/apply.slow
 print -n $other > $dir/key
 check "a new key saved: the old one is refused and the new one taken, with no restart" "$(send $url/containers/web/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/containers/web/restart) $(asked)" "404 200 /containers/aa11/start /containers/bb22/restart /containers/aa11/restart"
 print -n $key > $dir/key

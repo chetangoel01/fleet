@@ -145,10 +145,12 @@ while time.time() < end:
         sleep 1
         times=(); slowest=0
         for i in {1..8}; do t=$(took http://127.0.0.1:4791/status); times+=($t); (( t > slowest )) && slowest=$t; sleep 5.5; done
-        state=$(curl -s -m 20 http://127.0.0.1:4791/status | sed -n 's/.*"containers":{\([^}]*\)}.*/\1/p')
+        answer=$(curl -s -m 20 http://127.0.0.1:4791/status)
+        state=$(print -r -- "$answer" | sed -n 's/.*"containers":{\([^}]*\)}.*/\1/p')
+        downloads=$(print -r -- "$answer" | sed -n 's/.*"downloads":{\([^}]*\)}.*/\1/p')     # unknown too: not the same as none
         fds=$(lsof -n -p $copy 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
-        [[ $state == *unknown* && $fds -lt 30 && ${#times} == 8 && $slowest -lt 5000 ]]; result=$?
-        detail="8 statuses took ${times} ms; containers reported {$state}; test copy ended with $(shape $copy), cpu $(secs $copy) s"
+        [[ $state == *unknown* && $downloads == *unknown* && $fds -lt 30 && ${#times} == 8 && $slowest -lt 5000 ]]; result=$?
+        detail="8 statuses took ${times} ms; containers reported {$state}, downloads {$downloads}; test copy ended with $(shape $copy), cpu $(secs $copy) s"
     fi
     ;;
 stuck-tool)  # every tool a copy starts is frozen past its deadline, then let go; a status asked meanwhile comes within 5 s
