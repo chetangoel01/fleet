@@ -23,7 +23,7 @@ func fetchWatcher(_ url: URL) async -> WatcherAnswer {
     var request = URLRequest(url: url)
     request.timeoutInterval = 6
     do {
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await directSession.data(for: request)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601
@@ -36,10 +36,11 @@ func fetchWatcher(_ url: URL) async -> WatcherAnswer {
     }
 }
 
-/// The Pi's own warnings, said once where it is shown: a service stopped, the firmware slowing it down, the backup
-/// drive gone or failing, Time Machine not finishing a backup for over a day. Power too low has its own line on the
-/// iPhone's card; `power` puts it first among these, for the Mac's menu and pages.
-func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) -> [Problem] {
+/// The Pi's own warnings, said once where it is shown: a service stopped, its notifications not going out (with `push`,
+/// what it holds for them), the firmware slowing it down, the backup drive gone or failing, Time Machine not finishing a
+/// backup for over a day. Power too low has its own line on the iPhone's card; `power` puts it first among these, for the
+/// Mac's menu and pages.
+func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false, push: Status.Push? = nil, now: Date = Date()) -> [Problem] {
     var found: [Problem] = []
     let subject = "Raspberry Pi"
     if power, pi.underVoltageNow == true {
@@ -48,6 +49,7 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) 
     for service in pi.services ?? [] where !service.active {
         found.append(Problem(subject: subject, detail: "\(serviceName(service.unit)) stopped", level: .bad))
     }
+    found += alertProblems(push, now: now)
     if let slowdown = pi.slowdown {
         found.append(Problem(subject: subject, detail: slowdown, level: .warn))
     }
@@ -62,6 +64,41 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false) 
         found.append(Problem(subject: subject, detail: "last backup \(ago(last))", level: .warn))
     }
     return found
+}
+
+/// Whether the Pi's notifications can go out, from what its watcher of 2026-12-23 on says: its rounds stopped (none for 5
+/// minutes, where it runs one a minute: a round that hangs holds up every later one, and the Pi's card looked healthy),
+/// the last round failed, a notification did not go out and none has since, or Macs it does not ask because they signed
+/// up by an address off the tailnet. Short enough for the menu, with the rest in the note. An older watcher says none of it.
+func alertProblems(_ push: Status.Push?, now: Date = Date()) -> [Problem] {
+    guard let push else { return [] }
+    var found: [Problem] = []
+    let subject = "Raspberry Pi"
+    let stalled = stalledSince(push, now: now)
+    if let last = stalled {
+        found.append(Problem(subject: subject, detail: "alerts stalled", level: .bad,
+                             note: "The watcher's last round ended \(ago(last, now: now)), and it runs one a minute: no Mac is being watched."))
+    } else if let error = push.roundError {
+        found.append(Problem(subject: subject, detail: "alert round failed", level: .warn, note: error))
+    }
+    if let since = push.failingSince {
+        found.append(Problem(subject: subject, detail: "alerts failing", level: .bad,
+                             note: "No notification has gone out since \(dayOrTime(since))" + (push.failure.map { ": \($0)" } ?? ".")))
+    }
+    // Stalled, it watches no Mac at all, which that warning says: not these few again (2026-12-23).
+    let unwatched = (push.notOnTailnet ?? []).map { entry in String(entry.prefix { $0 != "@" }) }
+    if stalled == nil, !unwatched.isEmpty {
+        found.append(Problem(subject: subject, detail: "not watching \(unwatched.count) Mac\(unwatched.count == 1 ? "" : "s")", level: .warn,
+                             more: unwatched.joined(separator: ", "),
+                             note: "Signed up by an address that is not on the tailnet, which the Pi does not ask."))
+    }
+    return found
+}
+
+/// When the watcher's alert rounds stopped, if they have: its last round ended over 5 minutes ago, where it runs one a
+/// minute.
+func stalledSince(_ push: Status.Push, now: Date = Date()) -> Date? {
+    push.lastRound.flatMap { now.timeIntervalSince($0) > 5 * 60 ? $0 : nil }
 }
 
 /// The backup drive's health as one row, in SMART's terms: "SMART passed · 0 media errors · 33 °C", SMART failed in
@@ -88,16 +125,48 @@ func serviceName(_ unit: String) -> String {
     }
 }
 
-/// What a service is doing: the watcher names the Macs it watches, the drive log when it last wrote, a timer when it
-/// last fired, any other service how long it has run ("Running 3 weeks"); a stopped one since when.
-func piServiceValue(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, watching: [String]?, now: Date = Date()) -> String {
+/// What a service is doing: the watcher what is wrong with its alerts (its rounds stopped, its notifications not going
+/// out, its last round failed), else the Macs it asks, leaving out those it does not, signed up by an address off the
+/// tailnet; the drive log when it last wrote, a timer when it last fired, any other service how long it has run
+/// ("Running 3 weeks"); a stopped one since when.
+func piServiceValue(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, push: Status.Push?, now: Date = Date()) -> String {
     guard service.active else { return (service.state == "failed" ? "Failed" : "Stopped") + (service.since.map { " " + ago($0, now: now) } ?? "") }
-    if service.unit == "fleet-watch", let watching, !watching.isEmpty {
-        return "Watching " + watching.map { entry in String(entry.prefix { $0 != "@" }) }.joined(separator: ", ")
+    if service.unit == "fleet-watch", let push {
+        if let last = stalledSince(push, now: now) { return "Stalled since " + dayOrTime(last) }
+        if let since = push.failingSince { return "Alerts failing since " + dayOrTime(since) }
+        if push.roundError != nil { return "Last round failed" }
+        let skipped = Set(push.notOnTailnet ?? [])
+        let asked = push.watching.filter { !skipped.contains($0) }
+        if !asked.isEmpty { return "Watching " + asked.map { entry in String(entry.prefix { $0 != "@" }) }.joined(separator: ", ") }
+        if !push.watching.isEmpty { return "Watching no Macs" }
     }
     if service.unit == "tm-disk-monitor.timer", let at = drive?.at { return "Wrote " + ago(at, now: now) }
     if service.unit.hasSuffix(".timer") { return service.last.map { "Ran " + ago($0, now: now) } ?? "On" }
     return service.since.map { "Running " + span(now.timeIntervalSince($0)) } ?? "Running"
+}
+
+/// A service's row, as the Mac's menu and window show it: what it is doing, red when it has stopped. The watcher's takes
+/// its colour and its tooltip from its alerts' warnings as well (`alertProblems`), so it does not read fine beside them:
+/// until 2026-12-23 it named every Mac it had, with a green dot, while its alerts were stalled.
+func piServiceRow(_ service: Status.Pi.Service, _ drive: Status.PiDrive?, push: Status.Push?, now: Date = Date()) -> Row {
+    var row = Row(title: serviceName(service.unit), value: piServiceValue(service, drive, push: push, now: now),
+                  level: service.active ? nil : .bad, dot: service.active ? .ok : .bad, note: service.unit)
+    let problems = service.active && service.unit == "fleet-watch" ? alertProblems(push, now: now) : []
+    if !problems.isEmpty {
+        let level: Level = problems.contains { $0.level == .bad } ? .bad : .warn
+        row.level = level
+        row.dot = level
+        row.note = ([service.unit] + problems.map { problem -> String in
+            let whole = problem.whole.prefix(1).uppercased() + problem.whole.dropFirst()
+            return problem.note.map { whole + ". " + $0 } ?? whole
+        }).joined(separator: "\n")
+    }
+    return row
+}
+
+/// The colour of a list of rows taken together, as their summary's: red where any is, else orange where any is.
+func worstLevel(_ rows: [Row]) -> Level? {
+    rows.contains { $0.level == .bad } ? .bad : rows.contains { $0.level == .warn } ? .warn : nil
 }
 
 /// "12 min", "1 h 5 min": a stretch of the last day.
@@ -106,9 +175,21 @@ func piMinutes(_ seconds: Double) -> String {
     return minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
 }
 
-/// "2:14 PM" today, else "Dec 2".
+/// "2:14 PM" today, else the day: "Dec 2", or "Dec 2, 2025" in another year.
 func dayOrTime(_ date: Date) -> String {
-    Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.month(.abbreviated).day())
+    Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : calendarDay(date)
+}
+
+/// "Dec 2", with the year where it is not this one ("Dec 2, 2025"), so an old date does not pass for a recent one.
+func calendarDay(_ date: Date, now: Date = Date()) -> String {
+    Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
+        ? date.formatted(.dateTime.month(.abbreviated).day()) : date.formatted(.dateTime.month(.abbreviated).day().year())
+}
+
+/// The Pi's memory and swap, which its watcher counts in GB of a billion bytes: "512 MB" under 1 GB, "2.1 GB" from there.
+/// (Through `megabytes`, which counts a GB as 1,024 MB as macOS does, swap read about 2% low.)
+func piGigabytes(_ gb: Double) -> String {
+    gb >= 1 ? String(format: "%.1f GB", gb) : String(format: "%.0f MB", gb * 1000)
 }
 
 /// The memory the Pi was sold with, from what Linux counts (a little under it): 8 GB for 8.2 counted.
@@ -146,7 +227,7 @@ func piReadings(_ pi: Status.Pi) -> [Row] {
         rows.append(Row(title: "Memory", value: "\(Int(memory.rounded()))% used"))
     }
     if let used = pi.swapUsedGb, let total = pi.swapTotalGb, used >= 0.01 {
-        rows.append(Row(title: "Swap", value: "\(megabytes(used * 1000)) of \(megabytes(total * 1000))"))
+        rows.append(Row(title: "Swap", value: "\(piGigabytes(used)) of \(piGigabytes(total))"))
     }
     return rows
 }
@@ -155,7 +236,7 @@ func piReadings(_ pi: Status.Pi) -> [Row] {
 func piDriveRow(_ drive: Status.PiDrive?) -> Row? {
     guard let drive else { return nil }
     if drive.fresh, drive.mounted == true, let free = drive.freeGb {
-        return Row(title: "Backup drive", value: "\(gigabytes(free)) free" + (drive.tempC.map { " · \($0) °C" } ?? ""))
+        return Row(title: "Backup drive", value: "\(freeSpace(free)) free" + (drive.tempC.map { " · \($0) °C" } ?? ""))
     }
     return drive.mounted == false ? Row(title: "Backup drive", value: "Not mounted", level: .bad) : unread("Backup drive", nil)
 }
@@ -193,7 +274,7 @@ func piBackupRows(_ drive: Status.PiDrive, now: Date = Date()) -> [Row] {
             rows.append(Row(title: "Last backup", value: "None yet"))
         }
         if backups.count > 0, let first = backups.first {
-            rows.append(Row(title: "Backups kept", value: "\(backups.count) since \(first.formatted(.dateTime.month(.abbreviated).day()))"))
+            rows.append(Row(title: "Backups kept", value: "\(backups.count) since \(calendarDay(first, now: now))"))
         }
     }
     if drive.fresh, let connected = drive.macConnected {

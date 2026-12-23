@@ -1,6 +1,7 @@
 // What Fleet's apps share: the status a helper sends, the warnings it raises and the readings
-// both the Mac app and the iPhone app show. Foundation only, so the iPhone target builds it too.
+// both the Mac app and the iPhone app show. Foundation and CryptoKit only, so the iPhone target builds it too.
 
+import CryptoKit
 import Foundation
 
 // MARK: - What the helper sends
@@ -113,8 +114,15 @@ struct Status: Decodable {
     }
     struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
     struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
-    /// A mark of the iPhone it tells, and the Macs it watches for that iPhone, each as "name@host".
-    struct Push: Decodable { var device: String?; var watching: [String] }     // what fleet-watch on the Pi holds
+    /// What fleet-watch on the Pi holds for the iPhone's notifications: a mark of the iPhone it tells, and the Macs it
+    /// watches for that iPhone, each as "name@host". From the watcher of 2026-12-23 on, whether they can go out: when its
+    /// last round ended (one a minute), why that round failed, since when notifications have failed and why, the Macs it
+    /// does not ask because they are not on the tailnet, and whether a sign-up must carry the key's proof.
+    struct Push: Decodable {
+        var device: String?; var watching: [String]
+        var lastRound: Date?; var roundError: String?; var failingSince: Date?; var failure: String?
+        var notOnTailnet: [String]?; var keyed: Bool?
+    }
     /// The Pi's own health, from fleet-watch's status. Power is the firmware's: under-voltage or throttling now, and
     /// whether either happened since the Pi started.
     struct Pi: Decodable {
@@ -250,6 +258,17 @@ func stoppedPrompt(_ container: String, _ place: String) -> String {
     """
 }
 
+/// The session every request to a helper or to the Pi goes through: straight to it, never through a proxy that the
+/// system, a VPN or a work profile sets, since these requests are plain http over the tailnet and a command carries the
+/// key; and with no cache, since every answer is meant to be fresh. A proxy dictionary left nil, the default, is the
+/// system's proxies; an empty one is none.
+let directSession: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.connectionProxyDictionary = [:]
+    configuration.urlCache = nil
+    return URLSession(configuration: configuration)
+}()
+
 enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
     case status(Status)
@@ -261,7 +280,7 @@ func fetch(_ machine: Machine) async -> Fetched {
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     do {
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await directSession.data(for: request)
         struct Marker: Decodable { var watcher: String? }
         if (try? JSONDecoder().decode(Marker.self, from: data))?.watcher != nil { return .watcher }
         let decoder = JSONDecoder()
@@ -289,7 +308,7 @@ func command(_ machine: Machine, _ path: String, key: String? = nil, timeout: Do
     request.setValue("1", forHTTPHeaderField: "X-Fleet")
     if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
     request.timeoutInterval = timeout
-    let answer = try? await URLSession.shared.data(for: request)
+    let answer = try? await directSession.data(for: request)
     return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
 }
 
@@ -323,21 +342,52 @@ func gigabytes(_ gb: Double) -> String {
     gb >= 1000 ? String(format: "%.1f TB", gb / 1000) : String(format: "%.0f GB", gb)
 }
 
+/// Free space as `gigabytes` writes it, but under a terabyte rounded down, as a warning about it has to be (one that
+/// fires under 25 GB must not say "25 GB free"); a terabyte figure keeps its nearest tenth, which rounding down would cut
+/// by up to 100 GB. Every free figure goes through it, so a drive's row, card and warning read the same number: until
+/// 2026-12-23 a warning said 18 GB free where the drive's row, rounded to the nearest, said 19.
+func freeSpace(_ gb: Double) -> String {
+    gigabytes(gb < 1000 ? gb.rounded(.down) : gb)
+}
+
 func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
 }
 
-/// A cap as the menu names it: whole MB a second. qBittorrent keeps limits in KiB, so 5 MB/s comes back as 4,999,168
-/// bytes; a cap set elsewhere below 1 MB/s reads as its own speed.
+/// A cap as the menu names it: whole MB a second where it is one. qBittorrent keeps limits in KiB, so 5 MB/s comes back
+/// as 4,999,168 bytes; a cap set elsewhere reads as its own speed, "1.4 MB/s" or "300 KB/s" (a cap under 1.5 MB/s read
+/// as 1 MB/s until 2026-12-23).
 func capWords(_ bytesPerSecond: Double) -> String {
-    bytesPerSecond < 950_000 ? rate(bytesPerSecond) : "\(Int((bytesPerSecond / 1_000_000).rounded())) MB/s"
+    if let whole = wholeMegabytes(bytesPerSecond) { return "\(whole) MB/s" }
+    return bytesPerSecond < 950_000 ? rate(bytesPerSecond) : String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+}
+
+/// A limit in whole MB a second, where it is one within qBittorrent's rounding to KiB; else nil.
+func wholeMegabytes(_ bytesPerSecond: Double) -> Int? {
+    let megabytes = bytesPerSecond / 1_000_000
+    return megabytes >= 0.95 && abs(megabytes - megabytes.rounded()) < 0.01 ? Int(megabytes.rounded()) : nil
 }
 
 extension Status {
-    /// Whether its helper is at least this version: what it can be told to do depends on that.
+    /// Whether its helper is at least this version: what it can be told to do depends on that. A build that is no version
+    /// number ("cedca16", a commit) is none: compared as text, its letters came after every digit and it passed every check.
     func helper(atLeast version: String) -> Bool {
-        build.map { $0.compare(version, options: .numeric) != .orderedAscending } ?? false
+        guard let build, build.wholeMatch(of: /[0-9]+(\.[0-9]+)*/) != nil else { return false }
+        return build.compare(version, options: .numeric) != .orderedAscending
     }
+
+    /// Whether its helper takes commands sent with `key`: it is one that holds a key (0.3.4 on), and the mark of that key
+    /// in its status is this one's. Another Mac's key, or one made again since, would be refused.
+    func takes(_ key: String?) -> Bool {
+        guard let key, helper(atLeast: "0.3.4"), let theirs = self.key else { return false }
+        return theirs == keyMark(key)
+    }
+}
+
+/// What a status says of a key: the first eight characters of its SHA-256, enough to tell whether two are the same and
+/// nothing to work the key out from. The helper makes it the same way (`mark` in fleetd).
+func keyMark(_ key: String) -> String {
+    SHA256.hash(data: Data(key.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
 }
 
 /// A process by the name a person would know: a reverse-DNS one such as com.apple.Virtualization.VirtualMachine
@@ -440,6 +490,7 @@ func unread(_ title: String, _ error: String?) -> Row {
 /// `more` names what the detail counts (Syncthing's failing folders): the menu shows it in the tooltip, as the detail
 /// alone fills the menu's width; the window and the iPhone show it beside the detail.
 struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
+    var note: String? = nil     // why, where it is known (the Pi's notifications failing): the tooltip
     var whole: String { detail + (more.map { " · \($0)" } ?? "") }
 }
 
@@ -458,14 +509,16 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     if !failing.isEmpty {
         found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", ")))
     }
+    // Each figure rounded away from its threshold, so a warning never shows the threshold itself: 14.6% of vnodes free
+    // read "15% of vnodes free" against a limit of 15% (2026-12-23).
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
-        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded()))% of vnodes free", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded(.down)))% of vnodes free", level: .bad))
     }
     if let open = status.files.open, let limit = status.files.limit, open > limit * 0.8 {
-        found.append(Problem(subject: machine.name, detail: "open files at \(Int(open / limit * 100))%", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn))
     }
     for disk in status.lowDisks {
-        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(gigabytes(disk.freeGb)) free", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(freeSpace(disk.freeGb)) free", level: .warn))
     }
     if machine.server, status.power.onAdapter == false {
         found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
@@ -610,6 +663,9 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
     let awake = holders(status)
     if !awake.isEmpty {
         groups.more.append(Row(title: "Kept awake by", value: awake.joined(separator: ", "), note: awake.joined(separator: ", ")))
+    } else if status.awake.sleepDisabled == true {
+        // Set never to sleep (`pmset disablesleep`), whatever its idle timer says: it showed the timer (2026-12-23).
+        groups.more.append(Row(title: "Sleeps when idle", value: "never", note: "Set never to sleep, so it refuses Sleep too"))
     } else if let minutes = status.awake.sleepAfterMin {
         groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
     }
@@ -617,11 +673,12 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
 
     if status.disks.state == "unknown" { groups.storage.append(unread("Drives", status.disks.error)) }
     for disk in status.disks.items ?? [] {
-        groups.storage.append(Row(title: disk.name, value: "\(gigabytes(disk.freeGb)) free"))
+        groups.storage.append(Row(title: disk.name, value: "\(freeSpace(disk.freeGb)) free"))
     }
     let backup = status.timeMachine
     if let latest = backup.latest {
-        groups.storage.append(Row(title: "Last backup", value: RelativeDateTimeFormatter().localizedString(for: latest, relativeTo: now)))
+        // In days from a day up, as its warning counts them: "last week" hid how many days it had been (2026-12-23).
+        groups.storage.append(Row(title: "Last backup", value: ago(latest, now: now)))
     } else if backup.state == "unknown" {
         groups.storage.append(unread("Last backup", backup.error))
     }

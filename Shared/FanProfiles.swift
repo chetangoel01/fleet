@@ -8,10 +8,12 @@ import Foundation
 struct FanProfile: Equatable {
     var name: String; var baseline: Int; var chip: [[Double]]; var palm: [[Double]]
 
-    /// What Cooler's `apply-profile curve` reads.
+    /// What Cooler's `apply-profile curve` reads. Numbers as JSON writes them, whatever the Mac's region: formatted for
+    /// it, a temperature took the region's decimal mark and digits ("47,5", Arabic digits), which Cooler can't read.
     var edit: String {
+        func degrees(_ value: Double) -> String { value == value.rounded() && abs(value) < 1e6 ? String(Int(value)) : String(value) }
         func points(_ curve: [[Double]]) -> String {
-            "[" + curve.map { "{\"temperature\":\($0[0].formatted(.number.grouping(.never))),\"fraction\":\($0[1])}" }.joined(separator: ",") + "]"
+            "[" + curve.map { "{\"temperature\":\(degrees($0[0])),\"fraction\":\($0[1])}" }.joined(separator: ",") + "]"
         }
         return "{\"baselineRPM\":\(baseline),\"curve\":\(points(chip)),\"palmCurve\":\(points(palm))}"
     }

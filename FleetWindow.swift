@@ -1,7 +1,8 @@
 // Fleet's window: the answers the menu shows, with room for every reading and a page per Mac.
 //
-// It keeps no timers either. The helpers are asked when the window opens, when it comes to
-// the front and on Refresh, and the title bar says when the answers on screen landed.
+// The helpers are asked when the window opens, when it comes to the front and on Refresh, besides
+// the menu's 30-minute re-check and the asks after an action, and the title bar says when the
+// answers on screen landed.
 
 import Charts
 import SwiftUI
@@ -108,6 +109,13 @@ extension Fleet {
     }
 }
 
+/// "10:42 PM" today, else "Dec 22, 10:42 PM" (and the year, from another): the window's numbers are from another day
+/// after a night's sleep, when nothing asked again, and the clock time alone passed for today's (2026-12-23).
+func clockAndDay(_ time: Date) -> String {
+    let clock = time.formatted(date: .omitted, time: .shortened)
+    return Calendar.current.isDateInToday(time) ? clock : "\(calendarDay(time)), \(clock)"
+}
+
 /// "at 10:42 PM" today, "Tuesday at 10:42 PM" within the week, else the date.
 func answered(_ time: Date) -> String {
     let clock = time.formatted(date: .omitted, time: .shortened)
@@ -191,8 +199,10 @@ struct FleetWindow: View {
                     Label("Services", systemImage: "shippingbox")
                         .badge(statuses.reduce(0) { $0 + ($1.containers.items ?? []).filter { $0.state != "running" }.count })
                         .tag(Page.services)
+                    // Downloads that are fetching or waiting their turn, not paused ones, which the badge counted too.
                     Label("Downloads", systemImage: "arrow.down.circle")
-                        .badge(statuses.reduce(0) { $0 + ($1.downloads?.items?.count ?? 0) })
+                        .badge(statuses.reduce(0) { $0 + ($1.downloads.map { downloads in
+                            downloads.paused == true ? 0 : (downloads.items ?? []).filter { $0.state != "paused" }.count } ?? 0) })
                         .tag(Page.downloads)
                     Label("Scheduled jobs", systemImage: "clock")
                         .badge(statuses.reduce(0) { $0 + ($1.jobs.failed ?? []).filter { !$0.running }.count })
@@ -217,8 +227,8 @@ struct FleetWindow: View {
             }
             .id(shown.page)
             .navigationTitle("Fleet")
-            // A clock time, not "2 minutes ago": nothing here runs to keep a relative time true.
-            .navigationSubtitle(fleet.answeredAt.map { "As of \($0.formatted(date: .omitted, time: .shortened))" } ?? "")
+            // A clock time, not "2 minutes ago": nothing here runs to keep a relative time true. With the day, when not today.
+            .navigationSubtitle(fleet.answeredAt.map { "As of \(clockAndDay($0))" } ?? "")
             .toolbar {
                 Button {
                     spins += 1
@@ -904,7 +914,10 @@ struct Ring: View {
 }
 
 /// One reading over the last three hours, a point a minute. The line breaks where the helper has no
-/// points: the Mac slept, or the helper started after the graph does.
+/// points: the Mac slept, or the helper started after the graph does. Points older than the graph's three hours are
+/// left out, from its scale too: a helper before 0.4.7 kept its last 180 points whatever their age, and after a sleep
+/// an old peak set the scale, flattening the three hours along the bottom, while the old points were drawn left of the
+/// axis, over its labels (2026-12-23).
 struct Trend: View {
     var title: String
     var points: [(at: Date, value: Double)]
@@ -913,6 +926,16 @@ struct Trend: View {
     var label: (Double) -> String
     var speed = false                   // bytes a second: the scale's labels all in the unit its top calls for
     @State private var pointed: Date?
+
+    init(title: String, points: [(at: Date, value: Double)], until: Date, top: Double? = nil, label: @escaping (Double) -> String, speed: Bool = false) {
+        let start = until.addingTimeInterval(-3 * 3600)
+        self.title = title
+        self.points = points.filter { $0.at >= start && $0.at <= until }
+        self.until = until
+        self.top = top
+        self.label = label
+        self.speed = speed
+    }
 
     /// Each point with the number of the unbroken line it belongs to: a point more than two and a half
     /// minutes after the one before starts a new line.
@@ -926,9 +949,11 @@ struct Trend: View {
 
     /// The top of the scale and the step between its lines: a reading's own top in halves, else a round number over the
     /// highest point, so the highest line is at the top and nothing pokes above it (12.3 MB/s gets lines at 5, 10, 15).
+    /// A speed's scale goes to 10 KB/s at least: from 1 KB/s, a quiet Mac's lines read "0, 0 KB/s, 1 KB/s", the middle
+    /// one being 0.5 (2026-12-23), and a few hundred bytes of chatter filled the graph.
     private var scale: (top: Double, step: Double) {
         if let top { return (top, top / 2) }
-        let highest = max(points.map(\.value).max() ?? 0, 1000)
+        let highest = max(points.map(\.value).max() ?? 0, 10_000)
         let rough = highest / 3
         let magnitude = pow(10, floor(log10(rough)))
         let step = [1, 2, 2.5, 5, 10].map { $0 * magnitude }.first { $0 >= rough } ?? rough
@@ -939,7 +964,10 @@ struct Trend: View {
     private func axis(_ value: Double) -> String {
         guard speed else { return label(value) }
         if value == 0 { return "0" }
-        guard scale.top >= 1_000_000 else { return String(format: "%.0f KB/s", value / 1000) }
+        guard scale.top >= 1_000_000 else {
+            let kilobytes = value / 1000
+            return String(format: kilobytes == kilobytes.rounded() ? "%.0f KB/s" : "%.1f KB/s", kilobytes)
+        }
         let megabytes = value / 1_000_000
         return String(format: megabytes == megabytes.rounded() ? "%.0f MB/s" : "%.1f MB/s", megabytes)
     }
@@ -1022,7 +1050,7 @@ struct Drive: View {
                 HStack {
                     Text(disk.name).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text("\(gigabytes(disk.freeGb)) free").foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(freeSpace(disk.freeGb)) free").foregroundStyle(.secondary).lineLimit(1)
                 }
             } else {
                 HStack(spacing: 5) {
@@ -1032,7 +1060,7 @@ struct Drive: View {
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(gigabytes(disk.freeGb)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
+                    Text(freeSpace(disk.freeGb)).font(.system(size: 20, weight: .semibold)).monospacedDigit()
                     Text("free of \(gigabytes(disk.totalGb))").foregroundStyle(.secondary)
                 }
             }
@@ -1087,11 +1115,16 @@ struct Rows: View {
 
     var body: some View {
         if sideBySide {
-            // What has a state stands side by side; what can be done about it goes underneath, across the whole width.
-            let rest = rows.filter { $0.dot == nil && !$0.isSeparator }
+            // What has a state stands side by side, under the heading it came under (each Mac's containers under its name,
+            // where several Macs have some: the headings went below the grid, away from their rows); what can be done
+            // about it goes underneath, across the whole width.
+            let rest = rows.filter { $0.dot == nil && !$0.isSeparator && !$0.isHeader }
             VStack(alignment: .leading, spacing: 0) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 0) {
-                    each(rows.filter { $0.dot != nil })
+                ForEach(Array(sections(rows).enumerated()), id: \.offset) { _, section in
+                    if let header = section.header { each([header]) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 0) {
+                        each(section.rows)
+                    }
                 }
                 if !rest.isEmpty {
                     Divider().padding(.vertical, 6)
@@ -1101,6 +1134,15 @@ struct Rows: View {
         } else {
             VStack(alignment: .leading, spacing: 0) { each(rows) }
         }
+    }
+
+    /// The rows with a status dot, in runs under the heading before each; a heading with none under it is left out.
+    private func sections(_ rows: [Row]) -> [(header: Row?, rows: [Row])] {
+        var runs: [(header: Row?, rows: [Row])] = [(nil, [])]
+        for row in rows {
+            if row.isHeader { runs.append((row, [])) } else if row.dot != nil { runs[runs.count - 1].rows.append(row) }
+        }
+        return runs.filter { !$0.rows.isEmpty }
     }
 
     private func each(_ rows: [Row]) -> some View {

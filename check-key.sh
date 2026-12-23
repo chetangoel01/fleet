@@ -22,6 +22,11 @@ check() { if [[ $2 == $3 ]]; then print "ok    $1"; else print "FAIL  $1\n      
 $app/Contents/MacOS/Fleet --dump samples/server-on-battery.json | sed -n '/Copy iPhone Key  →  runs: /,/^      then copies the key$/p' \
   | sed -e '1s/.*→  runs: //' -e '$d' > $dir/script
 [[ -s $dir/script ]] || { print "FAIL  the app's --dump has no Copy iPhone Key script"; exit 1 }
+# The other Macs, as the script names them: it leaves out the Mac it runs on, so which they are depends on where this
+# runs. Until 2026-12-23 they were taken to be m1-server and mini, and every check but the first failed on mini.
+others=(${=$(sed -n 's/^ *for mac in \(.*\); do$/\1/p' $dir/script)})
+(( $#others >= 2 )) || { print "FAIL  these checks need 2 other Macs, and the script names ${#others}: ${others[*]}"; exit 1 }
+answers=$others[1] off=$others[-1]
 
 # The stand-in: "ssh [-o option]... mac command" runs the command with that Mac's scratch home, unless the Mac is off.
 mkdir $dir/bin
@@ -43,21 +48,23 @@ said=$(run); status_=$?
 key=$(<"$dir/here/$file")
 check "no key yet: one is made, 64 hex characters, and the script ends well" "$status_ ${#key} ${key//[0-9a-f]/}" "0 64 "
 check "only its owner can read it" "$(mode "$dir/here/$file")" "600"
-check "both other Macs hold the same key, readable only by its owner" "$(<"$dir/m1-server/$file") $(mode "$dir/m1-server/$file") $(<"$dir/mini/$file") $(mode "$dir/mini/$file")" "$key 600 $key 600"
+held=(); for mac in $others; do held+=("$(<"$dir/$mac/$file") $(mode "$dir/$mac/$file")"); done
+same=("${(@u)held}")
+check "the other Macs ($others) all hold the same key, readable only by its owner" "$same ${#held}" "$key 600 ${#others}"
 check "the key is on no command line" "$(grep -c -- $key $dir/args)" "0"
 
 run >/dev/null
 check "asked again: the key stays the same" "$(<"$dir/here/$file")" "$key"
 
-print -n other > "$dir/mini/$file"; touch $dir/off-mini
+print -n other > "$dir/$off/$file"; touch $dir/off-$off
 said=$(run); status_=$?
-check "a Mac that is off: the script fails and names it, and the Mac that answers is still given the key" "$status_ ${said##*not saved on } $(<"$dir/m1-server/$file")" "1 mini. Choose Copy iPhone Key again on this Mac once it answers. $key"
-check "the Mac that is off keeps what it had" "$(<"$dir/mini/$file")" "other"
-rm $dir/off-mini; run >/dev/null
-check "once it answers, it is given the key" "$(<"$dir/mini/$file")" "$key"
+check "a Mac that is off: the script fails and names it, and the Mac that answers is still given the key" "$status_ ${said##*not saved on } $(<"$dir/$answers/$file")" "1 $off. Choose Copy iPhone Key again on this Mac once it answers. $key"
+check "the Mac that is off keeps what it had" "$(<"$dir/$off/$file")" "other"
+rm $dir/off-$off; run >/dev/null
+check "once it answers, it is given the key" "$(<"$dir/$off/$file")" "$key"
 
 print -n tooshort > "$dir/here/$file"; chmod 644 "$dir/here/$file"
 run >/dev/null
 new=$(<"$dir/here/$file")
-check "a file too short to be a key is replaced, and closed to others" "${#new} $(mode "$dir/here/$file") $(<"$dir/mini/$file")" "64 600 $new"
+check "a file too short to be a key is replaced, and closed to others" "${#new} $(mode "$dir/here/$file") $(<"$dir/$off/$file")" "64 600 $new"
 exit $failed
