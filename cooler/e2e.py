@@ -68,6 +68,12 @@ check('invalid hardware fan limits refuse control', r[0]['mode'] == 'automatic')
 bad = {**config, 'baselineRPM': 20000}
 p, _ = run([frame()], bad)
 check('malformed curve configuration rejected', p.returncode != 0)
+def points(n):
+    return [{'temperature': 40 + 2 * i, 'fraction': i / (n - 1)} for i in range(n)]
+p, r = run([frame()], {**config, 'curve': points(20)})
+check('a curve of 20 points, the most the editor makes, is taken', p.returncode == 0 and r[0]['mode'] == 'custom')
+p, _ = run([frame()], {**config, 'curve': points(21)})
+check('a curve of 21 points is refused', p.returncode != 0)
 p, r = run([frame(palm=40)])
 check('warm palm rest alone requests full cooling', r[0]['targets'] == [8400,9072])
 p, r = run([frame(palm=None)])

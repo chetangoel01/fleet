@@ -21,6 +21,16 @@ else
   result=$?
   [ "$result" = 1 ] || { echo 'Cannot check for competing controllers.' >&2; exit 1; }
 fi
+# One switch at a time, the next waiting up to 30 seconds: the Mac app (over sudo) and the helper (for the iPhone)
+# both run this, and each puts back the setup it saw at its start, so two at once could leave the job disabled while
+# both said they had switched. shlock takes over a lock whose process is gone, and /var/run is emptied at start-up.
+lock=/var/run/com.chetangoel.cooler.apply.lock
+waited=0
+until /usr/bin/shlock -f "$lock" -p $$; do
+  waited=$((waited + 1))
+  [ "$waited" -le 60 ] || { echo 'Another fan switch is still running.' >&2; exit 1; }
+  /bin/sleep 0.5
+done
 stage=$(/usr/bin/mktemp -d "$base/.profile.XXXXXX")
 changing=0
 cleanup() {
@@ -34,6 +44,7 @@ cleanup() {
     echo 'Change failed. Previous profile restored; Apple automatic recovery was attempted. Check the menu status.' >&2
   fi
   /bin/rm -rf "$stage"
+  /bin/rm -f "$lock"
   exit "$result"
 }
 trap cleanup EXIT

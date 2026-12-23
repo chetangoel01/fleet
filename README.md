@@ -22,7 +22,7 @@ brew upgrade --cask fleet                                                       
 - Homebrew's install steps run in a sandbox that cannot talk to launchd, so the first install cannot start the helper: the `launchctl bootstrap` line does, and so does logging out and in.
 - The first time the helper starts on a Mac, macOS asks on that Mac's screen whether to open Fleet, because it was downloaded, and holds the helper until someone clicks Open. On a Mac with nobody at it, do that click over Screen Sharing. While its screen is locked the prompt waits behind the lock and the helper does not answer.
 - An upgrade needs neither step. Homebrew marks the new copy as approved when the old one was and both are signed by the same developer. The running helper checks every 20 seconds whether its file has been replaced, waits until that mark is on the new copy, and leaves, writing one line to `~/Library/Logs/fleetd.log`. Leaving with a failure makes launchd start the new copy, except while a logout or restart is pending, as one an app stopped: launchd then starts no job that ends until the logout is over or cancelled. So the helper also asks launchd to start its own job (`launchctl kickstart`, from a process of its own that outlives the helper, two seconds after it has gone), which launchd does even then; when launchd has started the new copy by then, the ask does nothing (`./check-handover.sh`). `brew reinstall`, and an uninstall followed by an install, count as first installs, so the prompt comes back.
-- `brew uninstall --cask fleet` sends the helper an interrupt, which it answers by leaving with 0 so that launchd does not start it again, and removes the launchd file.
+- `brew uninstall --cask fleet` sends the helper an interrupt, which it answers by leaving with 0 so that launchd does not start it again, and removes the launchd file. Adding `--zap` also removes what Fleet keeps for the user: `~/Library/Application Support/Fleet` (the helper's key and keep-awake hold), the app's settings, caches and Terminal scripts, and the helper's log.
 - Fan control is a separate, one-time step with a password: **Install Fan Control…** among a Mac's actions, or `sudo /Applications/Fleet.app/Contents/Resources/Cooler/install.sh`. Upgrading Fleet never touches the installed controller; when the app carries a newer one the row reads **Update Fan Control…**. Uninstalling Fleet leaves the controller running the fans: `sudo '/Library/Application Support/Cooler/uninstall.sh'` removes it.
 - On the Mac that should show the menu bar item, open Fleet once and choose **Open at Login** in its menu. The other Macs only need the helper.
 - The app is signed with a Developer ID and notarized. It is built for Apple silicon and macOS 15 or later, and has only been run on macOS 27.
@@ -306,7 +306,7 @@ That night also found a crash: the first time a tool ran past its deadline, the 
 
 ```sh
 ./build.sh                  # build/Fleet.app and build/fleetd, signed for this Mac only
-./release.sh                # sign with Developer ID, notarize, publish the release, update the cask
+./release.sh                # type the version, then: sign with Developer ID, notarize, publish the release, update the cask
 ./release.sh --no-publish   # stop after the notarized disk image
 ./check.sh                  # every Mac's release and any reading it could not take
 python3 check-syncthing.py  # how build/fleetd reads Syncthing, against a stand-in: http, https, a wrong certificate, errors
@@ -316,11 +316,12 @@ python3 check-syncthing.py  # how build/fleetd reads Syncthing, against a stand-
 ./check-key.sh              # what Copy iPhone Key runs, in a scratch home with a stand-in for ssh
 ./check-tailscale.sh        # Tailscale started after a start-up, against a stand-in for its tool, on scratch copies (a minute)
 pi/check-watch.sh           # on the Pi: the watcher's registration, rounds, notifications and drive reading, against stand-ins for the Macs, Apple's service and Tailscale (about a minute)
-python3 cooler/e2e.py       # the fan controller's 36 replay checks, on build/cooler; no hardware touched
+python3 cooler/e2e.py       # the fan controller's 38 replay checks, on build/cooler; no hardware touched
 ```
 
 - `project.yml` describes the Mac targets (the app, the helper and Cooler's controller, each built into the app) and the iPhone app with its test; `xcodegen` makes `Fleet.xcodeproj` from it, which is not kept in git. Xcode is needed because the Developer ID certificate is Apple's cloud-managed one, which only `xcodebuild` can sign with.
-- The version is `MARKETING_VERSION` in `project.yml`. To release: raise it, commit, run `./release.sh`, then `brew upgrade --cask fleet` on each Mac and `./check.sh`.
+- The version is `MARKETING_VERSION` in `project.yml`. To release: raise it, commit on `main`, run `./release.sh` and type the version when it asks, then `brew upgrade --cask fleet` on each Mac and `./check.sh`.
+- `release.sh` publishes `main` only. It stops on another branch, on changes not committed and on a `main` that does not build on `origin/main`, and before asking it lists the commits it will push that `origin/main` lacks. Where nothing can be typed, as from a script, `--confirm=VERSION` stands in for the typing; any other version stops it. One runs at a time: a second, started while the first builds, stops at once (`build/release.lock`).
 - `fleet.rb` is the cask. `release.sh` copies it into `chetangoel01/homebrew-tap` with the release's version and checksum filled in.
 - `build` in the status output is that version, read from the helper's own binary, so `./check.sh` can show the three Macs run the same release.
 - `fleetd --once` prints one status document and exits, without listening. `fleetd --wake aa:bb:cc:dd:ee:ff` sends that hardware address its wake packet and exits; see *Waking a sleeping Mac*.

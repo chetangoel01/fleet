@@ -34,7 +34,8 @@ if [ "$first" = 1 ]; then "$helper" hardware-check >/dev/null || { "$helper" aut
 off=0
 if /bin/launchctl print-disabled system | /usr/bin/grep -Eq '"com\.chetangoel\.cooler" => (disabled|true)'; then off=1; fi
 if /bin/launchctl print "$job" >/dev/null 2>&1; then /bin/launchctl bootout "$job"; fi
-if [ -x "$base/cooler" ]; then "$base/cooler" auto; fi
+# The controller being replaced hands the fans back; one moved to a chip it cannot read refuses, and never had them.
+if [ -x "$base/cooler" ]; then "$base/cooler" auto || true; fi
 /usr/bin/install -d -o root -g wheel -m 755 "$base"
 /usr/bin/install -o root -g wheel -m 755 "$helper" "$base/cooler"
 /usr/bin/install -o root -g wheel -m 755 "$resources/uninstall.sh" "$base/uninstall.sh"

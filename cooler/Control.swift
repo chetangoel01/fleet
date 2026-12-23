@@ -13,8 +13,10 @@ struct Config: Codable {
         guard (1200...2500).contains(config.baselineRPM), (10...100).contains(config.fallRPMPerSecond) else {
             throw CoolerError("Invalid configuration")
         }
+        // At most 20 points to a curve, as the editor makes them (FleetCurves.swift): until 2026-12-23 that limit was the
+        // editor's alone, and a longer curve from anywhere else was taken.
         for curve in [config.curve, config.palmCurve] {
-            guard curve.count >= 2, curve.last!.fraction == 1,
+            guard (2...20).contains(curve.count), curve.last!.fraction == 1,
                   curve.allSatisfy({ $0.temperature.isFinite && (10...90).contains($0.temperature) && (0...1).contains($0.fraction) }) else { throw CoolerError("Invalid curve") }
             for (a,b) in zip(curve, curve.dropFirst()) {
                 guard b.temperature > a.temperature, b.fraction >= a.fraction else { throw CoolerError("Curve must increase monotonically") }
