@@ -151,18 +151,21 @@ while time.time() < end:
         detail="8 statuses took ${times} ms; containers reported {$state}; test copy ended with $(shape $copy), cpu $(secs $copy) s"
     fi
     ;;
-stuck-tool)  # every tool a copy starts is frozen past its deadline, then let go
+stuck-tool)  # every tool a copy starts is frozen past its deadline, then let go; a status asked meanwhile comes within 5 s
     if ! port_free 4793; then detail="port 4793 is in use, test not run"; else
         $bin --port 4793 2>$tmp/fleetd-conflict.$$ & copy=$!; children+=($copy)
         ( end=$(( SECONDS + 5 )); while (( SECONDS < end )); do pkill -STOP -P $copy 2>/dev/null; sleep 0.01; done; pkill -CONT -P $copy 2>/dev/null ) >/dev/null 2>&1 & children+=($!)
         sleep 0.3
         during=$(curl -s -m 40 http://127.0.0.1:4793/status | sed -n 's/.*"slow_ms":\({[^}]*}\).*"took_ms":\([0-9]*\).*/took \2 ms, slow \1/p')
+        took_during=$(print -r -- "$during" | sed -n 's/^took \([0-9]*\) ms.*/\1/p')
         sleep 12
         if kill -0 $copy 2>/dev/null; then alive=0; else alive=1; fi
         next=$(took http://127.0.0.1:4793/status)
         fds=$(lsof -n -p $copy 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')
         left=$(pgrep -P $copy | wc -l | tr -d ' ')
-        [[ $alive == 0 && -n $next && $next -lt 2000 && $fds -lt 30 && $left -le 1 ]]; result=$?    # brew may still be running, with its own 60 s deadline
+        # The status asked while the tools were frozen must have come, within the 4 s a status waits for its readings
+        # and a little; brew may still be running afterwards, with its own 60 s deadline.
+        [[ $alive == 0 && -n $took_during && $took_during -lt 5000 && -n $next && $next -lt 2000 && $fds -lt 30 && $left -le 1 ]]; result=$?
         detail="status while tools were frozen: ${during:-no answer}; afterwards alive: $(yesno $alive), next status ${next:-none} ms, open files $fds, tools still running $left; said: $(head -c 120 $tmp/fleetd-conflict.$$ | tr '\n' ' ')"
     fi
     ;;
