@@ -2,22 +2,26 @@
 # Builds Fleet.app, signs it with Developer ID, notarizes it, publishes it as a GitHub
 # release and updates the cask in chetangoel01/homebrew-tap.
 #
-#   ./release.sh                 the whole thing
-#   ./release.sh --no-publish    stop after the notarized disk image
-#   ./release.sh --no-notarize   build and sign only; nothing is uploaded or published
+#   ./release.sh                     the whole thing, once the version is typed
+#   ./release.sh --confirm=VERSION   the same, with the version given in place of typed, where nothing can be typed
+#   ./release.sh --no-publish        stop after the notarized disk image
+#   ./release.sh --no-notarize       build and sign only; nothing is uploaded or published
 #
-# Before running it, raise MARKETING_VERSION in project.yml and commit. Needs Developer ID
-# cloud signing for team P48VDW72LU, a notarytool keychain profile for that team
-# (NOTARY_PROFILE, default "meeting-recorder"), xcodegen and a signed-in gh.
+# Before running it, raise MARKETING_VERSION in project.yml and commit on main. It publishes main only: it refuses
+# another branch, changes not committed and a main that does not build on origin/main, lists what main has that
+# origin/main does not, and goes on only once the version is typed. One run at a time. Needs Developer ID cloud
+# signing for team P48VDW72LU, a notarytool keychain profile for that team (NOTARY_PROFILE, default
+# "meeting-recorder"), xcodegen and a signed-in gh.
 set -euo pipefail
 cd "${0:A:h}"
 
-publish=1 notarize=1
+publish=1 notarize=1 confirmed=
 for argument in "$@"; do
     case $argument in
         --no-publish) publish=0 ;;
         --no-notarize) notarize=0 publish=0 ;;
-        *) print -u2 "usage: $0 [--no-publish] [--no-notarize]"; exit 2 ;;
+        --confirm=*) confirmed=${argument#--confirm=} ;;
+        *) print -u2 "usage: $0 [--confirm=VERSION] [--no-publish] [--no-notarize]"; exit 2 ;;
     esac
 done
 
@@ -28,15 +32,33 @@ version=$(awk '$1 == "MARKETING_VERSION:" { print $2 }' project.yml)
 tag=v$version
 dmg=$out/Fleet-$version.dmg
 
+# One run at a time: each starts by emptying $out, and two started at once on 2026-12-10 (a retry while the first
+# still ran) pulled each other's files away. The lock goes with the process, however it ends.
+zmodload zsh/system
+mkdir -p build
+touch build/release.lock        # zsystem flock opens the file; it does not make it
+zsystem flock -t 1 -f held build/release.lock || { print -u2 "another release.sh is running"; exit 1; }
+
 if (( publish )); then
     gh auth status >/dev/null
     if git rev-parse $tag >/dev/null 2>&1; then print -u2 "tag $tag exists; raise MARKETING_VERSION in project.yml first"; exit 1; fi
     if [[ -n $(git status --porcelain) ]]; then print -u2 "commit before releasing: the working tree has changes"; exit 1; fi
+    # Main alone is published: until 2026-12-23, run from another branch, it pushed that branch to main.
+    [[ $(git symbolic-ref -q --short HEAD) == main ]] || { print -u2 "check out main first: release.sh publishes main"; exit 1; }
     # Only commits that build on the public main may be pushed: a branch from before the repo
     # went public would upload that older history along with the tag.
     git fetch -q origin main
-    git merge-base --is-ancestor origin/main HEAD || { print -u2 "HEAD does not build on origin/main"; exit 1; }
+    git merge-base --is-ancestor origin/main HEAD || { print -u2 "main does not build on origin/main"; exit 1; }
     git ls-remote -q git@github.com:chetangoel01/homebrew-tap.git HEAD >/dev/null
+    # Nothing is published unasked: the version is typed, or given as --confirm=VERSION where nothing can be typed.
+    print "Fleet $version from main at $(git rev-parse --short HEAD) goes to GitHub as $tag and to the Homebrew tap."
+    ahead=$(git log --oneline origin/main..HEAD)
+    if [[ -n $ahead ]]; then print "These commits on main are not on origin/main yet, and are pushed with it:\n$ahead"; fi
+    if [[ -z $confirmed ]]; then
+        [[ -t 0 ]] || { print -u2 "nothing to type the version into: run it in a terminal, or pass --confirm=$version"; exit 1; }
+        read -r "confirmed?Type $version to publish it: "
+    fi
+    [[ $confirmed == $version ]] || { print -u2 "not published: the version typed is not $version"; exit 1; }
 fi
 
 rm -rf $out
@@ -94,6 +116,11 @@ if (( notarize )); then
 fi
 
 if (( publish )); then
+    # The checksum first, and checked: taken inside sed's argument, a shasum that failed went unnoticed by set -e
+    # and would have published the cask with an empty sha256.
+    sha=$(shasum -a 256 $dmg | cut -d' ' -f1)
+    [[ ${#sha} == 64 && $sha != *[^0-9a-f]* ]] || { print -u2 "no checksum for $dmg"; exit 1; }
+
     print "==> Publishing $tag"
     git tag $tag
     git push --atomic origin HEAD:main $tag
@@ -103,7 +130,7 @@ if (( publish )); then
     tap=$out/homebrew-tap
     git clone -q git@github.com:chetangoel01/homebrew-tap.git $tap
     sed -e "s/^  version \".*\"/  version \"$version\"/" \
-        -e "s/^  sha256 \".*\"/  sha256 \"$(shasum -a 256 $dmg | cut -d' ' -f1)\"/" fleet.rb > $tap/Casks/fleet.rb
+        -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" fleet.rb > $tap/Casks/fleet.rb
     if ! grep -q '^## Fleet' $tap/README.md; then
         cat >> $tap/README.md <<'README'
 

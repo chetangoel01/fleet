@@ -35,7 +35,7 @@ Either row runs `sudo …/Fleet.app/Contents/Resources/Cooler/install.sh` in a T
 sudo /Applications/Fleet.app/Contents/Resources/Cooler/install.sh
 ```
 
-Quit Macs Fan Control, Stats, TG Pro, smcFanControl and macfan first: the installer refuses while one runs, and the controller yields the fans while one is open. A first install briefly runs every fan at full speed to confirm that macOS lets Cooler control them, before it copies anything, then starts the default Cooler profile. An update keeps the profile in force, keeps Cooler off if Automatic was selected, and skips the full-speed check. It strips the download flag from what it copies, because launchd refuses a daemon file that carries one.
+Quit Macs Fan Control, Stats, TG Pro, smcFanControl and macfan first: the installer refuses while one runs, and the controller yields the fans while one is open. A first install briefly runs every fan at full speed to confirm that macOS lets Cooler control them, before it copies anything, then starts the default Cooler profile. Closing the Terminal window during that check, or losing the ssh connection, still hands the fans back: the controller takes a hang-up or a quit as it takes an interrupt. Until 2026-12-23 a hang-up ended it on the spot, which could leave the fans at full speed. An update keeps the profile in force, keeps Cooler off if Automatic was selected, and skips the full-speed check. It strips the download flag from what it copies, because launchd refuses a daemon file that carries one.
 
 Remove it, returning every fan to macOS:
 
@@ -88,7 +88,9 @@ The curve fractions were tuned on the M1 Max, whose fans ran 1,200–5,779 / 6,2
 
 Profile changes run through one root-owned script, `/Library/Application Support/Cooler/apply-profile` (`Cooler/apply-profile.sh`), which Fleet calls with `sudo -n`. The rule in `/etc/sudoers.d/cooler` (`Cooler/sudoers`) lets admin users run exactly `apply-profile automatic` and `apply-profile curve` without a password; the installer checks it with `visudo` before installing it, and the uninstaller removes it. `apply-profile curve` reads `baselineRPM`, `curve` and `palmCurve` on standard input and merges only those into the installed profile, so recovery settings cannot be changed through it. The tradeoff: any process running as an admin user can switch the fan profile silently. It cannot do anything else as root.
 
-A change is validated by the installed controller before control is interrupted. Applying one stops Cooler, restores automatic control, installs the configuration atomically, then enables and starts the service. A failure after stopping restores the earlier configuration and leaves the fans on automatic with Cooler disabled.
+A change is validated by the installed controller before control is interrupted: a curve has 2 to 20 points (20 is the most Fleet's editor makes), rising in temperature between 10 and 90°C, never falling in speed, and ending at full speed. Applying one stops Cooler, restores automatic control, installs the configuration atomically, then enables and starts the service. A failure after stopping restores the earlier configuration and leaves the fans on automatic with Cooler disabled.
+
+One switch runs at a time. The Mac app and Fleet's helper (for the iPhone) both run the script, so a second switch waits for the first, up to 30 seconds, and then gives up with "Another fan switch is still running." The lock is `/var/run/com.chetangoel.cooler.apply.lock`, taken with `shlock`, which takes over a lock whose process has gone. Until 2026-12-23 there was none, and two switches at once could interleave their stops and starts and leave Cooler off while both said they had switched.
 
 ## Supported chips and sensors
 
@@ -134,14 +136,14 @@ launchd runs Cooler as an **Interactive** process. As a standard daemon it ran a
 
 On the M1 Max a fan that has just been handed to macOS and told to stop can take ten seconds or more to restart: after each of several profile switches on November 18, 2026 one fan read 0 RPM at eight seconds and was back on its target within about fifteen. Not explained.
 
-On a chip without a sensor map the controller exits at startup and launchd restarts it every few seconds, as happened when Migration Assistant moved the M1 Max installation to the M5 Pro; the fans stay under Apple's control. The installer's check prevents this, but a migrated installation skips it, so run the uninstaller there.
+On a chip without a sensor map the controller exits at startup and launchd restarts it every few seconds, as happened when Migration Assistant moved the M1 Max installation to the M5 Pro; the fans stay under Apple's control. The installer's check prevents this, but a migrated installation skips it, so run the uninstaller there, or the installer when this Fleet's controller can read the chip. Both go on when the old controller refuses to hand back fans it never had; until 2026-12-23 that refusal stopped them before anything was removed or replaced.
 
 These are software recovery measures, not firmware guarantees. Killing both processes at once can leave the last manual setting until launchd restarts the service. A whole-system hang or an SMC failure cannot be recovered by this process.
 
 ## Verification
 
 ```sh
-./build.sh && python3 cooler/e2e.py                                                  # from the repository root: 36 replay checks, no hardware touched
+./build.sh && python3 cooler/e2e.py                                                  # from the repository root: 38 replay checks, no hardware touched
 sudo /usr/bin/python3 /Applications/Fleet.app/Contents/Resources/Cooler/live.py     # 11 checks on the installed controller
 ```
 

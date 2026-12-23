@@ -3,8 +3,13 @@ import Darwin
 import IOKit
 
 var stopped: Int32 = 0
+// A hang-up or a quit ends the work as a stop does, so whatever holds the fans puts them back first. Left to their
+// defaults they killed it: closing the Terminal window during a first install's hardware check, which runs every fan
+// at full speed, would have left the fans there (until 2026-12-23).
 signal(SIGTERM) { _ in stopped = 1 }
 signal(SIGINT) { _ in stopped = 1 }
+signal(SIGHUP) { _ in stopped = 1 }
+signal(SIGQUIT) { _ in stopped = 1 }
 signal(SIGPIPE, SIG_IGN)
 let encoder = JSONEncoder()
 encoder.outputFormatting = [.sortedKeys]
