@@ -437,7 +437,9 @@ struct MacPage: View {
         if let status = mac.shown {
             let now = Date()
             let groups = details(status, on: mac.machine, now: now)
-            let found = blamingPi(problems(status, on: mac.machine, now: now), on: mac.machine, pi: fleet.pi)
+            // While it does not answer, the warnings of its last answer, as of then, faded with the rest of it, as the Pi's page
+            // keeps its own: the page dropped them (2026-12-24).
+            let found = blamingPi(problems(status, on: mac.machine, now: mac.stale ? mac.seen?.at ?? now : now), on: mac.machine, pi: fleet.pi)
             let disks = status.disks.items ?? []
             let containers = status.containers.items ?? []
             let stopped = containers.filter { $0.state != "running" }.count
@@ -483,7 +485,7 @@ struct MacPage: View {
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
                 Group {
-                    if !found.isEmpty && !mac.stale {
+                    if !found.isEmpty {
                         Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
                             Rows(rows: found.map { problem in
                                 let own = problem.subject == mac.machine.name
