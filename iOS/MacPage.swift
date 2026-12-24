@@ -1,7 +1,7 @@
 // One Mac: its name as the title, Keep Awake in the bar, its picture over its model, macOS and uptime, then what
 // needs attention, CPU, memory and network now and over the last three hours, every other reading as a row,
-// its drives, its containers and its scheduled jobs. A Mac that does not answer says why and when it last
-// did, with Try Again.
+// its drives, its containers and its scheduled jobs. A Mac that does not answer says so and when it last did,
+// with Try Again, over its last answer since the app opened, faded; the error its ask got is under Details.
 
 import Charts
 import SwiftUI
@@ -14,29 +14,23 @@ struct MacPage: View {
     var body: some View {
         let mac = store.macs.first { $0.id == name }
         Group {
-            if let mac, let status = mac.status {
+            if let mac, let status = mac.status ?? (mac.failure == nil ? nil : mac.heard?.status) {
+                // While it does not answer, its last answer since the app opened, faded, under why: until 2026-12-23 the
+                // page dropped every reading for the error its ask got ("The request timed out."), as the Mac app does not.
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) { Readings(mac: mac, status: status) }
+                    VStack(alignment: .leading, spacing: 24) { Readings(mac: mac, status: status, silent: mac.status == nil) }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
                 }
                 .refreshable { await store.refresh(named: name); refreshed += 1 }
-            } else if let mac, let failure = mac.failure {
-                // Why it did not answer, which tells a Mac that is off from a helper that is not running or a
-                // wrong name, and when it last did.
+            } else if let mac, mac.failure != nil {
+                // Nothing since the app opened: why, in words, and when it last answered; the error under Details.
                 ContentUnavailableView {
-                    Label { Text(mac.changing ?? "Not answering") } icon: { Picture(mac: mac, width: 200, off: true) }
+                    Label { Text(mac.changing ?? (mac.cutOff ? "Out of reach" : "Not answering")) } icon: { Picture(mac: mac, width: 200, off: true) }
                 } description: {
-                    Text([mac.changing == nil ? failure : nil, mac.saved.seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }]
-                        .compactMap { $0 }.joined(separator: " "))
+                    Text(silence(mac))
                 } actions: {
-                    WakeButton(mac: mac, titled: true)
-                    Button { Task { await store.refresh(named: name) } } label: {
-                        // The words keep the button's width while it asks, so it does not shrink to the spinner.
-                        Text("Try Again").opacity(mac.pending ? 0 : 1).overlay { if mac.pending { ProgressView() } }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(mac.pending)
+                    SilentActions(mac: mac)
                 }
             } else {
                 ProgressView()
@@ -105,9 +99,47 @@ private struct AwakeMenu: View {
     }
 }
 
+/// "Last answered 5 minutes ago. Asleep, off, or off Tailscale.": when it last answered, and what not answering usually
+/// means; while nothing answers this iPhone at all, that this side is the likelier one.
+func silence(_ mac: Mac) -> String {
+    let seen = mac.saved.seen ?? mac.heard?.at
+    let why = mac.changing != nil ? nil : mac.cutOff ? "Nothing answers this iPhone: is Tailscale on here?" : "Asleep, off, or off Tailscale."
+    return [seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }, why].compactMap { $0 }.joined(separator: " ")
+}
+
+/// What can be tried on a Mac that does not answer: Wake, where a Mac that answers can send it, and Try Again; then the
+/// error its ask got, under Details, which tells a Mac that is off from a helper that is not running or a wrong name.
+private struct SilentActions: View {
+    var mac: Mac
+    @Environment(Store.self) private var store
+    @State private var details = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                WakeButton(mac: mac, titled: true)
+                Button { Task { await store.refresh(named: mac.id) } } label: {
+                    // The words keep the button's width while it asks, so it does not shrink to the spinner.
+                    Text("Try Again").opacity(mac.pending ? 0 : 1).overlay { if mac.pending { ProgressView() } }
+                }
+                .buttonStyle(.bordered)
+                .disabled(mac.pending)
+            }
+            if let failure = mac.failure, mac.changing == nil {
+                Button(details ? "Hide Details" : "Details") { withAnimation(.smooth(duration: 0.25)) { details.toggle() } }
+                    .font(.footnote)
+                if details {
+                    Text(failure).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).transition(.opacity)
+                }
+            }
+        }
+    }
+}
+
 private struct Readings: View {
     var mac: Mac
     var status: Status
+    var silent = false          // its last answer, faded under why it does not answer now
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -129,74 +161,93 @@ private struct Readings: View {
             }
         // The shared readings leave out a fan profile that can be switched, for each app's own control.
         let fans = status.cooling.flatMap { $0.state == "ok" && $0.switchable == true ? $0 : nil }
-        // The Mac's own problems; its stopped containers are red at the top of Services.
-        let own = mac.found.filter { $0.subject == mac.machine.name }
+        // The Mac's own problems; its stopped containers are red at the top of Services. While it does not answer, those of
+        // its last answer as of then, faded with it, as the Pi's page keeps its own: they were dropped (2026-12-24).
+        let own = (silent ? problems(status, on: mac.machine, now: mac.heard?.at ?? now) : mac.found).filter { $0.subject == mac.machine.name }
         let containers = (status.containers.items ?? []).sorted { ($0.state == "running" ? 1 : 0) < ($1.state == "running" ? 1 : 0) }
         let jobs = jobRows(status, on: mac.machine, now: now)
 
-        // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime.
+        // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime. While it does not
+        // answer, its picture grey, no uptime (an old one read as now), and why in red for an always-on Mac.
         VStack(spacing: 3) {
-            Picture(mac: mac, width: 230)
+            Picture(mac: mac, width: 230, off: silent)
             Text(modelName(mac.model) ?? "Mac").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-            Text([status.hardware?.os.map { "macOS \($0)" }, status.uptimeS.map { "up \(span($0))" }]
+            Text([status.hardware?.os.map { "macOS \($0)" }, silent ? nil : status.uptimeS.map { "up \(span($0))" }]
                 .compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
+            if silent {
+                VStack(spacing: 4) {
+                    Text(mac.changing ?? (mac.cutOff ? "Out of reach" : "Not answering")).font(.headline)
+                        .foregroundStyle(mac.level == .bad ? Color.red : Color.secondary)
+                    Text(silence(mac)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .padding(.top, 10)
+                SilentActions(mac: mac).padding(.top, 10)
+            }
             if !own.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(own.enumerated()), id: \.offset) { _, problem in ProblemLabel(problem: problem) }
                 }
                 .padding(.top, 10)
+                .opacity(silent ? 0.45 : 1)
             }
         }
         .frame(maxWidth: .infinity)
 
-        Instruments(status: status)
+        // Its last answer, faded while it does not answer, and not to be acted on: its helper would not hear.
+        Group {
+            Instruments(status: status)
 
-        if !rows.isEmpty || fans != nil {
-            Panel {
-                ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) }
-                if let fans { FanLine(cooling: fans, mac: mac) }
+            if !rows.isEmpty || fans != nil {
+                Panel {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { Line($1) }
+                    if let fans { FanLine(cooling: fans, mac: mac) }
+                }
             }
-        }
-        if !groups.storage.isEmpty {
-            // Each drive as a bar of what is used; the rows that are not drives (the last backup) as rows.
-            let disks = status.disks.items ?? []
-            Panel(title: "Storage") {
-                ForEach(disks, id: \.name) { disk in DriveLine(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }) }
-                if let drive = store.piDrive, drive.mac == mac.machine.name { PiDriveLines(drive: drive) }
-                ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { _, row in
-                    HStack(spacing: 0) {
-                        Line(row)
-                        if row.title == "Last backup" { BackupButton(mac: mac) }
+            if !groups.storage.isEmpty {
+                // Each drive as a bar of what is used; the rows that are not drives (the last backup) as rows.
+                let disks = status.disks.items ?? []
+                Panel(title: "Storage") {
+                    ForEach(disks, id: \.name) { disk in DriveLine(disk: disk, low: status.lowDisks.contains { $0.name == disk.name }) }
+                    if let drive = store.piDrive, drive.mac == mac.machine.name { PiDriveLines(drive: drive) }
+                    ForEach(Array(groups.storage.filter { row in !disks.contains { $0.name == row.title } }.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 0) {
+                            Line(row)
+                            if row.title == "Last backup" { BackupButton(mac: mac) }
+                        }
                     }
                 }
             }
-        }
-        if let tailnet = status.tailnet, tailnet.state == "unknown" || tailnet.peers?.isEmpty == false {
-            // The paths are this Mac's own: how it reaches each device that is online, not how the iPhone does.
-            Panel(title: "Tailscale", value: status.network?.tailscale ?? "") {
-                if tailnet.state == "unknown" { Line(unread("Connections", tailnet.error)) }
-                ForEach(tailnet.peers ?? [], id: \.name) { peer in
-                    Line(title: peer.name, value: peer.direct ? "Direct" : peer.active ? (peer.relay.isEmpty ? "Relay" : "\(peer.relay.uppercased()) relay") : "Idle")
+            if let tailnet = status.tailnet, tailnet.state == "unknown" || tailnet.peers?.isEmpty == false {
+                // The paths are this Mac's own: how it reaches each device that is online, not how the iPhone does.
+                Panel(title: "Tailscale", value: status.network?.tailscale ?? "") {
+                    if tailnet.state == "unknown" { Line(unread("Connections", tailnet.error)) }
+                    ForEach(tailnet.peers ?? [], id: \.name) { peer in
+                        Line(title: peer.name, value: peer.direct ? "Direct" : peer.active ? (peer.relay.isEmpty ? "Relay" : "\(peer.relay.uppercased()) relay") : "Idle")
+                    }
                 }
             }
-        }
-        if !containers.isEmpty {
-            Panel(title: "Services", inset: 56) {
-                ForEach(containers, id: \.name) { ContainerLine(item: $0, mac: mac, icon: icon(for: $0, among: containers)) }
+            if !containers.isEmpty {
+                Panel(title: "Services", inset: 56) {
+                    ForEach(containers, id: \.name) { ContainerLine(item: $0, mac: mac, icon: icon(for: $0, among: containers)) }
+                }
+            }
+            if !jobs.rows.isEmpty {
+                JobPanels(rows: jobs.rows, on: mac.machine.name)
             }
         }
-        if !jobs.rows.isEmpty {
-            JobPanels(rows: jobs.rows, on: mac.machine.name)
-        }
-        // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
-        let place = "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
-        Panel(title: "Ask Claude") {
-            ForEach(containers.filter { $0.state != "running" }, id: \.name) {
-                Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
+        .opacity(silent ? 0.45 : 1)
+        .disabled(silent)
+        if !silent {
+            // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
+            let place = "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
+            Panel(title: "Ask Claude") {
+                ForEach(containers.filter { $0.state != "running" }, id: \.name) {
+                    Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
+                }
+                Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place))
+                Ask(title: "Free Up Memory…", prompt: memoryPrompt(place))
             }
-            Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place))
-            Ask(title: "Free Up Memory…", prompt: memoryPrompt(place))
         }
     }
 }

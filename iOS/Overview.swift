@@ -45,12 +45,15 @@ struct Overview: View {
     /// The cards and the panel say which and how many. Until a Mac answers since the app opened, the time alone,
     /// from the last answer kept and with its day when that was not today; with no answer ever, a blank. The bar
     /// always has a subtitle, so the title stays where it is: one that arrives late moves the title, and cuts its top.
+    /// While nothing answers at all, "Out of reach" with that time: "All well" would say the opposite of the banner.
     private var subtitle: String {
         guard let at = store.answeredAt ?? store.saved.compactMap(\.seen).max() else { return " " }
         let time = at.formatted(date: Calendar.current.isDateInToday(at) ? .omitted : .abbreviated, time: .shortened)
+        if store.cutOff { return "Out of reach · \(time)" }
         guard store.answeredAt != nil else { return time }
+        // A Pi that stopped answering counts, as an always-on Mac does: it was left out until 2026-12-23.
         let look = store.macs.contains { !$0.found.isEmpty || $0.level == .bad || $0.level == .warn }
-            || store.pi.map { store.piAnswering && ($0.underVoltageNow == true || !piProblems($0, store.piDrive, push: store.piPush).isEmpty) } == true
+            || store.pi.map { !store.piAnswering || $0.underVoltageNow == true || !piProblems($0, store.piDrive, push: store.piPush).isEmpty } == true
         return "\(look ? "Needs a look" : "All well") · \(time)"
     }
 
@@ -65,6 +68,9 @@ struct Overview: View {
         }) { "\($0.mac) \($0.problem.subject) \($0.problem.detail)" }
         return ScrollView {
             VStack(alignment: .leading, spacing: 28) {
+                if store.cutOff {
+                    OutOfReach().transition(.opacity)
+                }
                 if !alerts.isEmpty {
                     Panel(inset: 56) {
                         ForEach(alerts) { entry in
@@ -120,10 +126,42 @@ struct Overview: View {
             .padding(.bottom, 24)
             // The cards move down for a warning that arrives, in place of a jump.
             .animation(.smooth(duration: 0.25), value: alerts.count)
+            .animation(.smooth(duration: 0.25), value: store.cutOff)
         }
         // A pull ends with a tap once every Mac has answered or given up.
         .refreshable { await store.refresh(); refreshed += 1 }
         .sensoryFeedback(.success, trigger: refreshed)
+    }
+}
+
+/// Across the top of the first screen while nothing answers this iPhone at all, the Pi included: most likely its own way to
+/// the tailnet, so the cards under it say out of reach and are not counted as down. The Mac app says the same in a banner
+/// when its own Tailscale is off; iOS does not let an app read another's VPN, so this one goes by nothing answering.
+private struct OutOfReach: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        let asking = !store.pending.isEmpty
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(store.saved.contains { $0.watcher == true } ? "Can’t reach your Macs or the Pi" : "Can’t reach your Macs").font(.headline)
+                Text("Is Tailscale on on this iPhone? Until something answers, they show as out of reach, not as down.")
+                    .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Button { Task { await store.refresh() } } label: {
+                    // The words keep the button's width while it asks, so it does not shrink to the spinner.
+                    Text("Try Again").opacity(asking ? 0 : 1).overlay { if asking { ProgressView() } }
+                }
+                .buttonStyle(.bordered)
+                .disabled(asking)
+                .padding(.top, 6)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -141,11 +179,14 @@ struct Card: View {
             Picture(mac: mac, width: 124, off: off)
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(mac.machine.name)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(off ? .secondary : .primary)
-                        .lineLimit(1)
-                        .padding(.trailing, 62)     // the two buttons' place
+                    HStack(spacing: 6) {
+                        Text(mac.machine.name)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(off ? .secondary : .primary)
+                            .lineLimit(1)
+                        Asking(asking: mac.pending)
+                    }
+                    .padding(.trailing, 62)     // the two buttons' place
                     if mac.status != nil, let changing = mac.changing {
                         // Between the command and the Mac going away, apps are asked to quit.
                         Label { Text(changing) } icon: { ProgressView().controlSize(.mini) }
@@ -158,8 +199,11 @@ struct Card: View {
                     } else if let status = mac.status {
                         PowerCaption(status: status)
                     }
-                    if mac.status != nil {
-                        ForEach(keyed(mac.found.filter { $0.subject == mac.machine.name }) { $0.whole }) { ProblemLabel(problem: $0.item) }
+                    if let status = mac.status {
+                        // Not the drive under Free, whose figure is already orange with its share: it was said twice,
+                        // "Macintosh HD 14 GB free" over "14 GB Free" (2026-12-23).
+                        let shown = tightest(status).map { Problem.Kind.disk($0.name) }
+                        ForEach(keyed(mac.found.filter { $0.subject == mac.machine.name && $0.kind != shown }) { $0.whole }) { ProblemLabel(problem: $0.item) }
                     } else if waiting {
                         // Holds the power line's place until the first answer.
                         Label("100% · 00 W", systemImage: "battery.100percent")
@@ -185,7 +229,8 @@ struct Card: View {
                             Reading(value: "\(Int(used.rounded()))%", title: "Memory", hot: (status.memory.freePct ?? 100) < 10)
                         }
                         if let disk = tightest(status) {
-                            Reading(value: freeSpace(disk.freeGb), title: "Free", hot: status.lowDisks.contains { $0.name == disk.name })
+                            let low = status.lowDisks.contains { $0.name == disk.name }
+                            Reading(value: freeSpace(disk.freeGb), title: low ? "\(disk.freeShare) free" : "Free", hot: low)
                         }
                     }
                     .transition(.opacity)
@@ -211,9 +256,6 @@ struct Card: View {
         .animation(.easeOut(duration: 0.25), value: mac.status == nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface()
-        // Asked again: dimmed only if the answer is slow, so a quick one never flashes.
-        .opacity(mac.pending && mac.status != nil ? 0.55 : 1)
-        .animation(mac.pending ? .easeOut(duration: 0.3).delay(0.5) : .easeOut(duration: 0.15), value: mac.pending)
         .contentShape(Rectangle())
         .foregroundStyle(.primary)
     }

@@ -88,11 +88,21 @@ struct Change: Codable, Hashable {
     var stopped = false
 }
 
+/// A Mac's last answer with readings, and when it landed, kept while the app runs.
+struct Heard {
+    var status: Status
+    var at: Date
+}
+
 /// One Mac as shown: its last answer, and whether it has been asked again since.
 struct Mac: Identifiable {
     var saved: Saved
     var fetched: Fetched
     var pending: Bool
+    /// Its last answer with readings since the app opened, which its page shows faded while it does not answer.
+    var heard: Heard? = nil
+    /// Set while nothing answers this iPhone at all, the Pi included (`Store.cutOff`): no Mac is then shown as down.
+    var cutOff = false
 
     var id: String { saved.name }
     var machine: Machine { saved.machine }
@@ -109,17 +119,18 @@ struct Mac: Identifiable {
             let own = ownLevel(found, on: machine)
             return own == .ok && lowBattery(status) ? .warn : own
         }
-        return failure != nil && saved.alwaysOn && saved.change == nil ? .bad : .off
+        return failure != nil && saved.alwaysOn && saved.change == nil && !cutOff ? .bad : .off
     }
     /// Restarting, Going to sleep or Asleep while a change sent from this iPhone runs its course, else nil.
     var changing: String? {
         guard let change = saved.change, !change.stopped else { return nil }
         return change.restart ? "Restarting…" : status == nil ? "Asleep" : "Going to sleep…"
     }
-    /// Why there is nothing to show, and when it last answered: "Not answering · seen 2 hours ago".
+    /// Why there is nothing to show, and when it last answered: "Not answering · seen 2 hours ago", or "Out of reach" while
+    /// nothing answers this iPhone at all.
     var absence: String {
         if failure != nil, let changing { return changing }
-        let why = failure == nil ? "Asking…" : "Not answering"
+        let why = failure == nil ? "Asking…" : cutOff ? "Out of reach" : "Not answering"
         guard failure != nil, let seen = saved.seen else { return why }
         return "\(why) · seen \(seen.formatted(.relative(presentation: .named)))"
     }
@@ -140,6 +151,9 @@ final class Store {
         }
     }
     private(set) var answers: [String: Fetched] = [:]
+    /// Each Mac's last answer with readings since the app opened: a Mac that stops answering keeps it on its page, faded,
+    /// as in the Mac app, where the page had dropped every reading for the error its ask got (2026-12-23).
+    private(set) var heard: [String: Heard] = [:]
     private(set) var pending: Set<String> = []          // asked and not yet heard from
     private(set) var answeredAt: Date?                  // when a Mac last answered; a failure is not an answer
     @ObservationIgnored private var askedAt = Date.distantPast
@@ -189,6 +203,8 @@ final class Store {
     /// The Pi's own health, as it last told it, and whether it answered the last time it was asked.
     private(set) var pi: Status.Pi?
     private(set) var piAnswering = true
+    /// When the Pi last answered since the app opened, which its card and page give while it does not.
+    private(set) var piHeard: Date?
     /// Whether this iPhone has a Pi (one an earlier answer showed to be the watcher) that has not answered since the
     /// app opened: its card's place is held, as a Mac's is, so the first screen has a card for every machine.
     var piUnheard: Bool { pi == nil && saved.contains { $0.watcher == true } }
@@ -204,6 +220,7 @@ final class Store {
         piDrive = nil
         piPush = nil
         piAnswering = true
+        piHeard = nil
     }
 
     /// What the watcher holds for notifications, or nil when it is out of reach or has no push key. What it says of the
@@ -224,6 +241,7 @@ final class Store {
         guard ask == piAsked else { return answer?.push }      // asked again since: that answer is the one to show
         piAnswering = answer != nil
         if let answer {
+            piHeard = Date()
             if let drive = answer.drive { piDrive = drive }
             if let pi = answer.pi { self.pi = pi }
             piPush = answer.push
@@ -282,12 +300,26 @@ final class Store {
     }
 
     var macs: [Mac] {
-        saved.filter { $0.watcher != true }.map { Mac(saved: $0, fetched: answers[$0.name] ?? .waiting, pending: pending.contains($0.name)) }
+        let cutOff = self.cutOff
+        return saved.filter { $0.watcher != true }.map {
+            Mac(saved: $0, fetched: answers[$0.name] ?? .waiting, pending: pending.contains($0.name), heard: heard[$0.name], cutOff: cutOff)
+        }
     }
 
-    /// Every Mac's warnings, then each always-on Mac that did not answer.
+    /// Whether nothing answers this iPhone at all, the Pi included, where there is more than one machine to ask. The
+    /// trouble is then most likely on this side, Tailscale off on the iPhone or no network, which iOS does not let an app
+    /// read: until 2026-12-23 every card said Not answering, the always-on Macs' in red, as if all had gone down at once.
+    var cutOff: Bool {
+        let macs = saved.filter { $0.watcher != true }
+        let hasPi = saved.contains { $0.watcher == true }
+        guard !macs.isEmpty, macs.count + (hasPi ? 1 : 0) > 1 else { return false }
+        let failed = macs.allSatisfy { if case .failed = answers[$0.name] ?? .waiting { true } else { false } }
+        return failed && (!hasPi || !piAnswering)
+    }
+
+    /// Every Mac's warnings, then each always-on Mac that did not answer, unless nothing answers at all.
     var alerts: [Problem] {
-        macs.flatMap(\.found) + macs.filter { $0.failure != nil && $0.saved.alwaysOn }.map {
+        macs.flatMap(\.found) + macs.filter { $0.failure != nil && $0.saved.alwaysOn && !$0.cutOff }.map {
             Problem(subject: $0.machine.name, detail: "not answering", level: .bad)
         }
     }
@@ -310,6 +342,7 @@ final class Store {
                 pending.remove(name)
                 if case .status(let status) = answer {
                     answeredAt = Date()
+                    heard[name] = Heard(status: status, at: Date())
                     if let index = saved.firstIndex(where: { $0.name == name }) {
                         saved[index].title = status.host
                         saved[index].seen = status.time ?? Date()
@@ -324,7 +357,10 @@ final class Store {
             }
         }
         for ask in asks { await ask.value }
-        await watching()        // after the answers, which tell which entry is the Pi
+        // After the answers, which tell which entry is the Pi, and in a task of its own, as each Mac's ask is. A pull to
+        // refresh's own task is cancelled by then, and an ask made in it never went out: until 2026-12-24 a pull asked every
+        // Mac and never the Pi, so a Pi that had stopped answering went on looking as it last did (seen in the simulator).
+        await Task { _ = await watching() }.value
     }
 
     /// Keeps a Mac awake or lets it sleep, then asks that Mac again so the page shows the hold.
