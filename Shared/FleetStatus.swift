@@ -42,7 +42,12 @@ struct Status: Decodable {
     struct Disks: Decodable { var state: String; var error: String?; var items: [Disk]? }
     struct Disk: Decodable {
         var name: String; var freeGb: Double; var totalGb: Double
+        var path: String? = nil     // where it is mounted: "/" for the startup disk
         var low: Bool { freeGb < 25 || freeGb < totalGb * 0.1 }       // worth a warning
+        /// The share of it free, rounded down as the warning's figure is: "3%". Beside a low drive's free space, it says why
+        /// one drive is orange and another with as much free is not: 34 GB of m5-macbook's 994 GB is 3%, while 33 GB of
+        /// mini's 245 GB is 13% (2026-12-23).
+        var freeShare: String { "\(Int((freeGb / max(totalGb, 1) * 100).rounded(.down)))%" }
     }
     /// `freePct` is the kernel's measure of how close the Mac is to running short, not the rest of `usedPct`.
     struct Memory: Decodable { var state: String; var error: String?; var usedPct: Double?; var freePct: Double?; var swapUsedMb: Double? }
@@ -57,7 +62,9 @@ struct Status: Decodable {
     struct Containers: Decodable { var state: String; var error: String?; var engine: String?; var items: [Container]? }
     struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]? }
     struct Jobs: Decodable { var state: String; var error: String?; var failed: [Job]? }
-    struct Job: Decodable { var label: String; var lastExit: Int; var running: Bool }
+    /// A background job that last exited badly. `app` is the app it is part of, where its program is inside one (AltTab's
+    /// own agent, inside AltTab.app), from a helper of 0.4.8 on.
+    struct Job: Decodable { var label: String; var lastExit: Int; var running: Bool; var app: String? }
     struct Busiest: Decodable {
         var state: String; var error: String?; var cpu: CPU?; var memory: Mem?
         struct CPU: Decodable { var name: String; var pct: Double }
@@ -491,7 +498,12 @@ func unread(_ title: String, _ error: String?) -> Row {
 /// alone fills the menu's width; the window and the iPhone show it beside the detail.
 struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
     var note: String? = nil     // why, where it is known (the Pi's notifications failing): the tooltip
+    var kind = Kind.other       // what it is about, where a reading or another warning says the same
     var whole: String { detail + (more.map { " · \($0)" } ?? "") }
+
+    /// A drive short of space, by name, which a card's free space already shows in orange; Time Machine late, which the
+    /// Mac app ties to the Raspberry Pi when the Mac backs up to it and the Pi does not answer.
+    enum Kind: Equatable { case other, disk(String), backup }
 }
 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
@@ -500,7 +512,8 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
         found.append(Problem(subject: container.name, detail: container.state, level: .bad))
     }
     if status.containers.state == "unknown" {
-        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") not answering", level: .bad))
+        // "down", short enough for the menu: "OrbStack not answering" was cut there (2026-12-23).
+        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") down", level: .bad))
     }
     // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
     let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
@@ -517,8 +530,12 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     if let open = status.files.open, let limit = status.files.limit, open > limit * 0.8 {
         found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn))
     }
+    // The share free beside the space, which says why one drive is orange and another with as much free is not; the drive's
+    // name only where it is not the startup disk, which "14 GB free" alone means. "Macintosh HD 34 GB free" was cut in the
+    // menu (2026-12-23), and so was "Macintosh HD 14 GB free (6%)" on mini, which has a second drive (2026-12-24).
     for disk in status.lowDisks {
-        found.append(Problem(subject: machine.name, detail: "\(disk.name) \(freeSpace(disk.freeGb)) free", level: .warn))
+        found.append(Problem(subject: machine.name, detail: (disk.path == "/" ? "" : "\(disk.name) ") + "\(freeSpace(disk.freeGb)) free (\(disk.freeShare))",
+                             level: .warn, kind: .disk(disk.name)))
     }
     if machine.server, status.power.onAdapter == false {
         found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
@@ -526,7 +543,7 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
         // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
-        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup))
     }
     return found
 }
@@ -714,9 +731,24 @@ func jobRows(_ status: Status, on machine: Machine, now: Date) -> (rows: [Row], 
     }
     // A background job that exited badly once and is running again is not a failure worth a row.
     let failed = (status.jobs.failed ?? []).filter { !$0.running }
-    if !failed.isEmpty {
+    // Another app's own agent is that app's business: listed apart under its app's name, with no warning, and not counted
+    // as a failure. AltTab's (com.lwouis.alt-tab-macos, exit 78) made a failure of its own on every Mac it ran on
+    // (2026-12-23). A helper before 0.4.8 does not say which app a job is part of, and its jobs all count.
+    let mine = failed.filter { $0.app == nil }, apps = failed.filter { $0.app != nil }
+    if !mine.isEmpty {
         rows.append(.header("Background jobs on \(machine.name)"))
-        rows += failed.map { Row(title: $0.label, value: "exit \($0.lastExit)", level: .warn) }
+        rows += mine.map { Row(title: $0.label, value: "exit \($0.lastExit)", level: .warn) }
     }
-    return (rows, jobs, failed.count)
+    if !apps.isEmpty {
+        rows.append(.header("Other apps on \(machine.name)"))
+        rows += apps.map { Row(title: $0.app ?? $0.label, value: "exit \($0.lastExit)", note: $0.label) }
+    }
+    return (rows, jobs, mine.count)
+}
+
+/// The count beside Scheduled jobs: every job its rows list, then how many of them failed. "4 · 2 failed" counted four
+/// Claude jobs, and two background jobs that were not among them (2026-12-23).
+func jobCount(jobs: Int, failures: Int) -> String {
+    if failures == 0 { return jobs == 0 ? "" : "\(jobs)" }
+    return jobs == 0 ? "\(failures) failed" : "\(jobs + failures) · \(failures) failed"
 }

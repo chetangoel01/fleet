@@ -44,7 +44,6 @@ struct PiCard: View {
             facts
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .dimmed(while: state.pending)
         .tile()
         .contentShape(Rectangle())
     }
@@ -52,7 +51,7 @@ struct PiCard: View {
     private var facts: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Dot(level: state.level)
+                StatusDot(level: state.level, asking: state.pending)
                 Text("Raspberry Pi").font(.headline)
                 Spacer(minLength: 12)
                 caption.lineLimit(1)
@@ -110,6 +109,16 @@ struct PiCard: View {
     }
 }
 
+/// Asks every machine again now: on the page of a machine nothing on the tailnet reaches, the one thing left to do from here.
+struct CheckAgain: View {
+    var pending: Bool
+
+    var body: some View {
+        Button { fleet.refresh() } label: { Label("Check Again", systemImage: "arrow.clockwise") }
+            .disabled(pending)
+    }
+}
+
 /// The Pi's page, laid out like a Mac's: its picture, name, model, OS and uptime with Open Terminal; its warnings;
 /// a tile each for temperature, CPU, memory and power; its storage; Time Machine on its drive; its services; the
 /// network; and what it is and runs.
@@ -119,19 +128,33 @@ struct PiPage: View {
     var body: some View {
         if let pi = state.pi {
             let drive = state.drive
+            let silent = state.failure != nil
             let reach = piReach(state.answering ? nil : state.why)
+            // Its warnings as of its last answer: faded with the rest of it while it does not answer, not dropped.
+            let found = state.heard
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .center, spacing: 18) {
                     PiPicture(width: 150, off: !state.answering)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Dot(level: state.level)
+                            StatusDot(level: state.level, asking: state.pending)
                             Text("Raspberry Pi").font(.title2.weight(.semibold))
                         }
+                        // As a Mac that stopped answering says it: why, and when it last answered, in red while that is a
+                        // warning. In grey under the name it read as a detail, over readings that looked current (2026-12-23).
+                        if silent {
+                            Text(silence).foregroundStyle(state.level == .bad ? Color.red : .secondary)
+                                .help(state.why.sentence("the Raspberry Pi", "watcher") + (state.failure.map { "\n" + $0 } ?? ""))
+                        }
                         Text(about(pi)).foregroundStyle(.secondary)
-                        // One button, so it carries its name.
+                        // One button, so it carries its name. Where nothing on the tailnet reaches the Pi, Check Again in
+                        // place of an Open Terminal that cannot get there.
                         HStack(spacing: 6) {
-                            ForEach(reach.prefix(1), id: \.title) { Act(row: $0) }
+                            if silent && reach.isEmpty && !state.why.isCutOff {
+                                CheckAgain(pending: state.pending)
+                            } else {
+                                ForEach(reach.prefix(1), id: \.title) { Act(row: $0) }
+                            }
                         }
                         .padding(.top, 6)
                     }
@@ -140,51 +163,55 @@ struct PiPage: View {
                 if reach.count > 1 {
                     Flow(spacing: 8) { ForEach(reach.dropFirst(), id: \.title) { Act(row: $0) } }.padding(.top, -8)
                 }
-                if !state.problems.isEmpty {
-                    Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                        // With what a warning counts beside it (the Macs it does not watch), and why in the tooltip.
-                        Rows(rows: state.problems.map { Row(title: $0.whole.prefix(1).uppercased() + $0.whole.dropFirst(), level: $0.level, dot: $0.level, note: $0.note) }).tile()
-                    }
-                }
-                Spread(minimum: 160) {        // across the width, as a Mac's tiles
-                    ForEach(Array(tiles(pi).enumerated()), id: \.offset) { _, tile in
-                        Tile(row: tile.row, share: tile.share, extra: tile.extra)
-                    }
-                }
-                Box(title: "Storage", symbol: "internaldrive") {
-                    Spread(minimum: 190) {
-                        if let free = pi.sdFreeGb, let total = pi.sdTotalGb {
-                            Drive(disk: Status.Disk(name: "SD card", freeGb: free, totalGb: total), low: free / max(total, 1) < 0.1, symbol: "sdcard").tile()
-                        }
-                        if let drive, drive.fresh, drive.mounted == true, let free = drive.freeGb, let total = drive.totalGb {
-                            Drive(disk: Status.Disk(name: "Backup drive", freeGb: free, totalGb: total), low: false, symbol: "clock.arrow.circlepath").tile()
+                // Its readings, faded while they are its last answer and not now, as a Mac's are.
+                Group {
+                    if !found.isEmpty {
+                        Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
+                            // With what a warning counts beside it (the Macs it does not watch), and why in the tooltip.
+                            Rows(rows: found.map { Row(title: $0.whole.prefix(1).uppercased() + $0.whole.dropFirst(), level: $0.level, dot: $0.level, note: $0.note) }).tile()
                         }
                     }
-                    // The drive's health, wear and the last day's heat and writing; or why its space is not shown.
-                    let more: [Row] = drive.map { drive in (drive.fresh && drive.mounted == true ? [] : [piDriveRow(drive)].compactMap { $0 }) + piDriveRows(drive) } ?? []
-                    if !more.isEmpty { Rows(rows: more).tile() }
-                }
-                if let drive, drive.backups != nil || drive.fresh {
-                    Box(title: "Time Machine", symbol: "clock.arrow.circlepath", value: drive.mac) { Rows(rows: piBackupRows(drive)).tile() }
-                }
-                if let services = pi.services, !services.isEmpty {
-                    let running = services.filter(\.active).count
-                    let serviceRows = services.map { piServiceRow($0, drive, push: state.answer?.push) }
-                    Box(title: "Services", symbol: "gearshape.2", value: running == services.count ? "\(running) running" : "\(running) of \(services.count) running",
-                        level: worstLevel(serviceRows)) {
-                        Rows(rows: serviceRows).tile()
+                    Spread(minimum: 160) {        // across the width, as a Mac's tiles
+                        ForEach(Array(tiles(pi).enumerated()), id: \.offset) { _, tile in
+                            Tile(row: tile.row, share: tile.share, extra: tile.extra)
+                        }
+                    }
+                    Box(title: "Storage", symbol: "internaldrive") {
+                        Spread(minimum: 190) {
+                            if let free = pi.sdFreeGb, let total = pi.sdTotalGb {
+                                Drive(disk: Status.Disk(name: "SD card", freeGb: free, totalGb: total), low: free / max(total, 1) < 0.1, symbol: "sdcard").tile()
+                            }
+                            if let drive, drive.fresh, drive.mounted == true, let free = drive.freeGb, let total = drive.totalGb {
+                                Drive(disk: Status.Disk(name: "Backup drive", freeGb: free, totalGb: total), low: false, symbol: "clock.arrow.circlepath").tile()
+                            }
+                        }
+                        // The drive's health, wear and the last day's heat and writing; or why its space is not shown.
+                        let more: [Row] = drive.map { drive in (drive.fresh && drive.mounted == true ? [] : [piDriveRow(drive)].compactMap { $0 }) + piDriveRows(drive) } ?? []
+                        if !more.isEmpty { Rows(rows: more).tile() }
+                    }
+                    if let drive, drive.backups != nil || drive.fresh {
+                        Box(title: "Time Machine", symbol: "clock.arrow.circlepath", value: drive.mac) { Rows(rows: piBackupRows(drive)).tile() }
+                    }
+                    if let services = pi.services, !services.isEmpty {
+                        let running = services.filter(\.active).count
+                        let serviceRows = services.map { piServiceRow($0, drive, push: state.answer?.push) }
+                        Box(title: "Services", symbol: "gearshape.2", value: running == services.count ? "\(running) running" : "\(running) of \(services.count) running",
+                            level: worstLevel(serviceRows)) {
+                            Rows(rows: serviceRows).tile()
+                        }
+                    }
+                    let links = network(pi)
+                    if !links.isEmpty {
+                        Box(title: "Network", symbol: "network") { Facts(rows: links).tile() }
+                    }
+                    let system = piSystemRows(pi) + piReadings(pi).filter { ["Load", "Swap"].contains($0.title) }
+                    if !system.isEmpty {
+                        Box(title: "Details", symbol: "info.circle") { Facts(rows: system).tile() }
                     }
                 }
-                let links = network(pi)
-                if !links.isEmpty {
-                    Box(title: "Network", symbol: "network") { Facts(rows: links).tile() }
-                }
-                let system = piSystemRows(pi) + piReadings(pi).filter { ["Load", "Swap"].contains($0.title) }
-                if !system.isEmpty {
-                    Box(title: "Details", symbol: "info.circle") { Facts(rows: system).tile() }
-                }
+                .animation(.easeOut(duration: 0.25)) { $0.opacity(silent ? 0.45 : 1) }
             }
-            .dimmed(while: state.pending)
+            .animation(.easeOut(duration: 0.25), value: silent)
         } else {
             ContentUnavailableView {
                 VStack(spacing: 8) {
@@ -195,7 +222,9 @@ struct PiPage: View {
                 Text(state.failure == nil ? "" : state.why.sentence("the Raspberry Pi", "watcher"))
             } actions: {
                 if state.failure != nil {
-                    ForEach(piReach(state.why), id: \.title) { Act(row: $0) }
+                    let reach = piReach(state.why)
+                    if reach.isEmpty && !state.why.isCutOff { CheckAgain(pending: state.pending) }
+                    ForEach(reach, id: \.title) { Act(row: $0) }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 400)
@@ -203,13 +232,17 @@ struct PiPage: View {
         }
     }
 
-    /// "Raspberry Pi 4 Model B Rev 1.4 · Raspberry Pi OS 12 · up 1 month", after "Offline, last heard at 4:10 PM" (or
-    /// "Watcher not answering", "Out of reach") while it does not answer; "last heard Tuesday at 4:10 PM" from another day.
-    private func about(_ pi: Status.Pi) -> String {
+    /// "Offline 8 days, last heard at 4:10 PM" (or "Watcher not answering", "Out of reach"), while it does not answer;
+    /// "last heard Tuesday at 4:10 PM" from another day.
+    private var silence: String {
         let word = state.why.word("watcher")
-        let heard = state.answeredAt.map { ", last heard \(answered($0))" } ?? ""
-        let silent: String? = state.failure == nil ? nil : word.prefix(1).uppercased() + word.dropFirst() + heard
-        return [silent, pi.model, pi.osName, pi.uptimeS.map { "up \(span($0))" }].compactMap { $0 }.joined(separator: " · ")
+        return word.prefix(1).uppercased() + word.dropFirst() + (state.answeredAt.map { ", last heard \(answered($0))" } ?? "")
+    }
+
+    /// "Raspberry Pi 4 Model B Rev 1.4 · Raspberry Pi OS 12 · up 34 days", its uptime left out while that is from its last
+    /// answer, as a Mac's is.
+    private func about(_ pi: Status.Pi) -> String {
+        [pi.model, pi.osName, state.answering ? pi.uptimeS.map { "up \(span($0))" } : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Temperature with the day's peak (or that the firmware slows the Pi down now), CPU with its clock, memory with a

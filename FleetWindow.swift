@@ -204,8 +204,9 @@ struct FleetWindow: View {
                         .badge(statuses.reduce(0) { $0 + ($1.downloads.map { downloads in
                             downloads.paused == true ? 0 : (downloads.items ?? []).filter { $0.state != "paused" }.count } ?? 0) })
                         .tag(Page.downloads)
+                    // Another app's own agent counts for nothing, as in the menu (`jobRows`).
                     Label("Scheduled jobs", systemImage: "clock")
-                        .badge(statuses.reduce(0) { $0 + ($1.jobs.failed ?? []).filter { !$0.running }.count })
+                        .badge(statuses.reduce(0) { $0 + ($1.jobs.failed ?? []).filter { !$0.running && $0.app == nil }.count })
                         .tag(Page.scheduled)
                 }
             }
@@ -358,7 +359,7 @@ struct Card: View {
         VStack(alignment: .leading, spacing: 10) {
             MacPicture(mac: mac, size: 128).padding(.vertical, -10).frame(maxWidth: .infinity)
             HStack(spacing: 6) {
-                Dot(level: mac.level)
+                StatusDot(level: mac.level, asking: mac.pending)
                 // On one line. Where the name and power do not fit side by side, the watts go before the name is cut
                 // ("m5-macbook" beside "80% · 8 W" in a card a third of a 940-point window, 2026-12-09).
                 // Last, for a Mac that does not answer, the name alone: its red dot, faded readings and tooltip say the rest.
@@ -401,7 +402,6 @@ struct Card: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 236, alignment: .top)
-        .dimmed(while: mac.pending)
         .tile()
         .contentShape(Rectangle())
     }
@@ -437,7 +437,9 @@ struct MacPage: View {
         if let status = mac.shown {
             let now = Date()
             let groups = details(status, on: mac.machine, now: now)
-            let found = problems(status, on: mac.machine, now: now)
+            // While it does not answer, the warnings of its last answer, as of then, faded with the rest of it, as the Pi's page
+            // keeps its own: the page dropped them (2026-12-24).
+            let found = blamingPi(problems(status, on: mac.machine, now: mac.stale ? mac.seen?.at ?? now : now), on: mac.machine, pi: fleet.pi)
             let disks = status.disks.items ?? []
             let containers = status.containers.items ?? []
             let stopped = containers.filter { $0.state != "running" }.count
@@ -460,7 +462,7 @@ struct MacPage: View {
                     MacPicture(mac: mac, size: 120).padding(.vertical, -12)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Dot(level: mac.level)
+                            StatusDot(level: mac.level, asking: mac.pending)
                             Text(mac.machine.name).font(.title2.weight(.semibold))
                         }
                         if mac.stale {
@@ -483,7 +485,7 @@ struct MacPage: View {
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
                 Group {
-                    if !found.isEmpty && !mac.stale {
+                    if !found.isEmpty {
                         Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
                             Rows(rows: found.map { problem in
                                 let own = problem.subject == mac.machine.name
@@ -557,7 +559,6 @@ struct MacPage: View {
             // And what moves up or down for the buttons and warnings that come and go slides there over the same quarter
             // second, as its card does on the overview, where the tiles jumped 90 points in one frame (2026-12-09).
             .animation(.easeOut(duration: 0.25), value: mac.stale)
-            .dimmed(while: mac.pending)
             .sheet(isPresented: Binding(get: { shown.curves == mac.id }, set: { if !$0 { shown.curves = nil } })) {
                 if let cooling = status.cooling { CurveEditor(machine: mac.machine, cooling: cooling, thermal: status.thermal) }
             }
@@ -671,6 +672,27 @@ struct Dot: View {
     var body: some View { Circle().fill(level.color).frame(width: 8, height: 8) }
 }
 
+/// A machine's dot, which turns into a small spinner while it has been asked again and has not answered. What is shown
+/// stays at full strength: a card or page at half strength while it was asked turned its orange and red warnings the grey
+/// of a machine out of reach, and a Mac slow to answer read as one that had gone quiet (2026-12-23). The spinner waits half
+/// a second, so an answer that comes straight back changes the numbers and nothing else.
+struct StatusDot: View {
+    var level: Level
+    var asking: Bool
+    @State private var spinning = false
+
+    var body: some View {
+        Dot(level: level)
+            .opacity(spinning ? 0 : 1)
+            .overlay { if spinning { ProgressView().controlSize(.mini).frame(width: 12, height: 12) } }
+            .task(id: asking) {
+                guard asking else { spinning = false; return }
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { spinning = true }
+            }
+    }
+}
+
 extension Level? {
     /// Orange or red for a warning. Everything else is drawn in grey, so colour in the window always means something.
     var fill: Color { self == .warn || self == .bad ? self!.color : .primary.opacity(0.45) }
@@ -690,12 +712,6 @@ extension View {
         // And only a measure is animated: a word given the spring slid in from where the old one began, past its box's edge.
         return contentTransition(number.map { ContentTransition.numericText(value: $0) } ?? ContentTransition.identity)
             .animation(number == nil ? nil : .smooth(duration: 0.25), value: value)
-    }
-
-    /// Half strength while a Mac has been asked again and has not answered. The fade waits a moment,
-    /// so an answer that comes straight back dims nothing; the return to full strength is immediate.
-    func dimmed(while pending: Bool) -> some View {
-        opacity(pending ? 0.5 : 1).animation(pending ? .easeOut(duration: 0.2).delay(0.5) : nil, value: pending)
     }
 
     /// The filled, rounded ground a reading or a list sits on.
@@ -769,7 +785,7 @@ func figure(_ value: String) -> (large: String, rest: String) {
 /// `text` with the row's warm part, if it holds it, in the row's level colour.
 func warmed(_ text: String, _ row: Row) -> AttributedString {
     var attributed = AttributedString(text)
-    if !row.dim, let warm = row.warm, let level = row.level, level == .warn || level == .bad, let found = attributed.range(of: warm) {
+    if let warm = row.warm, let level = row.level, level == .warn || level == .bad, let found = attributed.range(of: warm) {
         attributed[found].foregroundColor = level.color
     }
     return attributed
@@ -792,11 +808,11 @@ struct Figure: View {
                 Text(row.title)
             }
             .font(.subheadline).foregroundStyle(.secondary)
-            // A changed number rolls to its new value; an old one greys only if its Mac is slow to answer.
+            // A changed number rolls to its new value.
             Text(parts.large.isEmpty ? "–" : parts.large)
                 .font(.system(size: compact ? 20 : 28, weight: .semibold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)     // "↓ 12.4 MB/s" is wider than a tile at four across
-                .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : (row.level == .warn || row.level == .bad) && (row.warm == nil || row.warm == parts.large) ? row.level!.color : .primary)
+                .foregroundStyle((row.level == .warn || row.level == .bad) && (row.warm == nil || row.warm == parts.large) ? row.level!.color : .primary)
                 .rolling(parts.large)
             // A hot CPU's temperature, in orange beside its share in the text's colour.
             Text(warmed(rest.isEmpty ? " " : rest, row)).font(compact ? .caption : .callout).foregroundStyle(.secondary).lineLimit(1)
@@ -1050,7 +1066,9 @@ struct Drive: View {
                 HStack {
                     Text(disk.name).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text("\(freeSpace(disk.freeGb)) free").foregroundStyle(.secondary).lineLimit(1)
+                    // A low drive's share free beside its space: m5-macbook's 34 GB in orange beside mini's 33 GB in grey
+                    // looked like a mistake until the 3% and the 13% were said (2026-12-23).
+                    Text("\(freeSpace(disk.freeGb)) free" + (low ? " (\(disk.freeShare))" : "")).foregroundStyle(.secondary).lineLimit(1)
                 }
             } else {
                 HStack(spacing: 5) {
@@ -1206,10 +1224,10 @@ struct RowLine: View {
             if row.value.isEmpty {
                 if sideBySide, row.action != nil, row.extras.isEmpty { Image(systemName: "arrow.up.forward").imageScale(.small).foregroundStyle(.tertiary) }
             } else {
+                // At full strength while its Mac is asked again (the menu greys it): the Mac's dot spins.
                 Text(row.value).lineLimit(1)
-                    .foregroundStyle(row.dim ? Color(nsColor: .tertiaryLabelColor) : row.level == .bad || row.level == .warn ? row.level!.color : .secondary)
+                    .foregroundStyle(row.level == .bad || row.level == .warn ? row.level!.color : .secondary)
                     .rolling(row.value)
-                    .animation(row.dim ? .easeOut(duration: 0.2).delay(0.5) : nil, value: row.dim)
             }
         }
         .padding(.vertical, 4)

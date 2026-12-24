@@ -230,21 +230,27 @@ enum Silence: Equatable {
     case unknown                // this Mac's Tailscale could not say
 
     var isCutOff: Bool { if case .cutOff = self { true } else { false } }
+    /// Whether nothing on the tailnet reaches it: its own Tailscale is off or signed out. Open Terminal and Share Screen
+    /// cannot get there (the Pi's page offered Open Terminal for a Pi offline for 8 days, 2026-12-23).
+    var noRoute: Bool { switch self { case .offline, .expired: true; default: false } }
 
     /// Whether it is no warning: this Mac off the tailnet, or a Mac that is often asleep or away gone quiet, but not one
     /// that is up with its helper down.
     func expected(sleeps: Bool) -> Bool { isCutOff || (sleeps && self != .serviceDown) }
 
-    /// Shorter still, for a card too narrow for `word`: "helper down" (m1-server's card a third of a 940-point window
-    /// had room for its name alone beside "helper not answering", 2026-12-12).
-    func shortWord(_ service: String) -> String { self == .serviceDown ? "\(service) down" : word(service) }
+    /// Shorter still, for the menu and a card too narrow for `word`: "helper down" (m1-server's card a third of a 940-point
+    /// window had room for its name alone beside "helper not answering", 2026-12-12, and the menu cut it to "helper not
+    /// answeri…" beside a longer name, 2026-12-23).
+    func shortWord(_ service: String, now: Date = Date()) -> String { self == .serviceDown ? "\(service) down" : word(service, now: now) }
 
-    /// Short, for the menu's value and a card: "helper not answering", "offline", "out of reach".
-    func word(_ service: String) -> String {
+    /// Short, for a card and a page: "helper not answering", "offline 8 days", "out of reach". How long it has been offline
+    /// where Tailscale says since when: "offline" alone did not say whether the Pi had been gone a minute or, as it had, 8
+    /// days (2026-12-23).
+    func word(_ service: String, now: Date = Date()) -> String {
         switch self {
         case .cutOff: "out of reach"
         case .serviceDown: "\(service) not answering"
-        case .offline: "offline"
+        case .offline(let since): since.flatMap { now.timeIntervalSince($0) >= 60 ? "offline \(span(now.timeIntervalSince($0)))" : nil } ?? "offline"
         case .expired: "key expired"
         case .missing: "not on tailnet"
         case .unknown: "not answering"
@@ -262,7 +268,10 @@ enum Silence: Equatable {
         switch self {
         case .cutOff(let here): "\(here.sentence), so Fleet cannot reach \(name) from here."
         case .serviceDown: "\(name) is online on the tailnet, but its \(service) is not answering."
-        case .offline(let since): "Tailscale lists \(name) as offline\(since.map { " since " + dayOrTime($0) } ?? ""): asleep, off, or its own Tailscale is off."
+        // The day kept on one line ("Dec" ended one line of the Pi's page and "15" began the next, 2026-12-23), and how long ago.
+        case .offline(let since): "Tailscale lists \(name) as offline"
+            + (since.map { " since \(dayOrTime($0).replacingOccurrences(of: " ", with: "\u{00A0}")), \(ago($0))" } ?? "")
+            + ": asleep, off, or its own Tailscale is off."
         case .expired: "\(name)'s Tailscale key has expired: it must sign in to Tailscale again."
         case .missing: "This Mac's Tailscale does not list \(name): it is not on this tailnet."
         case .unknown: "\(name) is not answering."
@@ -488,14 +497,16 @@ func hereRow(_ here: Tailnet.Here, health: [String] = []) -> Row {
     case .stopped:
         return Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad, note: note, action: terminal)
     case .signedOut:
-        return Row(title: "Sign In to Tailscale", value: "signed out here", level: .bad, dot: .bad, note: note, action: terminal)
+        // "signed out", short enough to leave the title whole: beside "signed out here" it read "Sign In to Tailsc…" (2026-12-23).
+        return Row(title: "Sign In to Tailscale", value: "signed out", level: .bad, dot: .bad, note: note, action: terminal)
     case .notRunning:
         // Homebrew's daemon is started as root, which Fleet does not guess at.
         let open = FileManager.default.fileExists(atPath: app.path)
         return Row(title: open ? "Open Tailscale" : "Tailscale", value: "not running here", level: .bad, dot: .bad, note: note,
                    action: open ? .open(app) : nil)
     case .noNetwork:
-        return Row(title: "No Network", value: "on this Mac", level: .bad, dot: .bad, note: note,
+        // Named for what it opens, as the window's banner makes a button of it: "No Network" named a state (2026-12-23).
+        return Row(title: "Network Settings", value: "no network", level: .bad, dot: .bad, note: note,
                    action: URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension").map { Action.open($0) })
     case .absent:
         return Row(title: "Install Tailscale", value: "not on this Mac", level: .bad, dot: .bad, note: note,
@@ -626,7 +637,10 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
 /// `pending` names the Macs asked again and not yet heard from. Their rows are dimmed. `pi` is the Raspberry Pi's
 /// watcher, nil where there is none. `reach` is what this Mac's Tailscale says of the machines that do not answer.
 func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach, pending: Set<String> = [], now: Date) -> Contents {
+    var pi = pi
+    pi?.why = reach.silence(of: piName)
     var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], downloads: [Row] = [], scheduled: [Row] = []
+    var afterPi: [Row] = []     // a late backup the Pi's silence explains, under the Pi's own warning
     var fan: [Row] = []         // this Mac's fan profile, on the first screen since there is no other Mac it could mean
     var containers = 0, running = 0, active = 0, speed = 0.0, jobs = 0, failures = 0
     var stopped: [Row] = []
@@ -640,7 +654,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                 // Why, from this Mac's Tailscale. While this Mac is off the tailnet, no Mac's silence is its own fault, and
                 // the one warning is the one at the top.
                 let why = reach.silence(of: machine)
-                let what = why.word("helper")
+                let what = why.shortWord("helper", now: now)
                 let expected = why.expected(sleeps: machine.sleeps)
                 let note = why.sentence(machine.name, "helper") + "\n" + reason
                 if !expected {
@@ -654,9 +668,14 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
             continue
         }
 
-        let found = problems(status, on: machine, now: now)
-        // Each warning opens its Mac's page, where the reading or the container it is about is.
-        alerts += mine(found.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.note, action: .page(machine.name), more: $0.more) })
+        let found = blamingPi(problems(status, on: machine, now: now), on: machine, pi: pi)
+        // Each warning opens its Mac's page, where the reading or the container it is about is. One the Pi's silence explains
+        // goes under the Pi's.
+        for problem in found {
+            let row = mine([Row(title: problem.subject, value: problem.detail, level: problem.level, dot: problem.level, note: problem.note,
+                                action: .page(machine.name), more: problem.more)])
+            if problem.kind == .backup, problem.more != nil { afterPi += row } else { alerts += row }
+        }
         // From this Mac's own helper, where this Mac's Tailscale was not asked (a saved status); else `reach` says.
         if reach.tailnet == nil, machine.ssh == nil, status.tailnet?.running == false {
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
@@ -703,12 +722,12 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     }
 
     // The Pi after the Macs, its warnings after theirs.
-    if var pi {
-        pi.why = reach.silence(of: piName)
-        let shown = piRow(pi)
+    if let pi {
+        let shown = piRow(pi, now: now)
         alerts += shown.alerts
         macs.append(shown.row)
     }
+    alerts += afterPi
 
     // This Mac off the tailnet first: it is why nothing else answers.
     let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
@@ -730,7 +749,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
         rows.append(Row(title: "Downloads", value: value, children: downloads + open, dim: downloads.contains { $0.dim }))
     }
     if !scheduled.isEmpty {
-        rows.append(Row(title: "Scheduled jobs", value: failures > 0 ? "\(jobs) · \(failures) failed" : "\(jobs)", level: failures > 0 ? .warn : nil,
+        rows.append(Row(title: "Scheduled jobs", value: jobCount(jobs: jobs, failures: failures), level: failures > 0 ? .warn : nil,
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
@@ -750,12 +769,18 @@ struct PiState {
     var failure: String?            // why the last ask failed; nil once it answers again
     var pending = false
     var why = Silence.unknown       // while it does not answer, what this Mac's Tailscale says of it (`Fleet.pi` sets it)
+    /// The Mac whose Time Machine backs up to the drive on the Pi, from its last answer, kept between launches: a Pi that has
+    /// not answered since Fleet opened (offline since before, as on 2026-12-23) still explains that Mac's late backup.
+    var backsUp: String? = UserDefaults.standard.string(forKey: "piBacksUp")
 
     var pi: Status.Pi? { answer?.pi }
     var drive: Status.PiDrive? { answer?.drive }
     var answering: Bool { answer != nil && failure == nil }
     /// Its warnings while it answers, power too low first; with them, whether its notifications can go out.
-    var problems: [Problem] { answering ? pi.map { piProblems($0, drive, power: true, push: answer?.push) } ?? [] : [] }
+    var problems: [Problem] { answering ? heard : [] }
+    /// Its warnings as of its last answer, which the window shows faded with the rest of that answer while it does not
+    /// answer: its page dropped them, and the readings it kept looked current (2026-12-23).
+    var heard: [Problem] { pi.map { piProblems($0, drive, power: true, push: answer?.push, now: answeredAt ?? Date()) } ?? [] }
     /// Its dot: red while it does not answer, since it is always on, unless this Mac is off the tailnet; grey until it
     /// first answers; else its warnings'.
     var level: Level {
@@ -770,22 +795,42 @@ struct PiState {
             self.answer = watched
             answeredAt = time
             failure = nil
+            if let mac = watched.drive?.mac, mac != backsUp {
+                backsUp = mac
+                UserDefaults.standard.set(mac, forKey: "piBacksUp")
+            }
         case .failed(let reason):
             failure = reason
         }
     }
 }
 
+/// A late backup on the Mac that backs up to the Raspberry Pi, while the Pi does not answer, says so: the Pi is the likely
+/// cause. "m1-server backup 8 days old" and "Raspberry Pi offline" read as two problems, with nothing to tie them
+/// (2026-12-23). Not while only its watcher is down, which leaves Time Machine's share on the Pi up, nor while this Mac is
+/// off the tailnet, where nothing can be said of the Pi. `pi.why` must be set.
+func blamingPi(_ found: [Problem], on machine: Machine, pi: PiState?) -> [Problem] {
+    guard let pi, pi.failure != nil, pi.why != .serviceDown, !pi.why.isCutOff, machine.name == pi.drive?.mac ?? pi.backsUp else { return found }
+    let word = if case .offline = pi.why { "offline" } else { pi.why.word("watcher") }
+    return found.map { problem in
+        guard problem.kind == .backup else { return problem }
+        var blamed = problem
+        blamed.more = "Raspberry Pi \(word)"
+        blamed.note = "\(machine.name) backs up to the drive on the Raspberry Pi, which is not answering."
+        return blamed
+    }
+}
+
 /// The Pi's row under Machines, its readings and what can be done to it in its flyout, and its warnings for the top of
 /// the menu. Its value is its temperature, and "backing up" while Time Machine writes to its drive: a battery's
 /// percentage and watts, as on a Mac's row, it has none of.
-func piRow(_ state: PiState) -> (row: Row, alerts: [Row]) {
+func piRow(_ state: PiState, now: Date = Date()) -> (row: Row, alerts: [Row]) {
     let title = "Raspberry Pi"
     func mine(_ rows: [Row]) -> [Row] { state.pending ? dimmed(rows) : rows }
     if let failure = state.failure {
         // As for a Mac: online on the tailnet and silent is a watcher that is down, not a Pi that is off; and with this Mac
         // off the tailnet, no warning of its own.
-        let what = state.why.word("watcher")
+        let what = state.why.shortWord("watcher", now: now)
         let note = state.why.sentence("the Raspberry Pi", "watcher") + "\n" + failure
         let row = Row(title: title, value: what, dot: state.level, note: note, children: piReach(state.why))
         return (mine([row])[0], state.why.isCutOff ? [] : mine([Row(title: title, value: what, level: .bad, dot: .bad, note: note, action: .page(piName))]))
@@ -872,10 +917,11 @@ func piShort(_ row: Row, _ pi: Status.Pi) -> Row {
 }
 
 /// What can be done to the Pi from here: a terminal on it, and Restart Watcher while it is online on the tailnet and
-/// its watcher is not answering; nothing while this Mac is off the tailnet. `why` is nil while it answers. The watcher
-/// runs as a user with sudo for it (see the README's *The watcher on the Pi*).
+/// its watcher is not answering; nothing while this Mac is off the tailnet, or while the Pi is offline or its key has
+/// expired, when nothing on the tailnet reaches it. `why` is nil while it answers. The watcher runs as a user with sudo
+/// for it (see the README's *The watcher on the Pi*).
 func piReach(_ why: Silence?) -> [Row] {
-    if why?.isCutOff == true { return [] }
+    if let why, why.isCutOff || why.noRoute { return [] }
     var rows = [Row(title: "Open Terminal", action: .terminal(command: "ssh \(piSSH)"))]
     if why == .serviceDown {
         rows.append(Row(title: "Restart Watcher", symbol: "arrow.clockwise",
@@ -907,7 +953,10 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         // What is drawn before the title: a status dot, or the icon of the action.
         let mark = row.dot.map { "(\($0.rawValue)) " } ?? (row.symbol ?? row.action?.symbol).map { "{\($0)} " } ?? ""
         let value = row.value.isEmpty ? "" : "  —  \(row.value)" + (row.level.map { " (\($0.rawValue))" } ?? "") + (row.dim ? " (dim)" : "")
-        let line = "\(indent)\(mark)\(row.title)\(value)\(does)"
+        // What the menu cuts, as it draws it, so a check can catch a value cut to "helper not answeri…" (2026-12-23).
+        let shown = shownText(row)
+        let cut = shown.title == row.title && shown.value == row.value ? "" : "  [cut: \(shown.title)\(shown.value.isEmpty ? "" : "  —  " + shown.value)]"
+        let line = "\(indent)\(mark)\(row.title)\(value)\(does)\(cut)"
         return row.children.isEmpty ? line : line + "\n" + dump(row.children, indent: indent + "    ")
     }.joined(separator: "\n")
 }
@@ -949,6 +998,17 @@ func dotImage(_ level: Level) -> NSImage {
     }
 }
 
+/// A row's title and value as the menu draws them, each cut with "…" where it does not fit: a value gets half the row, or
+/// all that a short title leaves. A row with a dot or an icon starts with it; one without starts at the menu's edge.
+/// Values end in one column either way.
+func shownText(_ row: Row, font: NSFont = NSFont.menuFont(ofSize: 0)) -> (title: String, value: String) {
+    let room = textWidth - (row.dot != nil || row.symbol != nil || row.action != nil ? imageRoom : 0)
+    let titleWidth = (row.title as NSString).size(withAttributes: [.font: font]).width
+    let value = fitted(row.value, to: max(room * 0.5, room - titleWidth - 14), font: font)
+    let valueWidth = value.isEmpty ? 0 : (value as NSString).size(withAttributes: [.font: font]).width + 14
+    return (fitted(row.title, to: room - valueWidth, font: font), value)
+}
+
 func fitted(_ text: String, to width: CGFloat, font: NSFont) -> String {
     func measured(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
     if measured(text) <= width { return text }
@@ -979,14 +1039,8 @@ func sync(_ menu: NSMenu, with rows: [Row], target: AnyObject?, action: Selector
         let item = menu.items[index]
 
         let font = NSFont.menuFont(ofSize: 0)
-        // A row with a dot or an icon starts with it; one without starts at the menu's edge. Values end in one column either way.
         let image = row.dot.map(dotImage) ?? (row.symbol ?? row.action?.symbol).map(symbolImage)
-        let room = textWidth - (image == nil ? 0 : imageRoom)
-        // A value gets half the row, or all that a short title leaves.
-        let titleWidth = (row.title as NSString).size(withAttributes: [.font: font]).width
-        let value = fitted(row.value, to: max(room * 0.5, room - titleWidth - 14), font: font)
-        let valueWidth = value.isEmpty ? 0 : (value as NSString).size(withAttributes: [.font: font]).width + 14
-        let title = fitted(row.title, to: room - valueWidth, font: font)
+        let (title, value) = shownText(row, font: font)
         let style = NSMutableParagraphStyle()
         // Icons differ in width, so each is centred in the same 16 points and the title starts after them.
         style.tabStops = (image == nil ? [] : [NSTextTab(textAlignment: .center, location: 8), NSTextTab(textAlignment: .left, location: imageRoom)])
@@ -1003,11 +1057,14 @@ func sync(_ menu: NSMenu, with rows: [Row], target: AnyObject?, action: Selector
         text.append(NSAttributedString(string: title, attributes: attributes))
         if !value.isEmpty {
             let level: NSColor? = row.level == .bad ? .systemRed : row.level == .warn ? .systemOrange : nil
-            // Only the warm part in the level's colour where the row names one (a hot CPU's temperature), else all of it.
-            let color: NSColor = row.dim ? .tertiaryLabelColor : row.warm == nil ? level ?? .secondaryLabelColor : .secondaryLabelColor
+            // Only the warm part in the level's colour where the row names one (a hot CPU's temperature), else all of it. A
+            // row asked again and not yet answered is greyed, but a warning keeps its colour: greyed, an orange or red
+            // warning read as the grey of a machine out of reach (2026-12-23).
+            let plain: NSColor = row.dim ? .tertiaryLabelColor : .secondaryLabelColor
+            let color: NSColor = row.warm == nil ? level ?? plain : plain
             let start = text.length + 1
             text.append(NSAttributedString(string: "\t" + value, attributes: [.font: font, .paragraphStyle: style, .foregroundColor: color]))
-            if !row.dim, let warm = row.warm, let level {
+            if let warm = row.warm, let level {
                 let found = (value as NSString).range(of: warm)
                 if found.location != NSNotFound { text.addAttribute(.foregroundColor, value: level, range: NSRange(location: start + found.location, length: found.length)) }
             }
