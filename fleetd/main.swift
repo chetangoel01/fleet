@@ -700,6 +700,18 @@ func schedules() -> [String: Any] {
 
 // MARK: Readings that need a system tool
 
+/// The app a background job is part of, where its program is inside one: "AltTab" for com.lwouis.alt-tab-macos, whose
+/// program is /Applications/AltTab.app/Contents/MacOS/AltTab. The Mac app lists such a job apart and does not count it as
+/// a failure, since it is that app's business: AltTab's agent, exit 78, was a failure of its own on every Mac it ran on
+/// (2026-12-23). Asked only of the jobs that failed, which are few. `launchctl list LABEL` prints the job as an old-style
+/// property list, its program among the quoted paths ("Program" = "/Applications/AltTab.app/…";).
+func appOf(_ label: String) -> String? {
+    guard let text = try? run("/bin/launchctl", ["list", label], timeout: 2),
+          let bundle = text.firstMatch(of: /"(\/[^"]*?\.app)\//)?.1.split(separator: "/").last else { return nil }
+    let name = String(bundle.dropLast(4))
+    return name.isEmpty ? nil : name
+}
+
 func jobs() -> [String: Any] {
     do {
         let text = try run("/bin/launchctl", ["list"], mustSucceed: true, timeout: 3)
@@ -711,7 +723,9 @@ func jobs() -> [String: Any] {
             count += 1
             // The helper's own job is left out: it leaves with 1 after every upgrade so that launchd starts the new copy.
             if let status = Int(fields[1]), status != 0, fields[2] != "com.chetangoel.fleetd" {
-                failed.append(["label": String(fields[2]), "last_exit": status, "running": fields[0] != "-"])
+                var job: [String: Any] = ["label": String(fields[2]), "last_exit": status, "running": fields[0] != "-"]
+                if let app = appOf(String(fields[2])) { job["app"] = app }
+                failed.append(job)
             }
         }
         return ["state": "ok", "count": count, "failed": failed]

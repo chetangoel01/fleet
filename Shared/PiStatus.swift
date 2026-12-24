@@ -79,13 +79,16 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false, 
     }
     if let drive, drive.fresh {
         if drive.mounted == false {
-            found.append(Problem(subject: subject, detail: "backup drive not mounted", level: .bad))
+            // "drive", short enough for the menu: "backup drive not mounted" was cut there (2026-12-23).
+            found.append(Problem(subject: subject, detail: "drive not mounted", level: .bad))
         } else if let health = drive.health, health != "PASSED" {
             found.append(Problem(subject: subject, detail: "backup drive failing", level: .bad))
         }
     }
-    if let last = drive?.backups?.last, Date().timeIntervalSince(last) > 26 * 3600 {
-        found.append(Problem(subject: subject, detail: "last backup \(ago(last))", level: .warn))
+    // As a Mac's own late backup says it ("last backup 14 days ago" was cut in the menu, where m1-server's read "backup 8
+    // days old", 2026-12-23), and as of `now`, which for a Pi that stopped answering is when it last did.
+    if let last = drive?.backups?.last, now.timeIntervalSince(last) > 26 * 3600 {
+        found.append(Problem(subject: subject, detail: "backup \(span(now.timeIntervalSince(last))) old", level: .warn, kind: .backup))
     }
     return found
 }
@@ -112,7 +115,8 @@ func alertProblems(_ push: Status.Push?, now: Date = Date()) -> [Problem] {
     // Stalled, it watches no Mac at all, which that warning says: not these few again (2026-12-23).
     let unwatched = (push.notOnTailnet ?? []).map { entry in String(entry.prefix { $0 != "@" }) }
     if stalled == nil, !unwatched.isEmpty {
-        found.append(Problem(subject: subject, detail: "not watching \(unwatched.count) Mac\(unwatched.count == 1 ? "" : "s")", level: .warn,
+        // The count first, short enough for the menu: "not watching 2 Macs" was cut there (2026-12-23).
+        found.append(Problem(subject: subject, detail: "\(unwatched.count) Mac\(unwatched.count == 1 ? "" : "s") not watched", level: .warn,
                              more: unwatched.joined(separator: ", "),
                              note: "Signed up by an address that is not on the tailnet, which the Pi does not ask."))
     }
