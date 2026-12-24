@@ -38,6 +38,26 @@ struct Dot: View {
     }
 }
 
+/// A small spinner beside a machine's name while it has been asked again and has not answered, shown only after half a
+/// second, so an answer that comes straight back changes the numbers and nothing else. In place of the card at half
+/// strength, which turned its orange and red warnings grey (2026-12-23).
+struct Asking: View {
+    var asking: Bool
+    @State private var shown = false
+
+    var body: some View {
+        ProgressView().controlSize(.mini)
+            .opacity(shown ? 1 : 0)
+            .animation(.easeOut(duration: 0.15), value: shown)
+            .task(id: asking) {
+                guard asking else { shown = false; return }
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { shown = true }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 /// A Mac's picture: the one macOS draws for its model and case colour, which its helper sends and the phone
 /// keeps, so a Mac that is off still has it. Until it arrives, and from a helper before 0.3.3, the symbol for
 /// its kind. A Mac that does not answer is grey and faint.
