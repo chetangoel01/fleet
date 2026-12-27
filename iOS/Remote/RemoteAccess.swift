@@ -101,7 +101,9 @@ struct RemoteActions: View {
                     .accessibilityIdentifier("remote-\(kind.rawValue)")
                 }
             }
-            ReachLine(reach: route.reach, host: host)
+            // The account read here, where a sign-in or a sign-out shows (`route.signIns`): the line alone would be
+            // drawn again only when the knock's answer changes, and kept saying "signed in" after a Sign Out.
+            ReachLine(reach: route.reach, host: host, user: route.signIns >= 0 ? Logins.load(host.address)?.user : nil)
         }
         .fixedSize()
         .frame(maxWidth: .infinity)
@@ -122,6 +124,7 @@ struct RemoteActions: View {
 private struct ReachLine: View {
     var reach: Reach
     var host: RemoteHost
+    var user: String?           // the account signed in to, if one is
 
     var body: some View {
         let (level, text) = words
@@ -142,7 +145,7 @@ private struct ReachLine: View {
         case .checking:
             return (.off, "Checking \(service)…")
         case .answers(let screen):
-            let who = Logins.load(host.address).map { "signed in as \($0.user)" } ?? (host.door != nil ? "not set up yet" : "not signed in yet")
+            let who = user.map { "signed in as \($0)" } ?? (host.door != nil ? "not set up yet" : "not signed in yet")
             return (.ok, ["\(service) on", who, screen == false ? "Screen Sharing off" : nil].compactMap { $0 }.joined(separator: " · "))
         case .off:
             return (.warn, host.isMac ? "Remote Login is off: turn it on in the Mac's Sharing settings" : "SSH is off on the Pi")
