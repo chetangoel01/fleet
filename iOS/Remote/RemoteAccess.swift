@@ -528,7 +528,9 @@ struct SetUp: View {
         if allowed { return "Let in: Terminal and Files sign in with its key" }
         switch step {
         case .ready: return "Not let in yet"
-        case .asking: return locked ? "\(host.name) is locked: unlock it, then answer Allow this iPhone?" : "Answer Allow this iPhone? on \(host.name)"
+        case .asking:
+            return locked ? "\(host.name) is locked: unlock it, then click Allow in \u{201C}Allow this iPhone?\u{201D}"
+                : "Click Allow in \u{201C}Allow this iPhone?\u{201D} on \(host.name)"
         case .refused(let why): return why
         }
     }

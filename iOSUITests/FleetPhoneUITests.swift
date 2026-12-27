@@ -347,6 +347,11 @@ final class FleetPhoneUITests: XCTestCase {
             XCTAssertEqual(input.value as? String, port)
         }
         app.buttons["keyboard-done"].tap()     // the number pad away
+        // Back to the top, which the fields scrolled away: a short drag on a list not at its top scrolls it, and does
+        // not close the sheet.
+        let list = app.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
+        XCTAssertTrue(setUp.waitForExistence(timeout: 2), "the drag must not close the sheet")
         sleep(2)            // the rows follow the ports
         XCTAssertTrue(app.buttons["setup-allow"].isHittable)
         keep("set up")
@@ -355,6 +360,7 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 20), "the helper must let this iPhone in")
         let lines = (try? String(contentsOf: allowed, encoding: .utf8)) ?? ""
         XCTAssertTrue(lines.contains(" Fleet on iPhone, allowed "), "the key must be in the stand-in's authorized_keys: \(lines)")
+        sleep(1)
         keep("set up allowed")
         done.tap()
 
