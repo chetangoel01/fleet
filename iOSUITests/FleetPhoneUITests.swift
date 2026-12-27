@@ -160,6 +160,134 @@ final class FleetPhoneUITests: XCTestCase {
         }
     }
 
+    /// Terminal, Files and Screen Sharing on a Mac's page, against the stand-ins that remote-test-servers.sh starts in the
+    /// folder TEST_RUNNER_FLEET_REMOTE, on this Mac's loopback, which the simulator shares: its own sshd on 127.0.0.1:2222,
+    /// taking keys only, and a screen on 5959. Neither the Mac's Remote Login nor its Screen Sharing is used. The Mac is
+    /// added as 127.0.0.1, where no helper answers, so its page is the silent one, which has the tiles too. The test puts
+    /// the simulator's key in the stand-in's authorized_keys, runs a command in the terminal, makes, opens and deletes
+    /// files, and taps the screen. Skipped without the folder:
+    ///
+    ///   iOSUITests/remote-test-servers.sh start /tmp/fleet-remote-test
+    ///   TEST_RUNNER_FLEET_REMOTE=/tmp/fleet-remote-test TEST_RUNNER_FLEET_USER=$USER xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=Fleet iPhone 17' -only-testing:FleetPhoneUITests/FleetPhoneUITests/testRemoteAccess -resultBundlePath build/remote.xcresult
+    ///   iOSUITests/remote-test-servers.sh stop /tmp/fleet-remote-test
+    func testRemoteAccess() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let stand = environment["FLEET_REMOTE"], let user = environment["FLEET_USER"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"]
+        app.launch()
+
+        // The page of a Mac whose helper does not answer still has Terminal, Files and Screen.
+        app.buttons["127.0.0.1"].tap()
+        let terminal = app.buttons["remote-terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        keep("silent page")
+
+        // No login yet: the first tap asks for one. This iPhone's key goes into the stand-in's authorized_keys.
+        terminal.tap()
+        let name = app.textFields["user"]
+        if !name.waitForExistence(timeout: 5) {
+            // Signed in by an earlier run, which the simulator's Keychain keeps: forget the stand-in's identity and sign
+            // out, from the tile's menu, and start again.
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            terminal.press(forDuration: 1.2)
+            app.buttons["Sign-In Details…"].tap()
+            XCTAssertTrue(app.navigationBars["Sign In to 127.0.0.1"].waitForExistence(timeout: 5))
+            // At the form's end, which a list makes only once it is scrolled to.
+            let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
+            for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
+            if forget.exists { forget.tap() }
+            out.tap()
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            terminal.tap()
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+        }
+        name.tap()
+        name.clearText()
+        name.typeText(user)
+        app.secureTextFields["password"].tap()
+        app.secureTextFields["password"].typeText("stand-in")       // the screen's stand-in takes no password, but one is needed
+        for (field, port) in [("ssh-port", "2222"), ("screen-port", "5959")] {
+            let input = app.textFields[field]
+            for _ in 0..<4 where !input.isHittable { app.swipeUp() }
+            input.tap()
+            sleep(1)
+            input.typeText(port)          // over the number, which the tap selects
+            XCTAssertEqual(input.value as? String, port)
+        }
+        let key = app.staticTexts["phone-key"]
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        try (key.label + "\n").write(to: dir.appendingPathComponent("authorized_keys"), atomically: true, encoding: .utf8)
+        keep("sign in")
+        app.navigationBars.buttons["Save"].tap()
+
+        // The first connection asks whether to trust the Mac's identity.
+        let trust = app.alerts.buttons["Trust"]
+        XCTAssertTrue(trust.waitForExistence(timeout: 15), "the stand-in sshd must answer on 127.0.0.1:2222")
+        keep("trust")
+        trust.tap()
+        let typed = dir.appendingPathComponent("typed.txt")
+        try? FileManager.default.removeItem(at: typed)
+        sleep(3)
+        app.typeText("echo fleet-$((6*7)) > \(typed.path)\n")
+        XCTAssertTrue(wait(for: typed) { (try? String(contentsOf: $0, encoding: .utf8)) == "fleet-42\n" }, "the command typed must have run")
+        keep("terminal")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Files: the stand-in's home, a folder in it, a file opened in Quick Look, a folder made and deleted.
+        app.buttons["remote-files"].tap()
+        let hello = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'hello.txt'")).firstMatch
+        XCTAssertTrue(hello.waitForExistence(timeout: 15))
+        keep("files")
+        hello.tap()
+        sleep(3)
+        keep("quick look")
+        // iOS 26's Quick Look closes with an X ("close"); earlier ones had Done.
+        if app.buttons["close"].exists { app.buttons["close"].tap() } else if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.swipeDown(velocity: .fast) }
+        let folder = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Folder'")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        folder.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'inside.txt'")).firstMatch.waitForExistence(timeout: 10))
+        keep("folder")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Add"].tap()
+        app.buttons["New Folder…"].tap()
+        app.alerts.textFields.firstMatch.typeText("Made on iPhone")
+        app.alerts.buttons["Save"].tap()
+        let made = dir.appendingPathComponent("home/Made on iPhone")
+        XCTAssertTrue(wait(for: made) { FileManager.default.fileExists(atPath: $0.path) }, "the new folder must be on the Mac")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Made on iPhone'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        keep("folder made")
+        row.press(forDuration: 1)
+        app.buttons["Delete…"].tap()
+        app.buttons["Delete Folder and Everything in It"].tap()
+        XCTAssertTrue(wait(for: made) { !FileManager.default.fileExists(atPath: $0.path) }, "the folder must be gone from the Mac")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // The screen: the stand-in's picture, and a tap that reaches it.
+        let log = dir.appendingPathComponent("screen.log")
+        app.buttons["remote-screen"].tap()
+        XCTAssertTrue(wait(for: log) { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").contains("update whole") }, "the screen must be asked for")
+        sleep(4)
+        keep("screen")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(wait(for: log) { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").contains("pointer ") }, "a tap must reach the screen")
+        keep("screen tapped")
+    }
+
+    /// Waits up to 15 seconds for `test` to hold of the file at `url`.
+    private func wait(for url: URL, _ test: (URL) -> Bool) -> Bool {
+        for _ in 0..<30 {
+            if test(url) { return true }
+            usleep(500_000)
+        }
+        return false
+    }
+
     private func add(_ name: String) {
         let field = app.textFields["Tailscale address or name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -174,5 +302,13 @@ final class FleetPhoneUITests: XCTestCase {
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+    }
+}
+
+private extension XCUIElement {
+    /// Empties a text field that has the keyboard, typed into at its end.
+    func clearText() {
+        guard let text = value as? String, !text.isEmpty, text != placeholderValue else { return }
+        typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
     }
 }

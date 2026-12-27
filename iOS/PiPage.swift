@@ -167,9 +167,15 @@ struct PiPlaceholder: View {
 
 /// The Pi's page, laid out like a Mac's: its picture over its model, operating system and uptime, and its warnings;
 /// then its readings as rows, its storage, Time Machine on its drive, the network, its services and what it runs.
+/// Terminal and Files reach it under its picture, as they do a Mac.
 struct PiPage: View {
     static let id = "fleet-watch on the Raspberry Pi"     // its place among the Macs' names in navigation
     @Environment(Store.self) private var store
+    @State private var remote = RemoteRoute()
+
+    private var host: RemoteHost? {
+        store.piAddress.map { RemoteHost(address: $0, name: "Raspberry Pi", isMac: false) }
+    }
 
     var body: some View {
         ScrollView {
@@ -201,6 +207,8 @@ struct PiPage: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+
+                    if let host { RemoteBar(host: host, route: remote) }
 
                     Group {
                         Panel { ForEach(Array(piReadings(pi).enumerated()), id: \.offset) { Line($1) } }
@@ -263,6 +271,7 @@ struct PiPage: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Raspberry Pi")
         .navigationBarTitleDisplayMode(.inline)
+        .remoteRoutes(remote, host: host)
     }
 
     /// The backup drive as a bar, then its health, wear and the last day's heat and writing.
