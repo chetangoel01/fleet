@@ -1,12 +1,19 @@
 #!/bin/zsh
-# Stand-ins for a Mac's Remote Login and Screen Sharing, for testRemoteAccess, on this Mac's loopback only:
+# Stand-ins for a Mac's Remote Login and Screen Sharing, for testRemoteAccess and testRemoteSetup, on this Mac's
+# loopback only:
 #
-#   iOSUITests/remote-test-servers.sh start DIR     # SSH on 127.0.0.1:2222, the screen on 127.0.0.1:5959
+#   iOSUITests/remote-test-servers.sh start DIR             # SSH on 127.0.0.1:2222, the screen on 127.0.0.1:5959
+#   iOSUITests/remote-test-servers.sh start DIR FLEETD      # and that helper, a scratch copy, on 127.0.0.1:4791
 #   iOSUITests/remote-test-servers.sh stop DIR
 #
 # The SSH server is macOS's own sshd, run as you, not as root, from a config in DIR: it takes keys only, from
 # DIR/authorized_keys (which the test fills with the simulator's key), lets in only you, and starts the files in
 # DIR/home. Nothing of the Mac's own sshd, Remote Login or ~/.ssh is used or changed. The screen is rfb-stand-in.py.
+#
+# The helper, for testRemoteSetup, has a key of its own (DIR/helper-key, for TEST_RUNNER_FLEET_HELPER_KEY), names the
+# stand-in sshd's host key as this Mac's identity and DIR/authorized_keys as the account's, and answers "Allow this
+# iPhone?" itself, so nothing appears on this Mac's screen. Its commands run stand-ins that refuse, and it reads no
+# Tailscale. It needs 127.0.0.1:4791 free: Tailscale forwards that port only on the tailnet address.
 set -eu
 action=$1
 dir=${2:A}
@@ -35,12 +42,27 @@ Subsystem sftp /usr/libexec/sftp-server -d $dir/home
 EOF
     /usr/sbin/sshd -f $dir/sshd_config -E $dir/sshd.log
     ( cd $dir && nohup /usr/bin/python3 -I $here/rfb-stand-in.py 5959 $dir/screen.log > $dir/rfb.out 2>&1 < /dev/null & echo $! > $dir/rfb.pid )
+    if [[ -n ${3:-} ]]; then
+        if /usr/bin/nc -z -G 2 127.0.0.1 4791 2>/dev/null; then print "something already answers on 127.0.0.1:4791"; exit 1; fi
+        mkdir -p $dir/hostkeys
+        cp $dir/host_ed25519.pub $dir/hostkeys/ssh_host_ed25519_key.pub
+        [[ -f $dir/helper-key ]] || head -c 32 /dev/urandom | xxd -p -c 64 | tr -d '\n' > $dir/helper-key
+        print '#!/bin/sh\nexit 1' > $dir/refuse
+        chmod +x $dir/refuse
+        ( nohup ${3:A} --port 4791 --key-file $dir/helper-key --authorized-keys $dir/authorized_keys --host-keys $dir/hostkeys \
+            --allow-answer yes --docker-socket $dir/no-docker.sock --apply-profile $dir/refuse --sleep-tool $dir/refuse \
+            --restart-tool $dir/refuse --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/refuse \
+            --reconnect-window 0 --links-file $dir/links.plist --wake-port 40007 --logout-notices fleet.check.remote \
+            > $dir/helper.log 2>&1 < /dev/null & echo $! > $dir/helper.pid )
+    fi
     sleep 1
-    print "ssh: $(cat $dir/sshd.pid 2>/dev/null || print 'did not start, see sshd.log'), screen: $(cat $dir/rfb.pid)"
+    print "ssh: $(cat $dir/sshd.pid 2>/dev/null || print 'did not start, see sshd.log'), screen: $(cat $dir/rfb.pid)" \
+        "${3:+helper: $(cat $dir/helper.pid)}"
     ;;
 stop)
     [[ -f $dir/sshd.pid ]] && kill $(cat $dir/sshd.pid) 2>/dev/null || true
     [[ -f $dir/rfb.pid ]] && kill $(cat $dir/rfb.pid) 2>/dev/null || true
-    rm -f $dir/sshd.pid $dir/rfb.pid
+    [[ -f $dir/helper.pid ]] && kill $(cat $dir/helper.pid) 2>/dev/null || true
+    rm -f $dir/sshd.pid $dir/rfb.pid $dir/helper.pid
     ;;
 esac
