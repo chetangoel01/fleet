@@ -284,7 +284,7 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
-    /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4791 that names the stand-in sshd's host key
+    /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4796 that names the stand-in sshd's host key
     /// and its authorized_keys and answers "Allow this iPhone?" itself (`--allow-answer yes`), with a scratch key:
     /// no password typed for Terminal, no question about the Mac's identity, and the password asked by Screen alone.
     func testRemoteSetup() throws {
@@ -295,7 +295,7 @@ final class FleetPhoneUITests: XCTestCase {
         try "".write(to: allowed, atomically: true, encoding: .utf8)       // this iPhone not let in yet
         continueAfterFailure = false
         let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"]
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796"]
         app.launch()
 
         // The scratch helper's key, in place of any kept from an earlier run.
@@ -309,7 +309,7 @@ final class FleetPhoneUITests: XCTestCase {
         field.typeText(helperKey)
         XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
         app.navigationBars["Macs"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["power 127.0.0.1"].waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4791 and take the key")
+        XCTAssertTrue(app.buttons["power 127.0.0.1"].waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796 and take the key")
 
         app.buttons["127.0.0.1"].tap()
         let terminal = app.buttons["remote-terminal"]
