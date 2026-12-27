@@ -183,6 +183,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.buttons["127.0.0.1"].tap()
         let terminal = app.buttons["remote-terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["remote-reach"].waitForExistence(timeout: 10), "the page must say whether Remote Login answers")
         keep("silent page")
 
         // No login yet: the first tap asks for one. This iPhone's key goes into the stand-in's authorized_keys.
@@ -252,7 +253,9 @@ final class FleetPhoneUITests: XCTestCase {
         folder.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'inside.txt'")).firstMatch.waitForExistence(timeout: 10))
         keep("folder")
-        app.navigationBars.buttons.firstMatch.tap()
+        // Back home through the path bar, not the back button.
+        app.buttons["path-~"].tap()
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
         app.buttons["Add"].tap()
         app.buttons["New Folder…"].tap()
         app.alerts.textFields.firstMatch.typeText("Made on iPhone")
@@ -277,6 +280,8 @@ final class FleetPhoneUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(wait(for: log) { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").contains("pointer ") }, "a tap must reach the screen")
         keep("screen tapped")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.

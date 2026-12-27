@@ -19,7 +19,7 @@ struct MacPage: View {
                 // While it does not answer, its last answer since the app opened, faded, under why: until 2026-12-23 the
                 // page dropped every reading for the error its ask got ("The request timed out."), as the Mac app does not.
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) { Readings(mac: mac, status: status, silent: mac.status == nil, remote: remote) }
+                    VStack(alignment: .leading, spacing: 24) { Readings(mac: mac, status: status, silent: mac.status == nil, remote: remote, refreshed: refreshed) }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
                 }
@@ -33,8 +33,7 @@ struct MacPage: View {
                 } actions: {
                     SilentActions(mac: mac)
                     // A Mac whose helper is silent may still take SSH and Screen Sharing: the helper may be what stopped.
-                    RemoteBar(host: mac.remote, route: remote)
-                        .frame(width: 300)      // its own width: the actions' column is only as wide as Try Again
+                    RemoteActions(host: mac.remote, route: remote, faded: true, refreshed: refreshed)
                         .padding(.top, 20)
                 }
             } else {
@@ -147,6 +146,7 @@ private struct Readings: View {
     var status: Status
     var silent = false          // its last answer, faded under why it does not answer now
     var remote: RemoteRoute
+    var refreshed = 0
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -201,8 +201,9 @@ private struct Readings: View {
         }
         .frame(maxWidth: .infinity)
 
-        // Its terminal, files and screen, straight to the Mac: open while its helper is silent too, which may be why.
-        RemoteBar(host: mac.remote, route: remote)
+        // Its terminal, files and screen, straight to the Mac, and whether they can work: open while its helper is
+        // silent too, which may be why.
+        RemoteActions(host: mac.remote, route: remote, faded: silent, refreshed: refreshed)
 
         // Its last answer, faded while it does not answer, and not to be acted on: its helper would not hear.
         Group {

@@ -1,10 +1,11 @@
-// A Mac's Terminal, Files and Screen Sharing, opened from its page: the three tiles under its picture, the sign-in they
+// A Mac's Terminal, Files and Screen Sharing, opened from its page: the row of buttons under its name, the sign-in they
 // share, and the one question SSH asks the first time it meets a Mac. The Raspberry Pi's page has Terminal and Files.
 
+import Network
 import NIOSSH
 import SwiftUI
 
-/// What a tile opens.
+/// What a button opens.
 enum RemoteKind: String, Identifiable, CaseIterable {
     case terminal, files, screen
     var id: String { rawValue }
@@ -26,7 +27,7 @@ enum RemoteKind: String, Identifiable, CaseIterable {
     }
 }
 
-/// A machine the tiles reach: a Mac, or the Raspberry Pi, which has no screen to share.
+/// A machine the buttons reach: a Mac, or the Raspberry Pi, which has no screen to share.
 struct RemoteHost: Equatable {
     var address: String     // as this iPhone reaches it, and the key its login is kept under
     var name: String
@@ -41,42 +42,107 @@ extension Mac {
     var remote: RemoteHost { RemoteHost(address: id, name: machine.name) }
 }
 
-/// Terminal, Files and Screen side by side, under the Mac's picture. A first tap with no login saved for the Mac asks
-/// for it, then opens what was tapped. A long press offers the login again, to change it.
-struct RemoteBar: View {
+/// Terminal, Files and Screen as a row of buttons under the Mac's name, and a line under them that says whether they can
+/// work: Remote Login on and the account signed in, or what is missing. A first tap with no login saved for the Mac
+/// asks for it, then opens what was tapped. A long press offers the login again, to change it. While the Mac's helper
+/// does not answer, the row is faded unless SSH answers, which it can when only the helper stopped.
+struct RemoteActions: View {
     var host: RemoteHost
     var route: RemoteRoute
+    var faded = false
+    var refreshed = 0           // the page was pulled to refresh: look again
 
     var body: some View {
-        HStack(spacing: 10) {
-            ForEach(host.kinds) { kind in
-                Button { route.open(kind, on: host.address) } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: kind.symbol).font(.title3).frame(height: 24)
-                        Text(kind.title).font(.footnote.weight(.medium))
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                ForEach(host.kinds) { kind in
+                    Button { route.open(kind, on: host.address) } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: kind.symbol).font(.system(size: 19, weight: .medium)).frame(height: 22)
+                            Text(kind.title).font(.caption.weight(.semibold))
+                        }
+                        .frame(width: 92, height: 60)
+                        .foregroundStyle(.tint)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .foregroundStyle(.tint)
-                    .surface()
-                    .contentShape(Rectangle())
+                    .buttonStyle(Pressable(scale: 0.94))
+                    .contextMenu {
+                        Button("Sign-In Details…", systemImage: "person.crop.circle") { route.signingIn = RemoteRoute.SignInAsk() }
+                    }
+                    .accessibilityIdentifier("remote-\(kind.rawValue)")
                 }
-                .buttonStyle(Pressable(scale: 0.96))
-                .contextMenu {
-                    Button("Sign-In Details…", systemImage: "person.crop.circle") { route.signingIn = RemoteRoute.SignInAsk() }
-                }
-                .accessibilityIdentifier("remote-\(kind.rawValue)")
+            }
+            ReachLine(reach: route.reach, host: host)
+        }
+        .fixedSize()
+        .frame(maxWidth: .infinity)
+        .opacity(faded && !route.reach.answers ? 0.45 : 1)
+        .animation(.easeOut(duration: 0.2), value: route.reach)
+        // Looked at on arrival, after a pull or a sign-in, and every half minute while the page shows.
+        .task(id: "\(host.address) \(refreshed) \(route.signIns)") {
+            while !Task.isCancelled {
+                await route.check(host)
+                try? await Task.sleep(for: .seconds(30))
             }
         }
     }
 }
 
-/// Where the tiles lead, kept by the Mac's page rather than the tiles: the page shows the tiles in one place while the Mac
+/// The line under the buttons: a dot, green while Remote Login answers, and what it means for the three.
+private struct ReachLine: View {
+    var reach: Reach
+    var host: RemoteHost
+
+    var body: some View {
+        let (level, text) = words
+        HStack(spacing: 6) {
+            Circle().fill(level.color).frame(width: 7, height: 7)
+            Text(text)
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("remote-reach")
+    }
+
+    private var words: (Level, String) {
+        let service = host.isMac ? "Remote Login" : "SSH"
+        switch reach {
+        case .checking:
+            return (.off, "Checking \(service)…")
+        case .answers(let screen):
+            let who = Logins.load(host.address).map { "signed in as \($0.user)" } ?? "not signed in yet"
+            return (.ok, ["\(service) on", who, screen == false ? "Screen Sharing off" : nil].compactMap { $0 }.joined(separator: " · "))
+        case .off:
+            return (.warn, host.isMac ? "Remote Login is off: turn it on in the Mac's Sharing settings" : "SSH is off on the Pi")
+        case .silent:
+            return (.off, "Out of reach right now")
+        }
+    }
+}
+
+/// Whether a Mac's Remote Login answers, and its Screen Sharing, found by knocking on their ports: that tells on, off and
+/// out of reach apart without signing in.
+enum Reach: Equatable {
+    case checking
+    case answers(screen: Bool?)     // Remote Login answers; Screen Sharing on, off, or not asked (the Pi has none)
+    case off                        // the Mac turned the knock away: Remote Login is off
+    case silent                     // nothing came back: asleep, off, or off the tailnet
+
+    var answers: Bool { if case .answers = self { true } else { false } }
+}
+
+/// Where the buttons lead, kept by the Mac's page rather than the buttons: the page shows them in one place while the Mac
 /// answers and in another while it does not, and a terminal open over it stays open when that changes.
 @Observable
 final class RemoteRoute {
     var signingIn: SignInAsk?
     var opened: RemoteKind?
     var sharing = false
+    var reach = Reach.checking
+    var signIns = 0             // each time the sign-in sheet goes, so the line under the buttons looks again
     @ObservationIgnored var then: RemoteKind?
 
     /// The sign-in sheet, and what to open once it is saved: nil when it was asked for to change the login.
@@ -92,6 +158,71 @@ final class RemoteRoute {
     func show(_ kind: RemoteKind) {
         if kind == .screen { sharing = true } else { opened = kind }
     }
+
+    /// Knocks on the host's SSH port, and on a Mac its Screen Sharing port too, at the ports its login names.
+    func check(_ host: RemoteHost) async {
+        let login = Logins.load(host.address)
+        let address = host.address, sshPort = login?.sshPort ?? 22, screenPort = login?.screenPort ?? 5900
+        async let ssh = knock(address, port: sshPort)
+        async let screen = knock(address, port: screenPort)
+        let door = await ssh
+        let view: Knock? = host.isMac ? await screen : nil
+        guard !Task.isCancelled else { return }
+        switch door {
+        case .open: reach = .answers(screen: view.map { $0 == .open })
+        case .refused: reach = .off
+        case .silent: reach = .silent
+        }
+    }
+}
+
+/// What a knock on a port got: a connection, a refusal (nothing listens there), or nothing in time.
+nonisolated enum Knock: Sendable { case open, refused, silent }
+
+/// Opens a TCP connection to `host`'s `port` and closes it at once, to see whether anything listens there.
+nonisolated func knock(_ host: String, port: Int, within seconds: Double = 4) async -> Knock {
+    guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return .silent }
+    let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+    let queue = DispatchQueue(label: "knock")
+    return await withCheckedContinuation { waiting in
+        let once = Once(waiting, connection)
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                once.give(.open)
+            case .waiting(let error), .failed(let error):
+                // Network waits on a refusal for a better path; a refusal is the answer.
+                if case .posix(let code) = error, code == .ECONNREFUSED { once.give(.refused) }
+                else if case .failed = state { once.give(.silent) }
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + seconds) { once.give(.silent) }
+    }
+}
+
+/// A knock's answer, given once, whichever comes first.
+private nonisolated final class Once: @unchecked Sendable {
+    private var waiting: CheckedContinuation<Knock, Never>?
+    private let connection: NWConnection
+    private let lock = NSLock()
+
+    init(_ waiting: CheckedContinuation<Knock, Never>, _ connection: NWConnection) {
+        self.waiting = waiting
+        self.connection = connection
+    }
+
+    func give(_ answer: Knock) {
+        lock.lock()
+        let waiting = self.waiting
+        self.waiting = nil
+        lock.unlock()
+        guard let waiting else { return }
+        connection.cancel()
+        waiting.resume(returning: answer)
+    }
 }
 
 extension View {
@@ -102,6 +233,7 @@ extension View {
             // What was tapped opens once the sheet has gone, if a login was saved for it.
             if let next = route.then { route.show(next) }
             route.then = nil
+            route.signIns += 1
         }) { ask in
             if let host { SignIn(host: host) { route.then = ask.opening } }
         }
