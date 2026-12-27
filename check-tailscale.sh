@@ -13,6 +13,9 @@
 #   - the status waits on it (case "stopped", whose `up` takes four seconds);
 #   - it leaves no trace of having done it (case "stopped": `started_by_fleet` in the status).
 #
+# And what the status lists of the tailnet for an iPhone to add (case "listing"): a Mac or Linux machine left out,
+# offline ones included; a phone, a machine with no IPv4 address on the tailnet, or one named localhost listed.
+#
 #   ./check-tailscale.sh                  the copy from ./build.sh
 #   ./check-tailscale.sh /path/to/fleetd  another copy
 set -uo pipefail
@@ -31,7 +34,7 @@ standin() {
 #!/bin/sh
 d=$(dirname "$0")
 case "$1" in
-status) [ -e "$d/unready" ] && exit 1; printf '{"BackendState": "%s", "Peer": {}}\n' "$(cat "$d/state")" ;;
+status) [ -e "$d/unready" ] && exit 1; printf '{"BackendState": "%s", "Peer": %s}\n' "$(cat "$d/state")" "$(cat "$d/peers" 2>/dev/null || echo '{}')" ;;
 up) echo asked >> "$d/ups"; sleep 4; [ -e "$d/refuses" ] && { rm "$d/refuses"; exit 1; }; printf Running > "$d/state" ;;
 esac
 SH
@@ -48,6 +51,18 @@ standin late Stopped;           start late 4802
 standin signed-out NeedsLogin;  start signed-out 4803 --reconnect-window 99999999
 standin unready Stopped;        touch $dir/unready/unready;  start unready 4804 --reconnect-window 99999999
 standin refused Stopped;        touch $dir/refused/refuses;  start refused 4805 --reconnect-window 99999999
+standin listing Running
+# Addresses from the ranges kept for documentation and Tailscale's own, none of them a real machine's.
+cat > $dir/listing/peers <<'JSON'
+{"a": {"HostName": "studio", "DNSName": "studio.tail-check.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.64.0.11"]},
+ "b": {"HostName": "Air", "DNSName": "air.tail-check.ts.net.", "OS": "macOS", "Online": false, "TailscaleIPs": ["100.64.0.12"]},
+ "c": {"HostName": "raspberrypi", "DNSName": "raspberrypi.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["100.64.0.13"]},
+ "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]},
+ "e": {"HostName": "six", "DNSName": "six.tail-check.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["fd7a:115c:a1e0::6"]},
+ "f": {"HostName": "localhost", "DNSName": "", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.16"]},
+ "g": {"HostName": "outside", "DNSName": "outside.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["192.0.2.1"]}}
+JSON
+start listing 4806
 
 sleep 2
 check "the status is answered while \`up\` runs" "$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:4801/status) $(state stopped)" "200 Stopped"
@@ -64,4 +79,7 @@ fi
 check "signed out: left alone" "$(ups signed-out) $(state signed-out)" "0 NeedsLogin"
 check "unready: Tailscale's tool unreadable at first, then stopped, is started" "$(ups unready) $(state unready)" "1 Running"
 check "refused: one refusal is not the end" "$(ups refused) $(state refused)" "2 Running"
+check "listing: the tailnet's Macs and Linux machines, offline ones too, by IPv4 address, and nothing else" \
+    "$(curl -s -m 8 http://127.0.0.1:4806/status | /usr/bin/python3 -I -c 'import json,sys; print(" ".join("%s|%s|%s|%s|%s" % (d["name"], d["address"], d["os"], d["online"], d.get("dns")) for d in json.load(sys.stdin)["tailnet"]["devices"]))')" \
+    "Air|100.64.0.12|macOS|False|air.tail-check.ts.net raspberrypi|100.64.0.13|linux|True|raspberrypi.tail-check.ts.net studio|100.64.0.11|macOS|True|studio.tail-check.ts.net"
 exit $failed

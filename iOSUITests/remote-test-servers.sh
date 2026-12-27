@@ -12,8 +12,8 @@
 #
 # The helper, for testRemoteSetup, has a key of its own (DIR/helper-key, for TEST_RUNNER_FLEET_HELPER_KEY), names the
 # stand-in sshd's host key as this Mac's identity and DIR/authorized_keys as the account's, and answers "Allow this
-# iPhone?" itself, so nothing appears on this Mac's screen. Its commands run stand-ins that refuse, and it reads no
-# Tailscale. It is on 4796, which the test passes the app as `-helperPort`: on m5-macbook on 2026-12-27 the helper's
+# iPhone?" itself, so nothing appears on this Mac's screen. Its commands run stand-ins that refuse, and its Tailscale is a
+# stand-in listing a made-up tailnet (testTailnetList), at addresses no machine has. It is on 4796, which the test passes the app as `-helperPort`: on m5-macbook on 2026-12-27 the helper's
 # listener could not have 127.0.0.1:4791 (EADDRINUSE) while Tailscale listened on 4791 at the tailnet address, though a
 # plain socket could.
 set -eu
@@ -50,12 +50,20 @@ EOF
         cp $dir/host_ed25519.pub $dir/hostkeys/ssh_host_ed25519_key.pub
         [[ -f $dir/helper-key ]] || head -c 32 /dev/urandom | xxd -p -c 64 | tr -d '\n' > $dir/helper-key
         print '#!/bin/sh\nexit 1' > $dir/refuse
-        chmod +x $dir/refuse
+        print '#!/bin/sh\n[ "$1" = status ] && cat "$(dirname "$0")/tailnet.json"' > $dir/tailscale
+        chmod +x $dir/refuse $dir/tailscale
+        cat > $dir/tailnet.json <<'JSON'
+{"BackendState": "Running", "Peer": {
+ "a": {"HostName": "studio", "DNSName": "studio.tail-check.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.11"], "CurAddr": "192.0.2.11:41641"},
+ "b": {"HostName": "Air", "DNSName": "air.tail-check.ts.net.", "OS": "macOS", "Online": false, "TailscaleIPs": ["100.64.0.12"]},
+ "c": {"HostName": "raspberrypi", "DNSName": "raspberrypi.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["100.64.0.13"], "Relay": "fra"},
+ "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]}}}
+JSON
         # Started from this script, which outlives its first second: a helper whose parent is launchd at start takes
         # itself for the installed one and writes to its log.
         nohup ${3:A} --port 4796 --key-file $dir/helper-key --authorized-keys $dir/authorized_keys --host-keys $dir/hostkeys \
             --allow-answer yes --docker-socket $dir/no-docker.sock --apply-profile $dir/refuse --sleep-tool $dir/refuse \
-            --restart-tool $dir/refuse --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/refuse \
+            --restart-tool $dir/refuse --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/tailscale \
             --reconnect-window 0 --links-file $dir/links.plist --wake-port 40007 --logout-notices fleet.check.remote \
             > $dir/helper.log 2>&1 < /dev/null &
         print $! > $dir/helper.pid
