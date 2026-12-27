@@ -309,22 +309,25 @@ final class FleetPhoneUITests: XCTestCase {
         field.typeText(helperKey)
         XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
         app.navigationBars["Macs"].buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["power 127.0.0.1"].waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796 and take the key")
+        // The card takes the name the helper gives, this Mac's.
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796 and take the key")
+        let name = String(power.identifier.dropFirst("power ".count))
 
-        app.buttons["127.0.0.1"].tap()
+        app.buttons[name].tap()
         let terminal = app.buttons["remote-terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         sleep(2)        // the page's own ask of the helper
         terminal.tap()
-        let setUp = app.navigationBars["Set Up 127.0.0.1"]
+        let setUp = app.navigationBars["Set Up \(name)"]
         if !setUp.waitForExistence(timeout: 5) {
             // Signed in by an earlier run, which the simulator's Keychain keeps: forget the stand-in's identity, so that
             // it is the helper's word that is taken for it, and sign out.
-            if app.navigationBars["Sign In to 127.0.0.1"].exists { app.navigationBars.buttons["Cancel"].tap() } else { app.navigationBars.buttons.firstMatch.tap() }
+            if app.navigationBars["Sign In to \(name)"].exists { app.navigationBars.buttons["Cancel"].tap() } else { app.navigationBars.buttons.firstMatch.tap() }
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
             terminal.press(forDuration: 1.2)
             app.buttons["Sign-In Details…"].tap()
-            XCTAssertTrue(app.navigationBars["Sign In to 127.0.0.1"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Sign In to \(name)"].waitForExistence(timeout: 5))
             let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
             for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
             if forget.exists { forget.tap() }
