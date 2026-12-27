@@ -34,6 +34,7 @@ struct Status: Decodable {
     var cooling: Cooling?
     var syncthing: Syncthing?
     var history: History?
+    var remoteLogin: RemoteLogin?   // for setting up Terminal and Files, from 0.4.9
     var time: Date?                 // the helper's clock when it answered
 
     /// Drives short of space. Time Machine's are left out: a backup drive fills up by design.
@@ -77,6 +78,10 @@ struct Status: Decodable {
         var sleepDisabled: Bool?    // set never to sleep, so it refuses Sleep too; from 0.3.5
     }
     struct Kept: Decodable { var on: Bool; var until: Date? }
+    /// What an iPhone needs to set up Terminal and Files on the Mac: the account the helper runs as, which an allowed key
+    /// signs in to; the Mac's SSH identity, its host keys as "type base64"; the marks (`keyMark`) of the keys the account
+    /// lets in; and the mark of the key "Allow this iPhone?" is on the Mac's screen for, while it is.
+    struct RemoteLogin: Decodable, Equatable { var user: String; var hostKeys: [String]?; var allowed: [String]?; var asking: String? }
     struct Holder: Decodable { var process: String }
     struct Thermal: Decodable { var state: String; var error: String?; var cpuC: Double?; var gpuC: Double?; var palmC: Double?; var fansRpm: [Double]? }
     struct TimeMachine: Decodable {
@@ -308,12 +313,13 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 }
 
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
-func command(_ machine: Machine, _ path: String, key: String? = nil, timeout: Double = 6) async -> Bool {
+func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [String: String] = [:], timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("1", forHTTPHeaderField: "X-Fleet")
     if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     request.timeoutInterval = timeout
     let answer = try? await directSession.data(for: request)
     return (answer?.1 as? HTTPURLResponse)?.statusCode == 200

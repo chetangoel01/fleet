@@ -72,7 +72,12 @@ enum PhoneKey {
     /// The public half as a line for authorized_keys, with a comment that says whose it is: "ecdsa-sha2-nistp256 AAAA…
     /// Fleet on iPhone".
     static var publicLine: String? {
-        key().map { String(openSSHPublicKey: $0.publicKey) + " Fleet on \(UIDevice.current.model)" }
+        publicKey.map { $0 + " Fleet on \(UIDevice.current.model)" }
+    }
+
+    /// The public half as "type base64", as a Mac's helper is asked to let it in.
+    static var publicKey: String? {
+        key().map { String(openSSHPublicKey: $0.publicKey) }
     }
 
     private static func stored() -> NIOSSHPrivateKey? {

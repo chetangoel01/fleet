@@ -33,7 +33,7 @@ struct MacPage: View {
                 } actions: {
                     SilentActions(mac: mac)
                     // A Mac whose helper is silent may still take SSH and Screen Sharing: the helper may be what stopped.
-                    RemoteActions(host: mac.remote, route: remote, faded: true, refreshed: refreshed)
+                    RemoteActions(host: mac.remote(key: store.key), route: remote, faded: true, refreshed: refreshed)
                         .padding(.top, 20)
                 }
             } else {
@@ -51,7 +51,7 @@ struct MacPage: View {
             }
         }
         .sensoryFeedback(.success, trigger: refreshed)
-        .remoteRoutes(remote, host: mac?.remote)
+        .remoteRoutes(remote, host: mac?.remote(key: store.key))
     }
 
 }
@@ -203,7 +203,7 @@ private struct Readings: View {
 
         // Its terminal, files and screen, straight to the Mac, and whether they can work: open while its helper is
         // silent too, which may be why.
-        RemoteActions(host: mac.remote, route: remote, faded: silent, refreshed: refreshed)
+        RemoteActions(host: mac.remote(key: store.key), route: remote, faded: silent, refreshed: refreshed)
 
         // Its last answer, faded while it does not answer, and not to be acted on: its helper would not hear.
         Group {

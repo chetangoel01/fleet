@@ -1,5 +1,6 @@
-// A Mac's Terminal, Files and Screen Sharing, opened from its page: the row of buttons under its name, the sign-in they
-// share, and the one question SSH asks the first time it meets a Mac. The Raspberry Pi's page has Terminal and Files.
+// A Mac's Terminal, Files and Screen Sharing, opened from its page: the row of buttons under its name, the setting up or
+// sign-in they share, and the one question SSH asks the first time it meets a Mac whose helper does not vouch for it. The
+// Raspberry Pi's page has Terminal and Files.
 
 import Network
 import NIOSSH
@@ -32,14 +33,41 @@ struct RemoteHost: Equatable {
     var address: String     // as this iPhone reaches it, and the key its login is kept under
     var name: String
     var isMac = true
+    var door: HelperDoor? = nil
 
     var kinds: [RemoteKind] { isMac ? RemoteKind.allCases : [.terminal, .files] }
     /// "the Mac" or "the Pi", in the sign-in's notes.
     var noun: String { isMac ? "the Mac" : "the Pi" }
 }
 
+/// Fleet's helper on a Mac, as far as setting up Terminal and Files goes: what it says of the Mac's Remote Login, and the
+/// key this iPhone asks it with, when the helper takes this iPhone's key (nil: it cannot be asked).
+struct HelperDoor: Equatable {
+    var machine: Machine
+    var login: Status.RemoteLogin
+    var key: String?
+    var locked: Bool
+
+    static func == (a: HelperDoor, b: HelperDoor) -> Bool {
+        a.machine.url == b.machine.url && a.login == b.login && a.key == b.key && a.locked == b.locked
+    }
+}
+
 extension Mac {
-    var remote: RemoteHost { RemoteHost(address: id, name: machine.name) }
+    /// What its buttons reach, with its helper's word on Remote Login while the helper answers (0.4.9 on). `key` is this
+    /// iPhone's key for the helpers' commands, used only where this Mac's helper takes it.
+    func remote(key: String?) -> RemoteHost {
+        let door = status.flatMap { status in
+            status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true) }
+        }
+        return RemoteHost(address: id, name: machine.name, door: door)
+    }
+}
+
+/// The SSH identities Macs' helpers vouch for, by the address the Mac is reached at: the host keys in each helper's last
+/// answer. A Mac that shows one of them needs no question, since its own helper, reached over the tailnet, named it.
+@MainActor enum Vouched {
+    static var keys: [String: [String]] = [:]
 }
 
 /// Terminal, Files and Screen as a row of buttons under the Mac's name, and a line under them that says whether they can
@@ -56,7 +84,7 @@ struct RemoteActions: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ForEach(host.kinds) { kind in
-                    Button { route.open(kind, on: host.address) } label: {
+                    Button { route.open(kind, on: host) } label: {
                         VStack(spacing: 5) {
                             Image(systemName: kind.symbol).font(.system(size: 19, weight: .medium)).frame(height: 22)
                             Text(kind.title).font(.caption.weight(.semibold))
@@ -73,10 +101,13 @@ struct RemoteActions: View {
                     .accessibilityIdentifier("remote-\(kind.rawValue)")
                 }
             }
-            ReachLine(reach: route.reach, host: host)
+            // The account read here, where a sign-in or a sign-out shows (`route.signIns`): the line alone would be
+            // drawn again only when the knock's answer changes, and kept saying "signed in" after a Sign Out.
+            ReachLine(reach: route.reach, host: host, user: route.signIns >= 0 ? Logins.load(host.address)?.user : nil)
         }
         .fixedSize()
         .frame(maxWidth: .infinity)
+        .onChange(of: host.door?.login.hostKeys, initial: true) { _, keys in if let keys { Vouched.keys[host.address] = keys } }
         .opacity(faded && !route.reach.answers ? 0.45 : 1)
         .animation(.easeOut(duration: 0.2), value: route.reach)
         // Looked at on arrival, after a pull or a sign-in, and every half minute while the page shows.
@@ -93,6 +124,7 @@ struct RemoteActions: View {
 private struct ReachLine: View {
     var reach: Reach
     var host: RemoteHost
+    var user: String?           // the account signed in to, if one is
 
     var body: some View {
         let (level, text) = words
@@ -113,7 +145,7 @@ private struct ReachLine: View {
         case .checking:
             return (.off, "Checking \(service)…")
         case .answers(let screen):
-            let who = Logins.load(host.address).map { "signed in as \($0.user)" } ?? "not signed in yet"
+            let who = user.map { "signed in as \($0)" } ?? (host.door != nil ? "not set up yet" : "not signed in yet")
             return (.ok, ["\(service) on", who, screen == false ? "Screen Sharing off" : nil].compactMap { $0 }.joined(separator: " · "))
         case .off:
             return (.warn, host.isMac ? "Remote Login is off: turn it on in the Mac's Sharing settings" : "SSH is off on the Pi")
@@ -145,14 +177,16 @@ final class RemoteRoute {
     var signIns = 0             // each time the sign-in sheet goes, so the line under the buttons looks again
     @ObservationIgnored var then: RemoteKind?
 
-    /// The sign-in sheet, and what to open once it is saved: nil when it was asked for to change the login.
+    /// The sign-in sheet, and what to open once it is saved: nil when it was asked for to change the login. With the
+    /// Mac's helper as it answered when the button was tapped, the sheet sets up with it, in place of the form.
     struct SignInAsk: Identifiable {
         let id = UUID()
         var opening: RemoteKind?
+        var door: HelperDoor?
     }
 
-    func open(_ kind: RemoteKind, on address: String) {
-        if Logins.load(address) == nil { signingIn = SignInAsk(opening: kind) } else { show(kind) }
+    func open(_ kind: RemoteKind, on host: RemoteHost) {
+        if Logins.load(host.address) == nil { signingIn = SignInAsk(opening: kind, door: host.door) } else { show(kind) }
     }
 
     func show(_ kind: RemoteKind) {
@@ -235,7 +269,15 @@ extension View {
             route.then = nil
             route.signIns += 1
         }) { ask in
-            if let host { SignIn(host: host) { route.then = ask.opening } }
+            if let host {
+                // Opened by a first tap, on a Mac whose helper answers: set up with it. The long press's Sign-In Details,
+                // the Pi, and an older helper: the form.
+                if let door = ask.door {
+                    SetUp(host: host, door: door, reach: route.reach) { route.then = ask.opening }
+                } else {
+                    SignIn(host: host) { route.then = ask.opening }
+                }
+            }
         }
         .navigationDestination(item: $route.opened) { kind in
             if let host {
@@ -362,6 +404,227 @@ struct SignIn: View {
     }
 }
 
+/// Setting up Terminal, Files and Screen on a Mac whose helper answers, in place of the form: what is on and what is
+/// missing there, and one button that asks the Mac to let this iPhone in. The Mac asks "Allow this iPhone?" on its screen;
+/// once that is allowed, the account the helper named is saved with no password, since Terminal and Files sign in with
+/// this iPhone's key. Screen Sharing asks for the Mac's password the first time it opens. The form is a tap away.
+struct SetUp: View {
+    var host: RemoteHost
+    var door: HelperDoor
+    var saved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var reach: Reach
+    @State private var login: Status.RemoteLogin
+    @State private var locked: Bool
+    @State private var step = Step.ready
+    @State private var ports: Login
+    @State private var byPassword = false
+    @State private var asking: Task<Void, Never>?
+
+    enum Step: Equatable { case ready, asking, refused(String) }
+
+    init(host: RemoteHost, door: HelperDoor, reach: Reach, saved: @escaping () -> Void) {
+        self.host = host
+        self.door = door
+        self.saved = saved
+        _reach = State(initialValue: reach)
+        _login = State(initialValue: door.login)
+        _locked = State(initialValue: door.locked)
+        _ports = State(initialValue: Logins.load(host.address) ?? Login(user: door.login.user))
+    }
+
+    /// The mark of this iPhone's key, as the helper lists the keys it lets in.
+    private var mine: String? { PhoneKey.publicKey.flatMap { $0.split(separator: " ").dropFirst().first }.map { keyMark(String($0)) } }
+    private var allowed: Bool { mine.map { login.allowed?.contains($0) == true } ?? false }
+
+    var body: some View {
+        if byPassword {
+            SignIn(host: host, saved: saved)
+        } else {
+            NavigationStack {
+                List {
+                    Section {
+                        remoteLogin
+                        screenSharing
+                        SetUpRow(state: .done, title: "Account", detail: "\(login.user), named by Fleet's helper")
+                        if login.hostKeys?.isEmpty == false {
+                            SetUpRow(state: .done, title: "The Mac's identity", detail: "Vouched for by Fleet's helper")
+                        }
+                        SetUpRow(state: allowed ? .done : step == .asking ? .waiting : .missing, title: "This iPhone", detail: iPhoneDetail)
+                            .accessibilityIdentifier("setup-iphone")
+                    } header: {
+                        Text("On \(host.name)")
+                    } footer: {
+                        Text("Checked by Fleet's helper on \(host.name) just now.")
+                    }
+                    Section {
+                        let waiting = !allowed && (step == .asking || door.key == nil || mine == nil)
+                        Group {
+                            if allowed {
+                                Button("Done") { finish() }
+                                    .accessibilityIdentifier("setup-done")
+                            } else {
+                                Button(step == .asking ? "Waiting for \(host.name)…" : "Let This iPhone In") { ask() }
+                                    .disabled(waiting)
+                                    .accessibilityIdentifier("setup-allow")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .listRowBackground(Color.accentColor.opacity(waiting ? 0.45 : 1))
+                    } footer: {
+                        Text(buttonNote)
+                    }
+                    Section {
+                        PortField(title: "SSH", port: $ports.sshPort, id: "ssh-port")
+                        PortField(title: "Screen Sharing", port: $ports.screenPort, id: "screen-port")
+                    } header: {
+                        Text("Ports")
+                    } footer: {
+                        Text("Leave them as they are unless the Mac's services were moved: 22 and 5900.")
+                    }
+                    Section {
+                        Button("Sign In with a Password Instead") { byPassword = true }
+                            .accessibilityIdentifier("setup-password")
+                    }
+                }
+                .navigationTitle("Set Up \(host.name)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    // The number pad has no return key: this puts it away, back to the button.
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                            .accessibilityIdentifier("keyboard-done")
+                    }
+                }
+                .animation(.smooth(duration: 0.25), value: allowed)
+                .animation(.smooth(duration: 0.25), value: step)
+                .animation(.smooth(duration: 0.25), value: reach)
+                .task(id: "\(ports.sshPort) \(ports.screenPort)") { await look() }
+                .onDisappear { asking?.cancel() }
+            }
+        }
+    }
+
+    @ViewBuilder private var remoteLogin: some View {
+        switch reach {
+        case .answers: SetUpRow(state: .done, title: "Remote Login", detail: "On, for Terminal and Files")
+        case .off: SetUpRow(state: .missing, title: "Remote Login", detail: "Off: turn it on in System Settings > General > Sharing on the Mac")
+        case .checking, .silent: SetUpRow(state: .waiting, title: "Remote Login", detail: "Not heard from yet")
+        }
+    }
+
+    @ViewBuilder private var screenSharing: some View {
+        if case .answers(let screen) = reach, let screen {
+            SetUpRow(state: screen ? .done : .missing, title: "Screen Sharing",
+                     detail: screen ? "On, for Screen" : "Off: turn it on in the same Sharing settings, for Screen")
+        }
+    }
+
+    private var iPhoneDetail: String {
+        if allowed { return "Let in: Terminal and Files sign in with its key" }
+        switch step {
+        case .ready: return "Not let in yet"
+        case .asking:
+            return locked ? "\(host.name) is locked: unlock it, then click Allow in \u{201C}Allow this iPhone?\u{201D}"
+                : "Click Allow in \u{201C}Allow this iPhone?\u{201D} on \(host.name)"
+        case .refused(let why): return why
+        }
+    }
+
+    private var buttonNote: String {
+        if allowed { return "Screen asks for the Mac's password the first time it opens." }
+        if door.key == nil { return "Asking needs Fleet's key on this iPhone. Copy it on a Mac, from Fleet's menu: Copy iPhone Key, then paste it in Macs." }
+        return "\(host.name) asks \u{201C}Allow this iPhone?\u{201D} on its screen, once. Then Terminal and Files never ask for a password; Screen asks for it the first time."
+    }
+
+    /// Knocks on the ports as typed, so the rows say whether Remote Login and Screen Sharing answer there: once on
+    /// opening, and again a moment after a port is changed.
+    private func look() async {
+        let address = host.address, sshPort = ports.sshPort, screenPort = ports.screenPort
+        if reach != .checking { try? await Task.sleep(for: .milliseconds(400)) }
+        guard !Task.isCancelled else { return }
+        async let ssh = knock(address, port: sshPort)
+        async let screen = knock(address, port: screenPort)
+        let (door, view) = await (ssh, screen)
+        guard !Task.isCancelled else { return }
+        switch door {
+        case .open: reach = .answers(screen: view == .open)
+        case .refused: reach = .off
+        case .silent: reach = .silent
+        }
+    }
+
+    /// Asks the helper to let this iPhone's key in, then follows its status until the key is among those let in, the
+    /// question goes unanswered or is refused, or two minutes pass.
+    private func ask() {
+        guard let line = PhoneKey.publicKey, let key = door.key, let mine else { return }
+        step = .asking
+        asking = Task {
+            guard await command(door.machine, "remote/allow", key: key, headers: ["X-Fleet-SSH-Key": line], timeout: 10) else {
+                step = .refused("\(host.name) did not take the request. Try again in a moment.")
+                return
+            }
+            let until = Date().addingTimeInterval(130)
+            while Date() < until {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                guard case .status(let status) = await fetch(door.machine), let now = status.remoteLogin else { continue }
+                login = now
+                locked = status.locked == true
+                if now.allowed?.contains(mine) == true {
+                    step = .ready
+                    return
+                }
+                if now.asking != mine {
+                    step = .refused("Not let in: \(host.name) said no, or nobody answered there.")
+                    return
+                }
+            }
+            step = .refused("Nobody answered on \(host.name) in 2 minutes.")
+        }
+    }
+
+    private func finish() {
+        ports.user = login.user
+        Logins.save(ports, for: host.address)
+        Logins.lastUser = login.user
+        saved()
+        dismiss()
+    }
+}
+
+/// One line of the setting up: done (a green check), missing (an orange mark) or waiting (a spinner), what it is, and
+/// what it means.
+private struct SetUpRow: View {
+    enum Mark { case done, missing, waiting }
+    var state: Mark
+    var title: String
+    var detail: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                switch state {
+                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                case .missing: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                case .waiting: ProgressView()
+                }
+            }
+            .font(.title3)
+            .frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A port, typed as a number. Its number is selected when the field is tapped, so what is typed replaces it.
 private struct PortField: View {
     var title: String
@@ -442,6 +705,12 @@ func openSSH(to address: String, name: String, ask: @escaping @MainActor @Sendab
     let port = login.sshPort
     let check: HostKeyCheck = { @MainActor hostKey in
         let shown = String(openSSHPublicKey: hostKey)
+        // One the Mac's own helper names is the Mac's: kept without a question, in place of one kept before, which a Mac
+        // set up again no longer shows.
+        if Vouched.keys[address]?.contains(shown) == true {
+            if KnownHosts.key(for: address, port: port) != shown { KnownHosts.trust(shown, for: address, port: port) }
+            return nil
+        }
         if let trusted = KnownHosts.key(for: address, port: port) {
             return trusted == shown ? nil : .changedKey(fingerprint(shown))
         }

@@ -17,6 +17,7 @@ struct ScreenPage: View {
     @State private var connected = false
     @State private var failure: String?
     @State private var attempt = 0
+    @State private var needsPassword = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -36,7 +37,15 @@ struct ScreenPage: View {
                               beside: { _ in ScreenBar(controls: controls, keyboard: keyboard) { dismiss() } })
                 .ignoresSafeArea()
                 if connected && failure == nil { TrackpadHint(session: session, controls: controls, keyboard: keyboard, size: proxy.size) }
-                if !connected || failure != nil {
+                if needsPassword {
+                    ScreenPassword(name: name, user: Logins.load(mac)?.user ?? "", close: { dismiss() }) { password in
+                        guard var login = Logins.load(mac) else { return }
+                        login.password = password
+                        Logins.save(login, for: mac)
+                        needsPassword = false
+                        connect()
+                    }
+                } else if !connected || failure != nil {
                     ScreenState(name: name, failure: failure, retry: connect, close: { dismiss() })
                 }
             }
@@ -73,9 +82,8 @@ struct ScreenPage: View {
 
     private func open() async {
         guard let login = Logins.load(mac) else { return failure = RemoteError.rejected.errorDescription }
-        guard !login.password.isEmpty else {
-            return failure = "Screen Sharing signs in with the Mac's password, which is not saved for \(name). Add it in Sign-In Details: a long press on Screen."
-        }
+        // A Mac set up with its helper has no password saved: Terminal and Files need none. Screen Sharing does.
+        guard !login.password.isEmpty else { return needsPassword = true }
         do {
             try await session.connect(credentials: VNCCredentials(host: mac, port: UInt16(clamping: login.screenPort),
                                                                   password: login.password, username: login.user))
@@ -195,6 +203,41 @@ private struct ScreenState: View {
         .padding(28)
         .frame(maxWidth: 420)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// The Mac's password, asked the first time Screen opens on a Mac set up without one, since Screen Sharing always signs in
+/// with it. Kept with the rest of the sign-in, in this iPhone's Keychain.
+private struct ScreenPassword: View {
+    var name: String
+    var user: String
+    var close: () -> Void
+    var signIn: (String) -> Void
+    @State private var password = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "lock.display").font(.largeTitle).foregroundStyle(.secondary)
+            Text("Screen Sharing signs in with the password of \(user) on \(name).").multilineTextAlignment(.center)
+            SecureField("Password", text: $password)
+                .textContentType(.password)
+                .focused($typing)
+                .submitLabel(.go)
+                .onSubmit { if !password.isEmpty { signIn(password) } }
+                .padding(12)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityIdentifier("screen-password")
+            Text("Kept in this iPhone's Keychain with the rest of the sign-in.").font(.footnote).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button("Cancel", action: close).buttonStyle(.bordered)
+                Button("Sign In") { signIn(password) }.buttonStyle(.borderedProminent).disabled(password.isEmpty)
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: 420)
+        .environment(\.colorScheme, .dark)
+        .onAppear { typing = true }
     }
 }
 

@@ -284,6 +284,112 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
+    /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4796 that names the stand-in sshd's host key
+    /// and its authorized_keys and answers "Allow this iPhone?" itself (`--allow-answer yes`), with a scratch key:
+    /// no password typed for Terminal, no question about the Mac's identity, and the password asked by Screen alone.
+    func testRemoteSetup() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let stand = environment["FLEET_REMOTE"], let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let allowed = dir.appendingPathComponent("authorized_keys")
+        try "".write(to: allowed, atomically: true, encoding: .utf8)       // this iPhone not let in yet
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796"]
+        app.launch()
+
+        // The scratch helper's key, in place of any kept from an earlier run.
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(helperKey)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+        // The card takes the name the helper gives, this Mac's.
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796 and take the key")
+        let name = String(power.identifier.dropFirst("power ".count))
+
+        app.buttons[name].tap()
+        let terminal = app.buttons["remote-terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        sleep(2)        // the page's own ask of the helper
+        terminal.tap()
+        let setUp = app.navigationBars["Set Up \(name)"]
+        if !setUp.waitForExistence(timeout: 5) {
+            // Signed in by an earlier run, which the simulator's Keychain keeps: forget the stand-in's identity, so that
+            // it is the helper's word that is taken for it, and sign out.
+            if app.navigationBars["Sign In to \(name)"].exists { app.navigationBars.buttons["Cancel"].tap() } else { app.navigationBars.buttons.firstMatch.tap() }
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            terminal.press(forDuration: 1.2)
+            app.buttons["Sign-In Details…"].tap()
+            XCTAssertTrue(app.navigationBars["Sign In to \(name)"].waitForExistence(timeout: 5))
+            let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
+            for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
+            if forget.exists { forget.tap() }
+            out.tap()
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            sleep(1)
+            terminal.tap()
+            XCTAssertTrue(setUp.waitForExistence(timeout: 5), "a Mac whose helper answers sets up with it")
+        }
+        XCTAssertTrue(app.staticTexts["Account"].exists, "the sheet must name the account")
+        for (field, port) in [("ssh-port", "2222"), ("screen-port", "5959")] {
+            let input = app.textFields[field]
+            for _ in 0..<4 where !input.isHittable { app.swipeUp() }
+            input.tap()
+            sleep(1)
+            input.typeText(port)          // over the number, which the tap selects
+            XCTAssertEqual(input.value as? String, port)
+        }
+        app.buttons["keyboard-done"].tap()     // the number pad away
+        // Back to the top, which the fields scrolled away: a short drag on a list not at its top scrolls it, and does
+        // not close the sheet.
+        let list = app.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
+        XCTAssertTrue(setUp.waitForExistence(timeout: 2), "the drag must not close the sheet")
+        sleep(2)            // the rows follow the ports
+        XCTAssertTrue(app.buttons["setup-allow"].isHittable)
+        keep("set up")
+        app.buttons["setup-allow"].tap()
+        let done = app.buttons["setup-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20), "the helper must let this iPhone in")
+        let lines = (try? String(contentsOf: allowed, encoding: .utf8)) ?? ""
+        XCTAssertTrue(lines.contains(" Fleet on iPhone, allowed "), "the key must be in the stand-in's authorized_keys: \(lines)")
+        sleep(1)
+        keep("set up allowed")
+        done.tap()
+
+        // Terminal opens at once: the key signs in, and the identity the helper named is taken without a question.
+        let typed = dir.appendingPathComponent("typed.txt")
+        try? FileManager.default.removeItem(at: typed)
+        sleep(3)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "no question about the Mac's identity")
+        app.typeText("echo fleet-$((6*7)) > \(typed.path)\n")
+        XCTAssertTrue(wait(for: typed) { (try? String(contentsOf: $0, encoding: .utf8)) == "fleet-42\n" }, "the command typed must have run")
+        keep("set up terminal")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Screen asks for the Mac's password, once.
+        let log = dir.appendingPathComponent("screen.log")
+        try? FileManager.default.removeItem(at: log)
+        app.buttons["remote-screen"].tap()
+        let password = app.secureTextFields["screen-password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 10), "Screen must ask for the password the setting up did not")
+        sleep(1)
+        keep("screen password")
+        password.typeText("stand-in\n")
+        XCTAssertTrue(wait(for: log) { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").contains("update whole") }, "the screen must be asked for")
+        sleep(3)
+        keep("set up screen")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
+    }
+
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.
     private func wait(for url: URL, _ test: (URL) -> Bool) -> Bool {
         for _ in 0..<30 {

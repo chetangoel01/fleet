@@ -74,8 +74,12 @@ struct Saved: Codable, Hashable, Identifiable {
     /// so there the address (100.x, as the Tailscale app shows it) is the one that works. Shown by its name.
     var machine: Machine {
         let shown = title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." }))
-        return Machine(name: shown, url: URL(string: "http://\(name):4791/status")!, sleeps: !alwaysOn, server: alwaysOn)
+        return Machine(name: shown, url: URL(string: "http://\(name):\(Self.helperPort)/status")!, sleeps: !alwaysOn, server: alwaysOn)
     }
+
+    /// The port the helpers are asked on: 4791, where Tailscale forwards. A UI test with a scratch helper on the Mac's
+    /// loopback passes another as `-helperPort` (see iOSUITests/remote-test-servers.sh).
+    static let helperPort = UserDefaults.standard.integer(forKey: "helperPort") > 0 ? UserDefaults.standard.integer(forKey: "helperPort") : 4791
 
     static func isAddress(_ name: String) -> Bool { name.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) != nil }
 

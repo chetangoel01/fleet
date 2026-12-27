@@ -34,6 +34,14 @@ var wakePort: UInt16 = 9                            // "discard", where wake pac
 /// bundle ID is the notice's object), and when that logout is cancelled. `--logout-notices` puts a prefix of the
 /// check's own in place of `com.apple`, so the check never sends Apple's own notices.
 var logoutNotices = "com.apple"
+/// The list of keys sshd lets into this account: an iPhone's key goes there once the person at this Mac allows it.
+/// `--authorized-keys` names another file, for the check.
+var authorizedKeysFile = NSHomeDirectory() + "/.ssh/authorized_keys"
+/// Where sshd keeps this Mac's SSH identity, whose public halves the status gives. `--host-keys` names another folder, for the check.
+var hostKeyFolder = "/etc/ssh"
+/// The answer to "Allow this iPhone?" that `--allow-answer yes` or `no` gives in place of the person at this Mac, for
+/// the check. Nil, as launchd starts the helper, asks on this Mac's screen.
+var allowAnswer: Bool?
 var once = false
 var waking: String?
 var picturing = false
@@ -56,6 +64,9 @@ while let argument = arguments.next() {
     case "--links-file": linksFile = arguments.next() ?? linksFile
     case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
     case "--logout-notices": logoutNotices = arguments.next() ?? logoutNotices
+    case "--authorized-keys": authorizedKeysFile = arguments.next() ?? authorizedKeysFile
+    case "--host-keys": hostKeyFolder = arguments.next() ?? hostKeyFolder
+    case "--allow-answer": allowAnswer = arguments.next() == "yes"
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -977,6 +988,123 @@ func wakeCommand(_ target: String) -> (() -> Bool)? {
     return { wake(address) == nil }
 }
 
+// MARK: Remote Login
+
+/// The key types an iPhone's own SSH key can be: P-256, as the Secure Enclave makes it, or Ed25519 where there is none.
+/// Each with the length of its public half: 51 and 104 bytes.
+let phoneKeyTypes = ["ssh-ed25519": 51, "ecdsa-sha2-nistp256": 104]
+
+/// The public key in a line of authorized_keys or a .pub file, as its type and its base64, without any options before it
+/// or the comment after it; nil for a line that holds none.
+func publicKey(in line: String) -> (type: String, blob: String)? {
+    let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+    guard let at = fields.firstIndex(where: { $0.hasPrefix("ssh-") || $0.hasPrefix("ecdsa-sha2-") || $0.hasPrefix("sk-") }),
+          at + 1 < fields.count else { return nil }
+    return (fields[at], fields[at + 1])
+}
+
+/// An iPhone's key as its request gives it: "type base64", a type Fleet on iPhone makes, and base64 that is a key of
+/// that type and length. Nothing more: a line of authorized_keys can begin with options (a forced command, a tunnel, an
+/// agent), and none may come from a request.
+func phoneKey(_ given: String) -> (type: String, blob: String)? {
+    let fields = given.split(separator: " ").map(String.init)
+    guard fields.count == 2, let length = phoneKeyTypes[fields[0]],
+          fields[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }),
+          let blob = Data(base64Encoded: fields[1]), blob.count == length else { return nil }
+    let named = blob.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+    guard String(decoding: blob.dropFirst(4).prefix(named), as: UTF8.self) == fields[0] else { return nil }
+    return (fields[0], fields[1])
+}
+
+/// The marks (see `mark`) of the keys the account lets in, so an iPhone can tell whether its own is one of them.
+func allowedMarks() -> [String] {
+    guard let text = try? String(contentsOfFile: authorizedKeysFile, encoding: .utf8) else { return [] }
+    return text.split(whereSeparator: \.isNewline).compactMap { line in
+        line.hasPrefix("#") ? nil : publicKey(in: String(line)).map { mark($0.blob) }
+    }
+}
+
+/// This Mac's SSH identity, the public halves of sshd's host keys as "type base64": what it shows an iPhone that
+/// connects, so the iPhone can check it without asking the person.
+func hostKeys() -> [String] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: hostKeyFolder)) ?? []
+    return names.filter { $0.hasPrefix("ssh_host_") && $0.hasSuffix("_key.pub") }.sorted().compactMap { name in
+        (try? String(contentsOfFile: hostKeyFolder + "/" + name, encoding: .utf8)).flatMap { publicKey(in: $0) }.map { "\($0.type) \($0.blob)" }
+    }
+}
+
+/// The mark of the iPhone key that "Allow this iPhone?" is on this Mac's screen for, or nil. On the work queue.
+var askingFor: String?
+
+/// What an iPhone setting up Terminal and Files needs: the account the helper runs as, which an allowed key signs in to;
+/// this Mac's SSH identity; the marks of the keys the account lets in; and the key being asked about, if one is.
+func remoteLogin() -> [String: Any] {
+    var result: [String: Any] = ["user": NSUserName(), "allowed": allowedMarks()]
+    let keys = hostKeys()
+    if !keys.isEmpty { result["host_keys"] = keys }
+    if let askingFor { result["asking"] = askingFor }
+    return result
+}
+
+/// Asks the person at this Mac whether to let an iPhone's key in, in an alert of the system's own, as its permission
+/// questions are, which goes unanswered after 2 minutes. Don't Allow is the default button, so Return alone lets nothing
+/// in. Behind a locked screen the alert waits there, and the status says the screen is locked.
+func askToAllow() -> Bool {
+    if let allowAnswer { return allowAnswer }
+    var response: CFOptionFlags = 0
+    let message = "An iPhone with Fleet asks to sign in to the account \u{201C}\(NSUserName())\u{201D} on this Mac over SSH, for Terminal "
+        + "and Files. Allow it only if you asked for this on your iPhone just now. Its key goes into ~/.ssh/authorized_keys; "
+        + "take that line out to undo."
+    let shown = CFUserNotificationDisplayAlert(120, kCFUserNotificationCautionAlertLevel, nil, nil, nil, "Allow this iPhone?" as CFString,
+                                               message as CFString, "Don\u{2019}t Allow" as CFString, "Allow" as CFString, nil, &response)
+    return shown == 0 && response & 0x3 == CFOptionFlags(kCFUserNotificationAlternateResponse)
+}
+
+/// Adds a key to the account's authorized_keys as a line of its own, after the lines there, which stay as they are. The
+/// file and its folder are made when missing, readable by the account alone, as sshd wants them.
+func allowKey(_ key: (type: String, blob: String)) -> Bool {
+    let folder = (authorizedKeysFile as NSString).deletingLastPathComponent
+    if !FileManager.default.fileExists(atPath: folder) {
+        guard (try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])) != nil else { return false }
+    }
+    let before = FileManager.default.contents(atPath: authorizedKeysFile) ?? Data()
+    let day = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+    var line = Data("\(key.type) \(key.blob) Fleet on iPhone, allowed \(day)\n".utf8)
+    if let last = before.last, last != UInt8(ascii: "\n") { line.insert(UInt8(ascii: "\n"), at: 0) }
+    let file = open(authorizedKeysFile, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+    guard file >= 0 else { return false }
+    defer { close(file) }
+    return line.withUnsafeBytes { write(file, $0.baseAddress, $0.count) } == line.count
+}
+
+/// "/remote/allow", with an iPhone's key in its X-Fleet-SSH-Key header, as the work to do, or nil when the command is
+/// not that or the key is not one an iPhone of Fleet's makes. The work asks "Allow this iPhone?" on this Mac's screen and
+/// does not wait for the answer, which can take minutes: it says the question is up, or that the key is let in already.
+/// The status says what came of it: the key's mark among `allowed`, or not, once `asking` has gone. One question at a
+/// time: a second key while one is up is refused.
+func allowCommand(_ target: String, _ lines: [String]) -> (() -> Bool)? {
+    let name = "x-fleet-ssh-key:"
+    guard target == "/remote/allow", let header = lines.dropFirst().first(where: { $0.lowercased().hasPrefix(name) }),
+          let key = phoneKey(header.dropFirst(name.count).trimmingCharacters(in: .whitespaces)) else { return nil }
+    return {
+        let marked = mark(key.blob)
+        if allowedMarks().contains(marked) { return true }
+        var asking: String?
+        work.sync {
+            if askingFor == nil { askingFor = marked }
+            asking = askingFor
+        }
+        guard asking == marked else { return false }
+        Thread {
+            let allowed = askToAllow() && allowKey(key)
+            FileHandle.standardError.write(Data("fleetd: an iPhone's SSH key \(marked) \(allowed ? "allowed" : "not allowed")\n".utf8))
+            work.async { askingFor = nil; lastSnapshot = nil }
+        }.start()
+        return true
+    }
+}
+
 /// The installer of the fan controller Fleet.app carries, when running it would change something:
 /// Cooler is not installed and could run this Mac's fans, or the installed copy is another version.
 func carriedInstaller(beside folder: String) -> String? {
@@ -1583,6 +1711,7 @@ func status() -> [String: Any] {
     }
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
+    result["remote_login"] = remoteLogin()
     if screenLocked() { result["locked"] = true }
     if let app = stoppedBy.value { result["restart_stopped_by"] = app }
     let wakes = wakeable().keys.sorted()
@@ -1731,7 +1860,8 @@ func respond(_ connection: NWConnection, _ lines: [String]) {
     } else if let command, awakeCommand(command) {
         answer("200 OK")
     } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
-                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command) {
+                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command)
+                ?? allowCommand(command, lines) {
         // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
         DispatchQueue.global(qos: .utility).async {
             let did = job()

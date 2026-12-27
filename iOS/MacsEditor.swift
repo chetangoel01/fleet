@@ -81,7 +81,7 @@ struct MacsEditor: View {
                 } header: {
                     Text("Key")
                 } footer: {
-                    Text("Sleep, container and fan commands need it. Copy it on a Mac, from Fleet's menu: Copy iPhone Key.")
+                    Text("Sleep, container and fan commands, and setting up Terminal and Files, need it. Copy it on a Mac, from Fleet's menu: Copy iPhone Key.")
                 }
                 Section {
                     LabeledContent("Version", value: Self.version)
