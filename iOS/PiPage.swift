@@ -208,7 +208,7 @@ struct PiPage: View {
                     }
                     .frame(maxWidth: .infinity)
 
-                    if let host { RemoteBar(host: host, route: remote) }
+                    if let host { RemoteActions(host: host, route: remote) }
 
                     Group {
                         Panel { ForEach(Array(piReadings(pi).enumerated()), id: \.offset) { Line($1) } }

@@ -1,6 +1,8 @@
 // A Mac's screen, to see and to work: rootshell-vnc speaks Apple's Screen Sharing, signs in with the Mac's account, and
-// gives the touch, trackpad and keyboard controls and the menu (bottom right) that hold the rest. It fills the iPhone,
-// which can be turned for the width. Close Connection in that menu, or Done, brings back the Mac's page.
+// draws the screen as wide as the iPhone. A glass bar along the bottom keeps the keyboard, Touch or Trackpad, the Mac's
+// commands (⌘) and Done in reach, with the library's menu at its end for the rest. In Trackpad, the default, a finger
+// anywhere moves the pointer as on a laptop's trackpad, so in portrait the space under the screen is the trackpad. The
+// iPhone can be turned for the width. Done, or Close Connection in the menu, brings back the Mac's page.
 
 import rootshellVNC
 import SwiftUI
@@ -10,21 +12,33 @@ struct ScreenPage: View {
     var name: String
     @Environment(\.dismiss) private var dismiss
     @State private var session = VNCSession(configuration: ScreenQuality.current.configuration)
+    @State private var controls = VNCDesktopControls()
+    @State private var keyboard = VNCKeyboardCapture()
     @State private var connected = false
     @State private var failure: String?
     @State private var attempt = 0
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            RemoteDesktopView(session: session, isFullScreen: true, hudMenuExtras: VNCHUDMenuExtras(display: {
-                Picker("Quality", selection: Binding(get: { ScreenQuality.current }, set: { change($0) })) {
-                    ForEach(ScreenQuality.allCases) { Text($0.title).tag($0) }
+        GeometryReader { proxy in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                RemoteDesktopView(session: session, keyboardCapture: keyboard, isFullScreen: true,
+                                  initialPointerMode: ScreenPointer.current,
+                                  hudMenuExtras: VNCHUDMenuExtras(display: {
+                    Picker("Quality", selection: Binding(get: { ScreenQuality.current }, set: { change($0) })) {
+                        ForEach(ScreenQuality.allCases) { Text($0.title).tag($0) }
+                    }
+                }))
+                .desktopControls(controls)
+                .hudAccessory(docksToBottom: true, providesKeyboardButton: true,
+                              buttonStyle: { _ in VNCHUDButtonStyle(size: CGSize(width: 44, height: 44), symbolPointSize: 17) },
+                              behind: { width in Color.clear.frame(width: width, height: 1) },
+                              beside: { _ in ScreenBar(controls: controls, keyboard: keyboard) { dismiss() } })
+                .ignoresSafeArea()
+                if connected && failure == nil { TrackpadHint(session: session, controls: controls, keyboard: keyboard, size: proxy.size) }
+                if !connected || failure != nil {
+                    ScreenState(name: name, failure: failure, retry: connect, close: { dismiss() })
                 }
-            }))
-            .ignoresSafeArea()
-            if !connected || failure != nil {
-                ScreenState(name: name, failure: failure, retry: connect, close: { dismiss() })
             }
         }
         .task(id: attempt) { await open() }
@@ -42,6 +56,7 @@ struct ScreenPage: View {
                 break
             }
         }
+        .onChange(of: controls.pointerMode) { _, mode in ScreenPointer.current = mode }
         .onAppear { Turning.allow(true) }
         .onDisappear {
             session.disconnect()
@@ -76,6 +91,81 @@ struct ScreenPage: View {
             session = VNCSession(configuration: quality.configuration)
             connected = false
             connect()
+        }
+    }
+}
+
+/// The bar along the bottom, on the library's glass beside its menu: the keyboard, Touch or Trackpad, the Mac's
+/// commands, and Done.
+private struct ScreenBar: View {
+    var controls: VNCDesktopControls
+    var keyboard: VNCKeyboardCapture
+    var done: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { keyboard.softwareKeyboardRequested.toggle() } label: {
+                Image(systemName: keyboard.softwareKeyboardRequested ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 17)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(keyboard.softwareKeyboardRequested ? "Hide Keyboard" : "Show Keyboard")
+            Picker("Pointer", selection: Binding(get: { controls.pointerMode }, set: { controls.setPointerMode($0) })) {
+                Text("Touch").tag(RemotePointerMode.direct)
+                Text("Trackpad").tag(RemotePointerMode.trackpad)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 148)
+            .accessibilityIdentifier("pointer")
+            VNCRemoteCommandsMenu(controls: controls)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 17))
+                .frame(width: 44, height: 44)
+            Spacer(minLength: 2)
+            Button("Done", action: done)
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .tint(.accentColor)
+        }
+        .padding(.leading, 4)
+        .tint(.white)
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// In portrait, under the Mac's screen: what a finger does there. Words only; the touches go to the screen's view, which
+/// takes them anywhere on the page.
+private struct TrackpadHint: View {
+    var session: VNCSession
+    var controls: VNCDesktopControls
+    var keyboard: VNCKeyboardCapture
+    var size: CGSize
+
+    var body: some View {
+        let width = CGFloat(session.framebufferWidth), height = CGFloat(session.framebufferHeight)
+        // The screen as wide as the page, in the middle of what the bar along the bottom leaves.
+        let picture = width > 0 ? size.width * height / width : 0
+        let below = (size.height - 60) / 2 + picture / 2 + 18
+        let room = size.height - 74 - below
+        if size.width < size.height, picture > 0, room > 90, !keyboard.softwareKeyboardRequested {
+            VStack(spacing: 6) {
+                Image(systemName: controls.pointerMode == .trackpad ? "rectangle.and.hand.point.up.left" : "hand.point.up.left")
+                    .font(.title2)
+                Text(controls.pointerMode == .trackpad ? "Trackpad" : "Touch").font(.subheadline.weight(.semibold))
+                Text(controls.pointerMode == .trackpad
+                     ? "Drag anywhere to move the pointer, tap to click, two fingers to scroll."
+                     : "Tap on the screen where you want to click.")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.white.opacity(0.45))
+            .padding(20)
+            .frame(width: size.width - 32, height: room)
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.12)))
+            .position(x: size.width / 2, y: below + room / 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -133,5 +223,14 @@ enum ScreenQuality: String, CaseIterable, Identifiable {
         VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
                          enableRemoteAudio: false,
                          reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0))
+    }
+}
+
+/// Touch or Trackpad, as last chosen: Trackpad at first, which works the same whether the finger is on the Mac's screen
+/// or under it.
+enum ScreenPointer {
+    static var current: RemotePointerMode {
+        get { UserDefaults.standard.string(forKey: "screenPointer").flatMap(RemotePointerMode.init) ?? .trackpad }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "screenPointer") }
     }
 }

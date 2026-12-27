@@ -145,6 +145,59 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     }
 }
 
+extension SSHConnection {
+    /// Runs `command` on the Mac, as `ssh mac command` does, and returns what it printed; what it printed as errors is left
+    /// out. Given up on after five seconds.
+    func run(_ command: String) async throws -> String {
+        let printed = Printed()
+        let channel = try await session { RunHandler(printed: printed) }
+        _ = channel.eventLoop.scheduleTask(in: .seconds(5)) { channel.close(promise: nil) }
+        try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
+        try? await channel.closeFuture.get()
+        return printed.text
+    }
+}
+
+/// What a command printed, gathered on the network thread and read once it is over.
+private nonisolated final class Printed: @unchecked Sendable {
+    private var bytes: [UInt8] = []
+    private let lock = NSLock()
+
+    func add(_ more: some Sequence<UInt8>) {
+        lock.lock()
+        bytes.append(contentsOf: more)
+        lock.unlock()
+    }
+
+    var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+private nonisolated final class RunHandler: ChannelInboundHandler, @unchecked Sendable {
+    typealias InboundIn = SSHChannelData
+    private let printed: Printed
+
+    init(printed: Printed) { self.printed = printed }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let data = unwrapInboundIn(data)
+        guard data.type == .channel, case .byteBuffer(let buffer) = data.data else { return }
+        printed.add(buffer.readableBytesView)
+    }
+
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let event = event as? ChannelEvent, event == .inputClosed { context.close(promise: nil) }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        context.close(promise: nil)
+    }
+}
+
 /// Offers this iPhone's key first, where the Mac takes keys, then the password, where it takes passwords. Once both
 /// have been turned down the sign-in fails with `.rejected`, which closes the connection.
 private nonisolated final class Authenticator: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
@@ -216,9 +269,10 @@ nonisolated final class Shell: @unchecked Sendable {
 
     private init(channel: Channel) { self.channel = channel }
 
-    /// Opens a login shell in a terminal `columns` wide and `rows` high. `output` gets what it prints, on a network thread;
-    /// `ended` is called once when it is over, with its exit status where the Mac gave one.
-    static func open(on connection: SSHConnection, columns: Int, rows: Int,
+    /// Opens a login shell in a terminal `columns` wide and `rows` high, or `command` in it where one is given. `output`
+    /// gets what it prints, on a network thread; `ended` is called once when it is over, with its exit status where the Mac
+    /// gave one.
+    static func open(on connection: SSHConnection, columns: Int, rows: Int, command: String? = nil,
                      output: @escaping @Sendable ([UInt8]) -> Void, ended: @escaping @Sendable (Int?) -> Void) async throws -> Shell {
         let channel = try await connection.session { ShellHandler(output: output, ended: ended) }
         // xterm-256color, as Terminal.app says: what the Mac's programs know best. The language, so zsh takes UTF-8;
@@ -227,7 +281,11 @@ nonisolated final class Shell: @unchecked Sendable {
             wantReply: true, term: "xterm-256color", terminalCharacterWidth: columns, terminalRowHeight: rows,
             terminalPixelWidth: 0, terminalPixelHeight: 0, terminalModes: SSHTerminalModes([:]))).get()
         try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.EnvironmentRequest(wantReply: false, name: "LANG", value: "en_US.UTF-8")).get()
-        try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: true)).get()
+        if let command {
+            try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
+        } else {
+            try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ShellRequest(wantReply: true)).get()
+        }
         return Shell(channel: channel)
     }
 

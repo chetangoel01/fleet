@@ -1,4 +1,5 @@
-// A Mac's files, from its home folder down: folders first, then files, each with its size and when it changed. A file
+// A Mac's files, from its home folder down, with the path to the folder showing across the top, each folder in it a tap
+// away: folders first, then files, by name, date or size, each with its size and when it changed. A file
 // opens in Quick Look, which previews text, code, pictures, PDFs and films, and shares or saves it from there; Save to
 // Files puts it where the iPhone's Files app chooses. Files from the iPhone upload into the folder showing. Rename,
 // Copy Path and Delete are a long press away.
@@ -26,7 +27,7 @@ struct FilesPage: View {
                     Button("Try Again") { Task { await model.open(mac: mac, name: name) } }.buttonStyle(.bordered)
                 }
             case .ready(let home):
-                FolderView(model: model, path: home, title: name)
+                FolderView(model: model, path: home, title: "Home")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -43,6 +44,10 @@ private struct FolderView: View {
     var model: FilesModel
     var path: String
     var title: String
+    /// The folders below which this one was opened, each with the way back to it: the dismissal of the folder opened from it.
+    var back: [String: DismissAction] = [:]
+    var parent: String?
+    @Environment(\.dismiss) private var dismiss
     @State private var files: [RemoteFile]?
     @State private var failure: String?
     @State private var preview: URL?
@@ -69,22 +74,33 @@ private struct FolderView: View {
 
     private struct Going: Identifiable, Hashable { var path: String; var id: String { path } }
 
+    /// The folders this one can go back to by closing pages, rather than opening one more.
+    private var reachable: [String: DismissAction] {
+        var reachable = back
+        if let parent { reachable[parent] = dismiss }
+        return reachable
+    }
+
     var body: some View {
-        let shown = (files ?? []).filter { model.showHidden || !$0.name.hasPrefix(".") }
-            .sorted { $0.folder != $1.folder ? $0.folder : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let shown = model.sort.order((files ?? []).filter { model.showHidden || !$0.name.hasPrefix(".") })
         List {
-            ForEach(shown) { file in
-                Group {
-                    if file.folder {
-                        NavigationLink { FolderView(model: model, path: file.path, title: file.name) } label: { FileRow(file: file) }
-                    } else {
-                        Button { open(file) } label: { FileRow(file: file) }.tint(.primary)
+            Section {
+                ForEach(shown) { file in
+                    Group {
+                        if file.folder {
+                            NavigationLink { FolderView(model: model, path: file.path, title: file.name, back: reachable, parent: path) } label: { FileRow(file: file) }
+                        } else {
+                            Button { open(file) } label: { FileRow(file: file) }.tint(.primary)
+                        }
                     }
+                    .contextMenu { menu(for: file) }
+                    .swipeActions { Button("Delete", systemImage: "trash") { deleting = file }.tint(.red) }
                 }
-                .contextMenu { menu(for: file) }
-                .swipeActions { Button("Delete", systemImage: "trash") { deleting = file }.tint(.red) }
+            } header: {
+                if files != nil && !shown.isEmpty { SortHeader(count: shown.count, sort: Bindable(model).sort) }
             }
         }
+        .safeAreaBar(edge: .top, spacing: 0) { PathBar(path: path, home: model.home) { go(to: $0) } }
         .overlay {
             if let failure {
                 ContentUnavailableView {
@@ -103,6 +119,7 @@ private struct FolderView: View {
         .refreshable { await load() }
         .task { if files == nil { await load() } }
         .navigationTitle(title)
+        .navigationSubtitle(model.macName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -131,7 +148,7 @@ private struct FolderView: View {
         }
         .quickLookPreview($preview)
         .fileMover(isPresented: Binding(get: { saving != nil }, set: { if !$0 { saving = nil } }), file: saving) { _ in saving = nil }
-        .navigationDestination(item: $going) { FolderView(model: model, path: $0.path, title: ($0.path as NSString).lastPathComponent) }
+        .navigationDestination(item: $going) { FolderView(model: model, path: $0.path, title: folderTitle($0.path), back: reachable, parent: path) }
         .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField(goingTo ? "/Users/…" : "Name", text: $typed)
                 .textInputAutocapitalization(.never)
@@ -150,6 +167,15 @@ private struct FolderView: View {
         } message: { file in
             Text("It is deleted on the Mac at once, not moved to its Trash.")
         }
+    }
+
+    /// A folder in the path across the top: back to it where it was opened on the way here, else opened.
+    private func go(to folder: String) {
+        if let back = reachable[folder] { back() } else { going = Going(path: folder) }
+    }
+
+    private func folderTitle(_ folder: String) -> String {
+        folder == model.home ? "Home" : folder == "/" ? "/" : (folder as NSString).lastPathComponent
     }
 
     @ViewBuilder private func menu(for file: RemoteFile) -> some View {
@@ -386,6 +412,8 @@ final class FilesModel {
     enum State { case connecting, ready(String), failed(String) }
     var state = State.connecting
     var showHidden = false
+    var sort = FileSort.current { didSet { FileSort.current = sort } }
+    var macName = ""
     var question: TrustQuestion?
     @ObservationIgnored private let line = FilesLine()
     @ObservationIgnored private var opened: (mac: String, name: String)?
@@ -397,6 +425,7 @@ final class FilesModel {
 
     func open(mac: String, name: String) async {
         opened = (mac, name)
+        macName = name
         line.close()
         state = .connecting
         do {
@@ -457,6 +486,140 @@ private nonisolated final class FilesLine: @unchecked Sendable {
             _client = nil
             connection = nil
             _closed = true
+        }
+    }
+}
+
+/// How a folder's files are put in order, folders first either way: by name, newest first, or largest first. Kept
+/// between visits.
+enum FileSort: String, CaseIterable, Identifiable {
+    case name, date, size
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .name: "Name"
+        case .date: "Date"
+        case .size: "Size"
+        }
+    }
+
+    static var current: FileSort {
+        get { UserDefaults.standard.string(forKey: "fileSort").flatMap(FileSort.init) ?? .name }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "fileSort") }
+    }
+
+    func order(_ files: [RemoteFile]) -> [RemoteFile] {
+        files.sorted { a, b in
+            if a.folder != b.folder { return a.folder }
+            let byName = a.name.localizedStandardCompare(b.name) == .orderedAscending
+            switch self {
+            case .name: return byName
+            case .date: return a.modified == b.modified ? byName : (a.modified ?? .distantPast) > (b.modified ?? .distantPast)
+            case .size: return a.folder || a.size == b.size ? byName : (a.size ?? 0) > (b.size ?? 0)
+            }
+        }
+    }
+}
+
+/// Over the list: how many there are, and the order, which a tap changes.
+private struct SortHeader: View {
+    var count: Int
+    @Binding var sort: FileSort
+
+    var body: some View {
+        HStack {
+            Text(count == 1 ? "1 item" : "\(count) items")
+            Spacer()
+            Menu {
+                Picker("Sort By", selection: $sort) {
+                    ForEach(FileSort.allCases) { Text($0.title).tag($0) }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(sort.title)
+                    Image(systemName: sort == .name ? "arrow.up" : "arrow.down").font(.caption2.weight(.bold))
+                }
+                .font(.footnote.weight(.semibold))
+            }
+            .accessibilityIdentifier("sort")
+        }
+        .textCase(nil)
+    }
+}
+
+/// The path to the folder showing, from the home folder (~) or the top of the disk (/): each folder in it a button, the
+/// one showing filled in. A deep path keeps its first folder and its last two; the ones between fold into a … menu.
+private struct PathBar: View {
+    var path: String
+    var home: String
+    var go: (String) -> Void
+
+    private struct Crumb: Identifiable {
+        var name: String
+        var path: String
+        var id: String { path }
+    }
+
+    private var crumbs: [Crumb] {
+        let underHome = path == home || path.hasPrefix(home + "/")
+        var crumbs = [underHome ? Crumb(name: "~", path: home) : Crumb(name: "/", path: "/")]
+        var at = underHome ? home : ""
+        let rest = underHome ? String(path.dropFirst(home.count)) : path
+        for name in rest.split(separator: "/") {
+            at += "/" + name
+            crumbs.append(Crumb(name: String(name), path: at))
+        }
+        return crumbs
+    }
+
+    var body: some View {
+        let crumbs = crumbs
+        let folded = crumbs.count > 4 ? Array(crumbs[1 ..< crumbs.count - 2]) : []
+        let shown = folded.isEmpty ? crumbs : [crumbs[0]] + crumbs.suffix(2)
+        HStack(spacing: 4) {
+            crumb(shown[0])
+            if !folded.isEmpty {
+                separator
+                Menu {
+                    ForEach(folded.reversed()) { crumb in Button(crumb.name, systemImage: "folder") { go(crumb.path) } }
+                } label: {
+                    Image(systemName: "ellipsis").frame(height: 18).padding(.horizontal, 11).padding(.vertical, 5)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                }
+                .accessibilityLabel("Folders Between")
+            }
+            ForEach(shown.dropFirst()) { crumb in
+                separator
+                self.crumb(crumb)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("path-bar")
+    }
+
+    private var separator: some View {
+        Image(systemName: "chevron.compact.right").font(.footnote).foregroundStyle(.tertiary)
+    }
+
+    @ViewBuilder private func crumb(_ crumb: Crumb) -> some View {
+        if crumb.path == path {
+            Text(crumb.name)
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .foregroundStyle(.white)
+                .background(.tint, in: Capsule())
+                .layoutPriority(1)
+        } else {
+            Button(crumb.name) { go(crumb.path) }
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                .accessibilityIdentifier("path-\(crumb.name)")
         }
     }
 }
