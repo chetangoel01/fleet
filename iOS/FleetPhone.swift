@@ -32,7 +32,7 @@ struct FleetPhone: App {
 }
 
 /// Takes this iPhone's token for notifications, which iOS hands to an app delegate alone, and lets a notification
-/// show while Fleet is open, which iOS otherwise drops.
+/// show while Fleet is open, which iOS otherwise drops. Says which way the screen may turn, which only it can.
 final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     var store: Store?
 
@@ -48,6 +48,11 @@ final class Notifications: NSObject, UIApplicationDelegate, UNUserNotificationCe
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+
+    /// Upright, but for a Mac's terminal or screen, which may turn for the width.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Turning.allowed ? .allButUpsideDown : .portrait
     }
 }
 
@@ -186,6 +191,9 @@ final class Store {
         (Self.watcherName(saved) ?? Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String)
             .flatMap { URL(string: "http://\($0):4791/") }
     }
+
+    /// Where the Pi's Terminal and Files reach it: the watcher's address.
+    var piAddress: String? { watcher?.host(percentEncoded: false) }
 
     /// The address of the Pi on the list: the entry an answer showed to be the watcher.
     private static func watcherName(_ saved: [Saved]) -> String? {
