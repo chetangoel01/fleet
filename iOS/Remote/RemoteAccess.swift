@@ -490,6 +490,12 @@ struct SetUp: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    // The number pad has no return key: this puts it away, back to the button.
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                            .accessibilityIdentifier("keyboard-done")
+                    }
                 }
                 .animation(.smooth(duration: 0.25), value: allowed)
                 .animation(.smooth(duration: 0.25), value: step)

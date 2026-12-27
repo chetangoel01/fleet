@@ -346,9 +346,9 @@ final class FleetPhoneUITests: XCTestCase {
             input.typeText(port)          // over the number, which the tap selects
             XCTAssertEqual(input.value as? String, port)
         }
-        app.swipeDown()     // the keyboard away
-        for _ in 0..<3 where !app.buttons["setup-allow"].isHittable { app.swipeDown() }
+        app.buttons["keyboard-done"].tap()     // the number pad away
         sleep(2)            // the rows follow the ports
+        XCTAssertTrue(app.buttons["setup-allow"].isHittable)
         keep("set up")
         app.buttons["setup-allow"].tap()
         let done = app.buttons["setup-done"]
