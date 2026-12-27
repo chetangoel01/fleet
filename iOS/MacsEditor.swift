@@ -43,8 +43,12 @@ struct MacsEditor: View {
                     }
                 }
                 Section {
+                    let tailnet = onTailnet
+                    ForEach(tailnet.devices, id: \.address) { device in
+                        TailnetRow(device: device) { add(device) }
+                    }
                     HStack {
-                        TextField("Tailscale address or name", text: $name)
+                        TextField(tailnet.devices.isEmpty ? "Tailscale address or name" : "Or type an address or name", text: $name)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
@@ -56,7 +60,12 @@ struct MacsEditor: View {
                 } header: {
                     Text("Add a Mac")
                 } footer: {
-                    Text("Its Tailscale address (100.…) or full name, as the Tailscale app shows it. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                    let from = onTailnet.from
+                    if from.isEmpty {
+                        Text("Its Tailscale address (100.…) or full name, as the Tailscale app shows it. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                    } else {
+                        Text("Your tailnet's Macs and Linux machines not added yet, as Tailscale on \(from.formatted(.list(type: .and))) lists them; each is added by its Tailscale address. A Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                    }
                 }
                 Section {
                     if store.key == nil {
@@ -109,9 +118,64 @@ struct MacsEditor: View {
         return [version, info["FleetCommit"] as? String].compactMap { $0 }.joined(separator: " · ")
     }()
 
+    /// The machines on the tailnet that are not added yet, as the helpers that answered list them, Macs first and those
+    /// online first among them, with the Macs whose helpers listed them. A machine counts as added by its address, its
+    /// tailnet name, or the name its helper gave.
+    private var onTailnet: (devices: [Status.TailnetDevice], from: [String]) {
+        var devices: [Status.TailnetDevice] = [], from: [String] = [], seen = Set<String>()
+        for mac in store.macs {
+            guard let listed = mac.status?.tailnet?.devices else { continue }
+            from.append(mac.machine.name)
+            for device in listed where seen.insert(device.address).inserted { devices.append(device) }
+        }
+        let added = store.saved.flatMap { saved in
+            [saved.name.lowercased(), String(saved.name.lowercased().prefix { $0 != "." }), saved.title?.lowercased()].compactMap { $0 }
+        }
+        let left = devices.filter { device in
+            ![device.address, device.dns?.lowercased(), device.name.lowercased()].contains { name in name.map { added.contains($0) } ?? false }
+        }
+        let order = { (device: Status.TailnetDevice) in (device.os == "macOS" ? 0 : 1, device.online ? 0 : 1, device.name.lowercased()) }
+        return (left.sorted { order($0) < order($1) }, from)
+    }
+
+    private func add(_ device: Status.TailnetDevice) {
+        withAnimation { store.saved.append(Saved(name: device.address, title: device.name)) }
+        Task { await store.refresh() }
+    }
+
     private func add(_ entered: String) {
         withAnimation { store.saved.append(Saved(name: entered)) }
         name = ""
         Task { await store.refresh() }
+    }
+}
+
+/// A machine on the tailnet that is not added yet: what it is, its name, whether it is online, and a tap to add it.
+private struct TailnetRow: View {
+    var device: Status.TailnetDevice
+    var add: () -> Void
+
+    var body: some View {
+        Button(action: add) {
+            HStack(spacing: 12) {
+                Image(systemName: device.os == "macOS" ? "laptopcomputer" : "cpu")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(device.name).foregroundStyle(.primary)
+                    Text("\(device.os == "macOS" ? "Mac" : "Linux") · \(device.online ? "online" : "offline")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.tint)
+            }
+            .opacity(device.online ? 1 : 0.6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add \(device.name), \(device.os == "macOS" ? "Mac" : "Linux"), \(device.online ? "online" : "offline")")
+        .accessibilityIdentifier("tailnet \(device.name)")
     }
 }

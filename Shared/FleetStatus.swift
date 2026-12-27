@@ -125,7 +125,10 @@ struct Status: Decodable {
         var install: String?        // the installer in that Mac's Fleet.app, when the controller is missing or another version
     }
     struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
-    struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]? }
+    struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]?; var devices: [TailnetDevice]? }
+    /// A Mac or Linux machine on the tailnet, online or not, as the helper's Tailscale lists it, from 0.4.9: what the
+    /// iPhone offers to add, by its address.
+    struct TailnetDevice: Decodable, Hashable { var name: String; var address: String; var os: String; var online: Bool; var dns: String? }
     /// What fleet-watch on the Pi holds for the iPhone's notifications: a mark of the iPhone it tells, and the Macs it
     /// watches for that iPhone, each as "name@host". From the watcher of 2026-12-23 on, whether they can go out: when its
     /// last round ended (one a minute), why that round failed, since when notifications have failed and why, the Macs it

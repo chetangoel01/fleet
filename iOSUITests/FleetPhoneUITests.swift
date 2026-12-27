@@ -390,6 +390,31 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
+    /// Adding a Mac from the tailnet's list, against the same scratch helper, whose Tailscale is a stand-in listing a
+    /// made-up tailnet: studio (a Mac, online), Air (a Mac, offline), raspberrypi (Linux) and an iPhone, which is left out.
+    func testTailnetList() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_HELPER_KEY"] != nil else { throw XCTSkip("FLEET_HELPER_KEY is not set") }
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796"]
+        app.launch()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'awake '")).firstMatch.waitForExistence(timeout: 20),
+                      "the scratch helper must answer on 127.0.0.1:4796")
+        app.buttons["Macs"].tap()
+        let studio = app.buttons["tailnet studio"]
+        XCTAssertTrue(studio.waitForExistence(timeout: 5), "the tailnet's Macs not added yet are offered")
+        XCTAssertTrue(app.buttons["tailnet Air"].exists, "an offline Mac too")
+        XCTAssertTrue(app.buttons["tailnet raspberrypi"].exists, "and Linux machines")
+        XCTAssertFalse(app.buttons["tailnet iPhone"].exists, "but not phones")
+        sleep(1)
+        keep("tailnet list")
+        studio.tap()
+        XCTAssertTrue(app.switches["100.64.0.11"].waitForExistence(timeout: 5), "added by its Tailscale address")
+        XCTAssertFalse(studio.exists, "and no longer offered")
+        sleep(1)
+        keep("tailnet added")
+    }
+
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.
     private func wait(for url: URL, _ test: (URL) -> Bool) -> Bool {
         for _ in 0..<30 {
