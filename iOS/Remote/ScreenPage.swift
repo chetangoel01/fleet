@@ -262,13 +262,14 @@ enum ScreenQuality: String, CaseIterable, Identifiable {
     }
 
     var configuration: VNCConfiguration {
+        let tunnel: VNCTransportProvider? = Tailnet.carries ? tailnetTransport : nil
         // The Mac's own sound stays on the Mac. A dropped connection is said, not retried behind the person's back.
         // Across Fleet's own Tailscale the picture comes over its TCP connection: High's video, which needs UDP, falls
         // back to Standard there.
         VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
                          enableRemoteAudio: false,
                          reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0),
-                         transportProvider: Tailnet.carries ? { host, port in TailnetStream(host: host, port: port) } : nil)
+                         transportProvider: tunnel)
     }
 }
 

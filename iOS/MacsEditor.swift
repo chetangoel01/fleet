@@ -213,8 +213,8 @@ private struct TailnetSection: View {
             }
             if tailnet.on {
                 DisclosureGroup("Readings", isExpanded: $showReadings) {
-                    ForEach(tailnet.paths.sorted(by: { $0.value < $1.value }), id: \.key) { path in
-                        Text(path.value).font(.caption.monospaced())
+                    ForEach(tailnet.paths.values.sorted(), id: \.self) { path in
+                        Text(path).font(.caption.monospaced())
                     }
                     ForEach(Array(tailnet.readings.suffix(40).reversed().enumerated()), id: \.offset) { _, line in
                         Text(line).font(.caption2.monospaced()).foregroundStyle(.secondary)

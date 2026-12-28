@@ -217,7 +217,7 @@ nonisolated enum Knock: Sendable { case open, refused, silent }
 nonisolated func knock(_ host: String, port: Int, within seconds: Double = 4) async -> Knock {
     if Tailnet.carries {
         do {
-            close(try await Tailnet.dial(host, port, within: seconds))
+            Darwin.close(try await Tailnet.dial(host, port, within: seconds))
             return .open
         } catch RemoteError.refused {
             return .refused

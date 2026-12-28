@@ -17,7 +17,7 @@ struct FleetPhone: App {
 
     init() {
         // The helpers' http goes through Fleet's own Tailscale connection while it is on.
-        routedSession = { await Tailnet.session() }
+        routedSession = { @Sendable in await Tailnet.session() }
         Tailnet.shared.start("launch")
     }
 
@@ -357,7 +357,8 @@ final class Store {
                 let sent = Date()
                 let answer = await fetch(machine)
                 if Tailnet.carries {
-                    let answered = if case .status = answer { "answered" } else { "did not answer" }
+                    var answered = "did not answer"
+                    if case .status = answer { answered = "answered" }
                     Tailnet.shared.note(String(format: "%@ %@ in %.2f s", name, answered, Date().timeIntervalSince(sent)))
                 }
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show

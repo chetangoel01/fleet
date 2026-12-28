@@ -6,6 +6,11 @@ import Foundation
 import RFBProtocol
 import RFBTransport
 
+/// rootshell-vnc's transportProvider while Fleet's own Tailscale carries the app's connections.
+nonisolated func tailnetTransport(host: String, port: UInt16) async throws -> any RFBConnection {
+    TailnetStream(host: host, port: port)
+}
+
 actor TailnetStream: RFBConnection {
     private let host: String
     private let port: UInt16
