@@ -284,6 +284,16 @@ let directSession: URLSession = {
     return URLSession(configuration: configuration)
 }()
 
+/// The session for asking `url`, a helper, the Pi or a service's page: across the iPhone's own Tailscale connection
+/// once it is on, for a Tailscale address or name (iOS/Tailnet sets `routedSession` at launch), else `directSession`.
+/// The Mac app sets none.
+nonisolated(unsafe) var routedSession: (@Sendable (URL) async -> URLSession?)?
+
+func helperSession(for url: URL?) async -> URLSession {
+    guard let url else { return directSession }
+    return await routedSession?(url) ?? directSession
+}
+
 enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
     case status(Status)
@@ -295,7 +305,7 @@ func fetch(_ machine: Machine) async -> Fetched {
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     do {
-        let (data, _) = try await directSession.data(for: request)
+        let (data, _) = try await helperSession(for: request.url).data(for: request)
         struct Marker: Decodable { var watcher: String? }
         if (try? JSONDecoder().decode(Marker.self, from: data))?.watcher != nil { return .watcher }
         let decoder = JSONDecoder()
@@ -324,7 +334,7 @@ func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [S
     if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     request.timeoutInterval = timeout
-    let answer = try? await directSession.data(for: request)
+    let answer = try? await helperSession(for: url).data(for: request)
     return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
 }
 

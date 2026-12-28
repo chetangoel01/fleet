@@ -171,17 +171,43 @@ final class FleetPhoneUITests: XCTestCase {
     ///   TEST_RUNNER_FLEET_REMOTE=/tmp/fleet-remote-test TEST_RUNNER_FLEET_USER=$USER xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=Fleet iPhone 17' -only-testing:FleetPhoneUITests/FleetPhoneUITests/testRemoteAccess -resultBundlePath build/remote.xcresult
     ///   iOSUITests/remote-test-servers.sh stop /tmp/fleet-remote-test
     func testRemoteAccess() throws {
+        try remoteAccess(at: "127.0.0.1")
+    }
+
+    /// testRemoteAccess across the tailnet, through Fleet's own Tailscale connection (iOS/Tailnet), against the same
+    /// stand-ins started at this Mac's Tailscale address, TEST_RUNNER_FLEET_TAILNET_ADDRESS (`FLEET_LISTEN=… start`).
+    /// The simulator's Fleet must have been signed in to Tailscale once, from its Macs sheet; it keeps the sign-in, under
+    /// the device name it had then (a simulator's is best given with `-tailnetHost`, so it is not taken for the phone).
+    /// The connections then come from that device's own Tailscale address, which the stand-in sshd's log shows, and not
+    /// through this Mac's Tailscale app.
+    func testTailnetRemoteAccess() throws {
+        guard let address = ProcessInfo.processInfo.environment["FLEET_TAILNET_ADDRESS"] else {
+            throw XCTSkip("FLEET_TAILNET_ADDRESS is not set")
+        }
+        // The helper is asked on a port where none answers, so the page is the silent one, as on the loopback, and no
+        // helper vouches for the Mac's own SSH identity in place of the stand-in's.
+        try remoteAccess(at: address, arguments: ["-helperPort", "4796"], viaTailnet: true)
+    }
+
+    private func remoteAccess(at address: String, arguments: [String] = [], viaTailnet: Bool = false) throws {
         let environment = ProcessInfo.processInfo.environment
         guard let stand = environment["FLEET_REMOTE"], let user = environment["FLEET_USER"] else { throw XCTSkip("FLEET_REMOTE is not set") }
         let dir = URL(fileURLWithPath: stand)
         continueAfterFailure = false
-        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        let data = try JSONSerialization.data(withJSONObject: [["name": address, "alwaysOn": false]])
         // Face ID before them is testRemoteLock's: off here, for this run only.
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-faceIDLock", "NO"]
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-faceIDLock", "NO"] + arguments
         app.launch()
+        if viaTailnet {
+            // Signed in, or the connections would go this Mac's way and the test would prove nothing.
+            app.buttons["Macs"].tap()
+            XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 20),
+                          "the simulator's Fleet must be signed in to its own Tailscale")
+            app.navigationBars["Macs"].buttons["Done"].tap()
+        }
 
         // The page of a Mac whose helper does not answer still has Terminal, Files and Screen.
-        app.buttons["127.0.0.1"].tap()
+        app.buttons[address].tap()
         let terminal = app.buttons["remote-terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["remote-reach"].waitForExistence(timeout: 10), "the page must say whether Remote Login answers")
@@ -197,7 +223,7 @@ final class FleetPhoneUITests: XCTestCase {
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
             terminal.press(forDuration: 1.2)
             app.buttons["Sign-In Details…"].tap()
-            XCTAssertTrue(app.navigationBars["Sign In to 127.0.0.1"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Sign In to \(address)"].waitForExistence(timeout: 5))
             // At the form's end, which a list makes only once it is scrolled to.
             let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
             for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
@@ -228,7 +254,7 @@ final class FleetPhoneUITests: XCTestCase {
 
         // The first connection asks whether to trust the Mac's identity.
         let trust = app.alerts.buttons["Trust"]
-        XCTAssertTrue(trust.waitForExistence(timeout: 15), "the stand-in sshd must answer on 127.0.0.1:2222")
+        XCTAssertTrue(trust.waitForExistence(timeout: 20), "the stand-in sshd must answer on \(address):2222")
         keep("trust")
         trust.tap()
         let typed = dir.appendingPathComponent("typed.txt")
@@ -526,6 +552,160 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertFalse(studio.exists, "and no longer offered")
         sleep(1)
         keep("tailnet added")
+    }
+
+    // MARK: Fleet's own Tailscale (iOS/Tailnet)
+
+    /// Two Macs where nothing answers, so the overview is the out-of-reach one, and Fleet's Tailscale state in a folder of
+    /// the test's own, so a simulator signed in for testTailnetRemoteAccess stays signed in.
+    private func tailnetLaunch(folder: String, _ more: [String]) throws {
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false], ["name": "127.0.0.2", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796",
+                               "-faceIDLock", "NO", "-tailnetFolder", folder, "-tailnetHost", "fleet-ui-test"] + more
+        app.launch()
+    }
+
+    /// Design A's sign-in, as far as Tailscale's own page: while nothing answers and Fleet is not signed in, one card asks;
+    /// Not Now puts it off until tomorrow, across launches; Sign In opens iOS's sign-in sheet on Tailscale's page. The
+    /// sheet is then closed without signing in, which leaves nothing behind and the card as it was: no device is added to
+    /// any tailnet. Needs the internet (Tailscale's servers give the page), so it runs with TEST_RUNNER_FLEET_TAILNET_SIGNIN=1.
+    func testTailnetSignIn() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
+        continueAfterFailure = false
+        try tailnetLaunch(folder: "tailnet-ui-test", ["-tailnetAskAfter", "0"])
+        let ask = app.descendants(matching: .any)["tailnet-ask"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 20), "nothing answers and Fleet is not signed in: the card asks")
+        sleep(1)        // the card fades in as the Macs' cards move down: a tap before that lands on a card
+        XCTAssertTrue(app.staticTexts["Reach your Macs from anywhere"].exists)
+        XCTAssertFalse(app.staticTexts["Can’t reach your Macs"].exists, "one card, in place of the out-of-reach one")
+        keep("tailnet ask")
+        app.buttons["tailnet-not-now"].tap()
+        XCTAssertTrue(app.staticTexts["Can’t reach your Macs"].waitForExistence(timeout: 5), "Not Now: the out-of-reach card")
+        XCTAssertFalse(ask.exists)
+
+        app.terminate()
+        try tailnetLaunch(folder: "tailnet-ui-test", [])
+        XCTAssertTrue(app.staticTexts["Can’t reach your Macs"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.descendants(matching: .any)["tailnet-ask"].exists, "put off until tomorrow, across a launch")
+
+        app.terminate()
+        try tailnetLaunch(folder: "tailnet-ui-test", ["-tailnetAskAfter", "0"])
+        let signIn = app.buttons["tailnet-sign-in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 20))
+        sleep(1)
+        signIn.tap()
+        // iOS's own question first, in the app or from SpringBoard depending on the version.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let question = NSPredicate(format: "label CONTAINS 'tailscale.com'")
+        var prompt = app.alerts.matching(question).firstMatch
+        for _ in 0..<60 where !prompt.exists {
+            if springboard.alerts.matching(question).firstMatch.exists { prompt = springboard.alerts.matching(question).firstMatch; break }
+            usleep(500_000)
+        }
+        XCTAssertTrue(prompt.exists, "iOS asks to sign in with tailscale.com")
+        keep("tailnet prompt", screen: true)
+        prompt.buttons["Continue"].tap()
+        // Tailscale's page, in iOS's sign-in sheet.
+        let page = NSPredicate(format: "label CONTAINS[c] 'tailscale'")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
+        var shown = false
+        for _ in 0..<60 {
+            if app.webViews.descendants(matching: .any).matching(page).firstMatch.exists
+                || safari.webViews.descendants(matching: .any).matching(page).firstMatch.exists { shown = true; break }
+            usleep(500_000)
+        }
+        XCTAssertTrue(shown, "Tailscale's sign-in page opens in the sheet")
+        sleep(2)
+        keep("tailnet page", screen: true)
+        let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : safari.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        // Closed without a sign-in: Fleet asks Tailscale once more, then forgets the attempt.
+        let again = app.buttons["tailnet-sign-in"]
+        let ready = NSPredicate(format: "exists == true AND enabled == true")
+        expectation(for: ready, evaluatedWith: again)
+        waitForExpectations(timeout: 30)
+        XCTAssertTrue(app.staticTexts["Reach your Macs from anywhere"].exists, "the card as it was")
+        keep("tailnet ask after cancel")
+    }
+
+    /// Once Tailscale has signed Fleet out (its key expired, or the device was removed), here a device of the test's own
+    /// that Fleet takes to have been on the tailnet (-tailnetPretendSignedOut): the card says so with Sign In Again, the
+    /// Macs sheet too, and Sign Out there forgets it, with the card put off until tomorrow. Asks Tailscale's servers too
+    /// (TEST_RUNNER_FLEET_TAILNET_SIGNIN=1).
+    func testTailnetSignedOut() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
+        continueAfterFailure = false
+        try tailnetLaunch(folder: "tailnet-ui-signed-out", ["-tailnetPretendSignedOut", "YES", "-tailnetAskAfter", "0"])
+        XCTAssertTrue(app.staticTexts["Tailscale signed Fleet out"].waitForExistence(timeout: 30))
+        sleep(1)
+        XCTAssertEqual(app.buttons["tailnet-sign-in"].label, "Sign In Again")
+        keep("tailnet signed out")
+        app.buttons["Macs"].tap()
+        let state = app.descendants(matching: .any)["tailnet-state"]
+        XCTAssertTrue(scrolledTo(state, within: 10))
+        XCTAssertTrue(state.label.contains("Signed out by Tailscale") || (state.value as? String)?.contains("Signed out by Tailscale") == true
+                      || app.staticTexts["Signed out by Tailscale"].exists, "the sheet says so: \(state.label)")
+        let signOut = app.buttons["tailnet-sign-out"]
+        XCTAssertTrue(scrolledTo(signOut, within: 5))
+        keep("tailnet signed out sheet")
+        signOut.tap()
+        let sure = app.buttons.matching(NSPredicate(format: "label == 'Sign Out'")).firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 5), "Sign Out asks first")
+        sure.tap()
+        XCTAssertTrue(app.buttons["tailnet-sheet-sign-in"].waitForExistence(timeout: 15), "signed out: the sheet offers to sign in")
+        XCTAssertFalse(signOut.exists)
+        app.navigationBars["Macs"].buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Can’t reach your Macs"].waitForExistence(timeout: 10), "and the card stays away today")
+        XCTAssertFalse(app.descendants(matching: .any)["tailnet-ask"].exists)
+    }
+
+    /// Signed in (as testTailnetRemoteAccess needs), with the Macs at TEST_RUNNER_FLEET_TAILNET_MACS (Tailscale addresses
+    /// or names, comma-separated): the green line after a sign-in (-tailnetJustJoined) with the Macs answering across it,
+    /// then gone; the Macs sheet says how Fleet shows up and how each Mac is reached.
+    func testTailnetSignedIn() throws {
+        guard let list = ProcessInfo.processInfo.environment["FLEET_TAILNET_MACS"] else { throw XCTSkip("FLEET_TAILNET_MACS is not set") }
+        continueAfterFailure = false
+        let names = list.split(separator: ",").map(String.init)
+        let data = try JSONSerialization.data(withJSONObject: names.map { ["name": $0, "alwaysOn": false] })
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-faceIDLock", "NO",
+                               "-tailnetJustJoined", "YES"]
+        app.launch()
+        let joined = app.descendants(matching: .any)["tailnet-joined"]
+        XCTAssertTrue(joined.waitForExistence(timeout: 20), "the green line, once on the tailnet")
+        let all = NSPredicate(format: "label CONTAINS %@", "\(names.count) Mac")
+        expectation(for: all, evaluatedWith: joined)
+        waitForExpectations(timeout: 20)
+        keep("tailnet joined")
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: joined)
+        waitForExpectations(timeout: 20)
+
+        app.buttons["Macs"].tap()
+        XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 10))
+        XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-path \(names[names.count - 1])"], within: 10))
+        let reached = NSPredicate(format: "label CONTAINS 'direct' OR label CONTAINS 'relay'")
+        for name in names {
+            expectation(for: reached, evaluatedWith: app.descendants(matching: .any)["tailnet-path \(name)"])
+        }
+        waitForExpectations(timeout: 30)
+        keep("tailnet sheet")
+    }
+
+    /// Scrolls the sheet's list up until `element` is on screen: a list draws only the rows it shows. Within `seconds`.
+    private func scrolledTo(_ element: XCUIElement, within seconds: Double) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        var swipes = 0
+        while Date() < until {
+            if element.exists && element.isHittable { return true }
+            if swipes < 8 {
+                app.swipeUp(velocity: .slow)
+                swipes += 1
+            } else {
+                usleep(500_000)
+            }
+        }
+        return element.exists && element.isHittable
     }
 
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.

@@ -11,13 +11,19 @@ struct ScreenPage: View {
     var mac: String
     var name: String
     @Environment(\.dismiss) private var dismiss
-    @State private var session = VNCSession(configuration: ScreenQuality.current.configuration)
+    @State private var session: VNCSession
     @State private var controls = VNCDesktopControls()
     @State private var keyboard = VNCKeyboardCapture()
     @State private var connected = false
     @State private var failure: String?
     @State private var attempt = 0
     @State private var needsPassword = false
+
+    init(mac: String, name: String) {
+        self.mac = mac
+        self.name = name
+        _session = State(initialValue: VNCSession(configuration: ScreenQuality.chosen(for: mac).configuration(for: mac)))
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -26,8 +32,8 @@ struct ScreenPage: View {
                 RemoteDesktopView(session: session, keyboardCapture: keyboard, isFullScreen: true,
                                   initialPointerMode: ScreenPointer.current,
                                   hudMenuExtras: VNCHUDMenuExtras(display: {
-                    Picker("Quality", selection: Binding(get: { ScreenQuality.current }, set: { change($0) })) {
-                        ForEach(ScreenQuality.allCases) { Text($0.title).tag($0) }
+                    Picker("Quality", selection: Binding(get: { ScreenQuality.chosen(for: mac) }, set: { change($0) })) {
+                        ForEach(ScreenQuality.offered(for: mac)) { Text($0.title).tag($0) }
                     }
                 }))
                 .desktopControls(controls)
@@ -95,8 +101,8 @@ struct ScreenPage: View {
     /// A new quality takes a new connection, which the session makes in place.
     private func change(_ quality: ScreenQuality) {
         ScreenQuality.current = quality
-        if !session.reconnect(with: quality.configuration) {
-            session = VNCSession(configuration: quality.configuration)
+        if !session.reconnect(with: quality.configuration(for: mac)) {
+            session = VNCSession(configuration: quality.configuration(for: mac))
             connected = false
             connect()
         }
@@ -256,16 +262,26 @@ enum ScreenQuality: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The choice as last made.
     static var current: ScreenQuality {
         get { UserDefaults.standard.string(forKey: "screenQuality").flatMap(ScreenQuality.init) ?? .standard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "screenQuality") }
     }
 
-    var configuration: VNCConfiguration {
+    /// High Performance's video needs UDP, which Fleet's own Tailscale does not carry for an app: across it, the picture
+    /// comes over its one TCP connection, Standard or Full Quality.
+    static func offered(for host: String) -> [ScreenQuality] { Tailnet.carries(host) ? [.standard, .full] : allCases }
+
+    /// The choice as last made, where `host`'s way can give it: else Standard.
+    static func chosen(for host: String) -> ScreenQuality { offered(for: host).contains(current) ? current : .standard }
+
+    func configuration(for host: String) -> VNCConfiguration {
+        let tunnel: VNCTransportProvider? = Tailnet.carries(host) ? tailnetTransport : nil
         // The Mac's own sound stays on the Mac. A dropped connection is said, not retried behind the person's back.
-        VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
-                         enableRemoteAudio: false,
-                         reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0))
+        return VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
+                                enableRemoteAudio: false,
+                                reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0),
+                                transportProvider: tunnel)
     }
 }
 

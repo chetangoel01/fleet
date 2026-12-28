@@ -63,7 +63,7 @@ fi
 
 rm -rf $out
 mkdir -p $out
-xcodegen generate --quiet
+FLEET_SKIP_TAILSCALEKIT=1 xcodegen generate --quiet       # the Mac app alone: no need for the iPhone's Tailscale kit
 
 print "==> Archiving $version"
 xcodebuild archive -project Fleet.xcodeproj -scheme Fleet -configuration Release \

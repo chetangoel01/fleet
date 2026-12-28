@@ -6,6 +6,10 @@
 #   iOSUITests/remote-test-servers.sh start DIR FLEETD      # and that helper, a scratch copy, on 127.0.0.1:4796
 #   iOSUITests/remote-test-servers.sh stop DIR
 #
+# FLEET_LISTEN=<this Mac's Tailscale address> puts the SSH and screen stand-ins there instead of on the loopback, for
+# testTailnetRemoteAccess, which reaches them across the tailnet through Fleet's own Tailscale connection. Only the
+# tailnet's own devices reach that address.
+#
 # The SSH server is macOS's own sshd, run as you, not as root, from a config in DIR: it takes keys only, from
 # DIR/authorized_keys (which the test fills with the simulator's key), lets in only you, and starts the files in
 # DIR/home. Nothing of the Mac's own sshd, Remote Login or ~/.ssh is used or changed. The screen is rfb-stand-in.py.
@@ -17,6 +21,7 @@
 # listener could not have 127.0.0.1:4791 (EADDRINUSE) while Tailscale listened on 4791 at the tailnet address, though a
 # plain socket could.
 set -eu
+listen=${FLEET_LISTEN:-127.0.0.1}
 action=$1
 dir=${2:A}
 here=${0:A:h}
@@ -30,7 +35,7 @@ start)
     : > $dir/authorized_keys
     [[ -f $dir/host_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -f $dir/host_ed25519
     cat > $dir/sshd_config <<EOF
-ListenAddress 127.0.0.1:2222
+ListenAddress $listen:2222
 HostKey $dir/host_ed25519
 PidFile $dir/sshd.pid
 AuthorizedKeysFile $dir/authorized_keys
@@ -44,7 +49,7 @@ StrictModes no
 Subsystem sftp /usr/libexec/sftp-server -d $dir/home
 EOF
     /usr/sbin/sshd -f $dir/sshd_config -E $dir/sshd.log
-    ( cd $dir && nohup /usr/bin/python3 -I $here/rfb-stand-in.py 5959 $dir/screen.log > $dir/rfb.out 2>&1 < /dev/null & echo $! > $dir/rfb.pid )
+    ( cd $dir && nohup /usr/bin/python3 -I $here/rfb-stand-in.py 5959 $dir/screen.log $listen > $dir/rfb.out 2>&1 < /dev/null & echo $! > $dir/rfb.pid )
     if [[ -n ${3:-} ]]; then
         if /usr/bin/nc -z -G 2 127.0.0.1 4796 2>/dev/null; then print "something already answers on 127.0.0.1:4796"; exit 1; fi
         mkdir -p $dir/hostkeys

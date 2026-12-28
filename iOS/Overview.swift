@@ -4,6 +4,7 @@ import SwiftUI
 
 struct Overview: View {
     @Environment(Store.self) private var store
+    private var tailnet: Tailnet { .shared }
     @State private var editing = false
     @State private var refreshed = 0
     @Namespace private var cards
@@ -66,10 +67,19 @@ struct Overview: View {
         let alerts = keyed(macs.flatMap { mac in
             mac.found.filter { $0.subject != mac.machine.name }.map { (mac: mac.id, name: mac.machine.name, problem: $0) }
         }) { "\($0.mac) \($0.problem.subject) \($0.problem.detail)" }
+        // Fleet's own Tailscale asks for a sign-in only where it would help: while nothing answers, or once Tailscale has
+        // signed it out. Its card then stands in for the out-of-reach one; Not Now puts it off until tomorrow.
+        let signedOut = if case .signedOut = tailnet.state { true } else { false }
+        let ask = (tailnet.asks || tailnet.signing) && (store.cutOff || signedOut)
         return ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                if store.cutOff {
+                if ask {
+                    TailnetAsk().transition(.opacity)
+                } else if store.cutOff {
                     OutOfReach().transition(.opacity)
+                }
+                if tailnet.joinedAt != nil, case .running(let name, _) = tailnet.state {
+                    TailnetJoined(name: name, answering: macs.filter { $0.status != nil }.count).transition(.opacity)
                 }
                 if !alerts.isEmpty {
                     Panel(inset: 56) {
@@ -127,6 +137,15 @@ struct Overview: View {
             // The cards move down for a warning that arrives, in place of a jump.
             .animation(.smooth(duration: 0.25), value: alerts.count)
             .animation(.smooth(duration: 0.25), value: store.cutOff)
+            .animation(.smooth(duration: 0.25), value: ask)
+            .animation(.smooth(duration: 0.25), value: tailnet.joinedAt)
+        }
+        // Just signed in: every Mac is asked again across the new connection, and the green line goes a few seconds later.
+        .task(id: "\(tailnet.joinedAt?.timeIntervalSince1970 ?? 0) \(tailnet.isRunning)") {
+            guard tailnet.joinedAt != nil, tailnet.isRunning else { return }
+            await store.refresh()
+            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+            tailnet.joinedAt = nil
         }
         // A pull ends with a tap once every Mac has answered or given up.
         .refreshable { await store.refresh(); refreshed += 1 }
@@ -146,7 +165,7 @@ private struct OutOfReach: View {
             Image(systemName: "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(store.saved.contains { $0.watcher == true } ? "Can’t reach your Macs or the Pi" : "Can’t reach your Macs").font(.headline)
-                Text("Is Tailscale on on this iPhone? Until something answers, they show as out of reach, not as down.")
+                Text(hint + " Until something answers, they show as out of reach, not as down.")
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { Task { await store.refresh() } } label: {
                     // The words keep the button's width while it asks, so it does not shrink to the spinner.
@@ -162,6 +181,92 @@ private struct OutOfReach: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         .accessibilityElement(children: .contain)
+    }
+
+    /// Where the trouble likelier is, by the way Fleet goes to the tailnet.
+    private var hint: String {
+        switch Tailnet.shared.state {
+        case .running: "Fleet is on your tailnet, so is this iPhone online?"
+        case .starting: "Fleet's Tailscale connection is still coming up."
+        default: "Is Tailscale on on this iPhone?"
+        }
+    }
+}
+
+/// Design A's one card, at the top while nothing answers and Fleet is not signed in to its own Tailscale, or once
+/// Tailscale has signed it out: Sign In opens Tailscale's page in iOS's sign-in sheet, which closes by itself.
+private struct TailnetAsk: View {
+    private var tailnet: Tailnet { .shared }
+
+    var body: some View {
+        let again = if case .signedOut = tailnet.state { true } else { false }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "point.3.filled.connected.trianglepath.dotted")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(again ? "Tailscale signed Fleet out" : "Reach your Macs from anywhere").font(.headline)
+                    Text(again ? "Tailscale ends a device's sign-in after 180 days, unless key expiry is off for it. Until Fleet signs in again, it goes through the Tailscale app on this iPhone."
+                               : "Fleet can join your Tailscale by itself, so your Macs answer even when the Tailscale app on this iPhone is off.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if case .failed(let reason) = tailnet.state {
+                        Text(reason).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("tailnet-failed")
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                Button { withAnimation(.smooth(duration: 0.25)) { tailnet.notNow() } } label: {
+                    Text("Not Now").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(tailnet.signing)
+                .accessibilityIdentifier("tailnet-not-now")
+                Button { Task { await tailnet.signIn() } } label: {
+                    // The words keep the button's width while it signs in, so it does not shrink to the spinner.
+                    Text(again ? "Sign In Again" : "Sign In to Tailscale").lineLimit(1).minimumScaleFactor(0.8)
+                        .opacity(tailnet.signing ? 0 : 1)
+                        .overlay { if tailnet.signing { ProgressView() } }
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(tailnet.signing)
+                .accessibilityIdentifier("tailnet-sign-in")
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: cardRadius, style: .continuous).strokeBorder(Color.accentColor.opacity(0.3)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tailnet-ask")
+    }
+}
+
+/// For a few seconds after a sign-in: Fleet is on the tailnet, and how many Macs have answered across it so far.
+private struct TailnetJoined: View {
+    var name: String
+    var answering: Int
+
+    var body: some View {
+        let green = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemGreen : UIColor(red: 0.12, green: 0.54, blue: 0.23, alpha: 1) })
+        HStack(spacing: 8) {
+            Circle().fill(Color.green).frame(width: 8, height: 8)
+            Text("On Tailscale as \(name)" + (answering == 0 ? "" : " · \(answering) \(answering == 1 ? "Mac answers" : "Macs answer")"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(green)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tailnet-joined")
     }
 }
 

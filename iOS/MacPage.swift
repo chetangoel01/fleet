@@ -108,7 +108,8 @@ private struct AwakeMenu: View {
 /// means; while nothing answers this iPhone at all, that this side is the likelier one.
 func silence(_ mac: Mac) -> String {
     let seen = mac.saved.seen ?? mac.heard?.at
-    let why = mac.changing != nil ? nil : mac.cutOff ? "Nothing answers this iPhone: is Tailscale on here?" : "Asleep, off, or off Tailscale."
+    let why = mac.changing != nil ? nil : !mac.cutOff ? "Asleep, off, or off Tailscale."
+        : Tailnet.shared.isRunning ? "Nothing answers this iPhone: is it online?" : "Nothing answers this iPhone: is Tailscale on here?"
     return [seen.map { "Last answered \($0.formatted(.relative(presentation: .named)))." }, why].compactMap { $0 }.joined(separator: " ")
 }
 

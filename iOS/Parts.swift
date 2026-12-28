@@ -65,21 +65,30 @@ struct Picture: View {
     var mac: Mac
     var width: CGFloat
     var off = false
-    @State private var failed = false
+    @State private var loaded: UIImage?
     @State private var attempt = 0
+    /// The pictures loaded since the app opened, so a Mac that stops answering keeps its own.
+    private static var kept: [URL: UIImage] = [:]
+    private var image: UIImage? { loaded ?? mac.picture.flatMap { Self.kept[$0] } }
 
     var body: some View {
-        AsyncImage(url: mac.picture) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
+        // Asked through helperSession, as the Mac's status is, so it comes across Fleet's own Tailscale too.
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
-                    .onChange(of: phase.error != nil, initial: true) { _, now in failed = now }
             }
         }
-        .id(attempt)
+        .task(id: "\(mac.picture?.absoluteString ?? "")#\(attempt)") {
+            guard image == nil, let url = mac.picture,
+                  let (data, response) = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 6)),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            loaded = UIImage(data: data)
+            if let loaded { Self.kept[url] = loaded }
+        }
         // A picture that did not load is asked for again when its Mac next answers.
-        .onChange(of: mac.status?.time) { if failed { attempt += 1 } }
+        .onChange(of: mac.status?.time) { if image == nil { attempt += 1 } }
         // The picture is square with the Mac across its middle: the frame leaves out the empty top and bottom.
         .frame(width: width, height: width * 0.72)
         .clipped()
@@ -362,7 +371,7 @@ final class Favicons {
     }
 
     nonisolated private static func fetch(_ url: URL) async throws -> (Data, URLResponse) {
-        try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 4))
+        try await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 4))
     }
 
     nonisolated private static func attribute(_ name: String, in tag: String) -> String? {
