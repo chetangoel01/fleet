@@ -46,6 +46,9 @@ final class Tailnet {
     nonisolated static let link = TailnetLink()
     private var started: Date?
     private var watching: Task<Void, Never>?
+    /// When the wait for a sign-in was last renewed, and how many times (see renewSignInWait).
+    private var renewed = Date.distantPast
+    private var renewals = 0
 
     private init() {}
 
@@ -131,10 +134,27 @@ final class Tailnet {
     /// a suspended app's listening sockets), which leaves every request failing. Then it starts afresh.
     func resume() async {
         guard on else { return }
+        if case .needsLogin(.some) = state { return await renewSignInWait("came to the front") }
         guard let proxy = Self.link.proxy else { return start("came to the front") }
         let answers = await Task.detached { Self.answers(port: proxy.port) }.value
         note("came to the front: proxy \(answers ? "answers" : "gone")")
         if !answers { await restart("proxy gone after the background") }
+    }
+
+    /// Tailscale waits for the sign-in on one long request to its servers, and on iOS that connection has no keep-alives
+    /// (Tailscale turns them off on phones). When the network drops it quietly while the sign-in page is out, a router
+    /// forgetting an idle connection or the Wi-Fi coming back, the sign-in lands on Tailscale's side and the app never
+    /// hears of it: twice in this test, each time with the sign-in made most of an hour after the page. Pausing the
+    /// kit's link to Tailscale's servers and resuming it drops that request and makes a fresh one with the same keys,
+    /// so the same page still works. Done every minute while the page is out, and on coming back to the front.
+    private func renewSignInWait(_ why: String) async {
+        guard let sd = Self.link.handle else { return }
+        renewed = Date()
+        renewals += 1
+        let done = await Task.detached { Self.pauseAndResume(sd) }.value
+        if !done || renewals == 1 || renewals % 10 == 0 || why != "a minute without the sign-in" {
+            note("renewed the wait for the sign-in (\(why), \(renewals)×)\(done ? "" : ": the kit did not take it")")
+        }
     }
 
     /// Reads the kit's status until it is on the tailnet, then now and then while the app is open.
@@ -152,7 +172,10 @@ final class Tailnet {
                     let url = status.authURL.flatMap(URL.init(string:))
                     if state != .needsLogin(url) {
                         state = .needsLogin(url)
+                        renewed = Date()
                         if let url { note("sign in at \(url.absoluteString)"); Self.write(url.absoluteString, to: "tailnet-auth-url.txt") }
+                    } else if url != nil, Date().timeIntervalSince(renewed) >= 60 {
+                        await renewSignInWait("a minute without the sign-in")
                     }
                 case "Running":
                     if Self.link.proxy == nil {
@@ -326,16 +349,50 @@ extension Tailnet {
 
     /// Logs this device out of the tailnet through the kit's LocalAPI, so its keys stop working at once.
     nonisolated static func logOut(_ link: TailnetLink) {
-        guard let proxy = link.proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/localapi/v0/logout") else { return }
+        guard let proxy = link.proxy else { return }
+        _ = localAPI(proxy, "POST", "logout")
+    }
+
+    /// Pauses and resumes the kit's link to Tailscale's servers ("Sync" off, then on), keeping its keys and state.
+    nonisolated static func pauseAndResume(_ sd: Int32) -> Bool {
+        guard let local = loopback(sd) else { return false }
+        return localAPI(local, "PATCH", "prefs", body: #"{"Sync":false,"SyncSet":true}"#)
+            && localAPI(local, "PATCH", "prefs", body: #"{"Sync":true,"SyncSet":true}"#)
+    }
+
+    /// One call to the kit's LocalAPI on the phone's loopback; whether it answered 200 within 5 s.
+    nonisolated static func localAPI(_ proxy: TailnetProxy, _ method: String, _ path: String, body: String? = nil) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(proxy.port)/localapi/v0/\(path)") else { return false }
         var request = URLRequest(url: url, timeoutInterval: 5)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
         request.setValue("Basic " + Data(":\(proxy.localAPIPassword)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
-        let done = DispatchSemaphore(value: 0)
+        if let body {
+            request.httpBody = Data(body.utf8)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let answer = LocalAnswer()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
-        URLSession(configuration: configuration).dataTask(with: request) { _, _, _ in done.signal() }.resume()
-        _ = done.wait(timeout: .now() + 5)
+        URLSession(configuration: configuration).dataTask(with: request) { _, response, _ in
+            answer.finish((response as? HTTPURLResponse)?.statusCode == 200)
+        }.resume()
+        return answer.wait(seconds: 5)
+    }
+}
+
+/// What a LocalAPI call answered, handed from URLSession's queue to the thread waiting on it.
+private nonisolated final class LocalAnswer: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var ok = false
+
+    func finish(_ ok: Bool) {
+        self.ok = ok
+        done.signal()
+    }
+
+    func wait(seconds: Double) -> Bool {
+        done.wait(timeout: .now() + seconds) == .success && ok
     }
 }
 
