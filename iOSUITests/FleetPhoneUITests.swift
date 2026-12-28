@@ -568,8 +568,9 @@ final class FleetPhoneUITests: XCTestCase {
     /// Design A's sign-in, as far as Tailscale's own page: while nothing answers and Fleet is not signed in, one card asks;
     /// Not Now puts it off until tomorrow, across launches; Sign In opens iOS's sign-in sheet on Tailscale's page. The
     /// sheet is then closed without signing in, which leaves nothing behind and the card as it was: no device is added to
-    /// any tailnet. Needs the internet (Tailscale's servers give the page).
+    /// any tailnet. Needs the internet (Tailscale's servers give the page), so it runs with TEST_RUNNER_FLEET_TAILNET_SIGNIN=1.
     func testTailnetSignIn() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
         continueAfterFailure = false
         try tailnetLaunch(folder: "tailnet-ui-test", ["-tailnetAskAfter", "0"])
         let ask = app.descendants(matching: .any)["tailnet-ask"]
@@ -628,8 +629,10 @@ final class FleetPhoneUITests: XCTestCase {
 
     /// Once Tailscale has signed Fleet out (its key expired, or the device was removed), here a device of the test's own
     /// that Fleet takes to have been on the tailnet (-tailnetPretendSignedOut): the card says so with Sign In Again, the
-    /// Macs sheet too, and Sign Out there forgets it, with the card put off until tomorrow.
+    /// Macs sheet too, and Sign Out there forgets it, with the card put off until tomorrow. Asks Tailscale's servers too
+    /// (TEST_RUNNER_FLEET_TAILNET_SIGNIN=1).
     func testTailnetSignedOut() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
         continueAfterFailure = false
         try tailnetLaunch(folder: "tailnet-ui-signed-out", ["-tailnetPretendSignedOut", "YES", "-tailnetAskAfter", "0"])
         XCTAssertTrue(app.staticTexts["Tailscale signed Fleet out"].waitForExistence(timeout: 30))
