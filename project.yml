@@ -95,6 +95,8 @@ targets:
         # encrypts that traffic. Exceptions cannot name addresses, and NSAllowsLocalNetworking would turn this off.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # Face ID before a Mac's Terminal, Files or Screen opens (iOS/Remote/RemoteLock.swift).
+        NSFaceIDUsageDescription: Fleet asks for Face ID before it opens a Mac's Terminal, Files or Screen.
         # Apple's push service knows the app by its team, which a Mac needs to send it a notification.
         FleetTeam: $(DEVELOPMENT_TEAM)
         # The always-on machine that watches the Macs and sends the notifications (pi/fleet-watch.py).

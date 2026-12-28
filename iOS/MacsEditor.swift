@@ -67,6 +67,7 @@ struct MacsEditor: View {
                         Text("Your tailnet's Macs and Linux machines not added yet, as Tailscale on \(from.formatted(.list(type: .and))) lists them; each is added by its Tailscale address. A Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
                     }
                 }
+                RemoteLockSection()
                 Section {
                     if store.key == nil {
                         // A plain field: a pasted key is taken and cleared before it is drawn, and a secure one brings up Passwords.

@@ -195,7 +195,8 @@ final class FleetPhoneUITests: XCTestCase {
         let dir = URL(fileURLWithPath: stand)
         continueAfterFailure = false
         let data = try JSONSerialization.data(withJSONObject: [["name": address, "alwaysOn": false]])
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"] + arguments
+        // Face ID before them is testRemoteLock's: off here, for this run only.
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-faceIDLock", "NO"] + arguments
         app.launch()
 
         // The page of a Mac whose helper does not answer still has Terminal, Files and Screen.
@@ -257,16 +258,30 @@ final class FleetPhoneUITests: XCTestCase {
         keep("terminal")
         app.navigationBars.buttons.firstMatch.tap()
 
-        // Files: the stand-in's home, a folder in it, a file opened in Quick Look, a folder made and deleted.
+        // Files: the stand-in's home, a folder in it, a text file opened in Fleet's sheet and a swipe to the next one,
+        // Markdown, a folder made and deleted.
         app.buttons["remote-files"].tap()
         let hello = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'hello.txt'")).firstMatch
         XCTAssertTrue(hello.waitForExistence(timeout: 15))
         keep("files")
         hello.tap()
-        sleep(3)
-        keep("quick look")
-        // iOS 26's Quick Look closes with an X ("close"); earlier ones had Done.
-        if app.buttons["close"].exists { app.buttons["close"].tap() } else if app.buttons["Done"].exists { app.buttons["Done"].tap() } else { app.swipeDown(velocity: .fast) }
+        let text = app.staticTexts["A file to read on the iPhone."]
+        XCTAssertTrue(text.waitForExistence(timeout: 10), "the file's text must show")
+        XCTAssertTrue(app.navigationBars["hello.txt"].exists)
+        keep("text file")
+        app.buttons["next-file"].tap()
+        XCTAssertTrue(app.navigationBars["notes.md"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Notes"].waitForExistence(timeout: 10), "Markdown must show formatted")
+        keep("markdown")
+        app.buttons["Source"].tap()
+        XCTAssertTrue(app.staticTexts["# Notes"].waitForExistence(timeout: 5))
+        app.swipeRight()
+        XCTAssertTrue(app.navigationBars["hello.txt"].waitForExistence(timeout: 5), "a swipe must go back to the last file")
+        app.buttons["Find"].tap()
+        app.textFields["find-field"].typeText("read")
+        XCTAssertEqual(app.staticTexts["find-count"].label, "1 of 1")
+        keep("find")
+        app.buttons["Close"].tap()
         let folder = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Folder'")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         folder.tap()
@@ -303,6 +318,104 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
+    /// Face ID before Terminal, Files and Screen, against the stand-ins of testRemoteAccess, signed in by it. The
+    /// simulator has no face to look at: `face-id-driver.sh` enrolls one and shows it, or another, when the test writes
+    /// "match" or "nomatch" to FLEET_REMOTE's `face-id`. After testRemoteAccess, with the simulator booted:
+    ///
+    ///   iOSUITests/remote-test-servers.sh start /tmp/fleet-remote-test
+    ///   iOSUITests/face-id-driver.sh start /tmp/fleet-remote-test UDID
+    ///   TEST_RUNNER_FLEET_REMOTE=/tmp/fleet-remote-test TEST_RUNNER_FLEET_FACE_ID=1 xcodebuild test … -only-testing:FleetPhoneUITests/FleetPhoneUITests/testRemoteLock
+    ///   iOSUITests/face-id-driver.sh stop /tmp/fleet-remote-test
+    ///   iOSUITests/remote-test-servers.sh stop /tmp/fleet-remote-test
+    ///
+    /// The minute away before it asks again is 3 seconds here (`-lockGrace`).
+    func testRemoteLock() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let stand = environment["FLEET_REMOTE"], environment["FLEET_FACE_ID"] != nil else { throw XCTSkip("FLEET_FACE_ID is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-lockGrace", "3"]
+        app.launch()
+
+        // On from the update, in the Macs sheet.
+        app.buttons["Macs"].tap()
+        let toggle = app.switches["face-id-lock"]
+        for _ in 0..<4 where !toggle.exists { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String != "1" { toggle.switches.firstMatch.tap() }
+        XCTAssertEqual(toggle.value as? String, "1", "Face ID must be on")
+        keep("switch")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        // Files asks first; once unlocked, it opens without asking again.
+        app.buttons["127.0.0.1"].tap()
+        let files = app.buttons["remote-files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        keep("locked")
+        files.tap()
+        face("match", in: dir)
+        let hello = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'hello.txt'")).firstMatch
+        if app.alerts.buttons["Trust"].waitForExistence(timeout: 3) { app.alerts.buttons["Trust"].tap() }
+        if !hello.waitForExistence(timeout: 20) {
+            keep("no files", screen: true)
+            XCTFail("Files must open once Face ID matches")
+            return
+        }
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        files.tap()
+        XCTAssertTrue(hello.waitForExistence(timeout: 15), "unlocked, Files must open without asking")
+
+        // Away for less than the time: back as it was.
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+        XCTAssertTrue(hello.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["unlock"].exists, "a short time away must not lock")
+
+        // Away for longer: the cover, which asks by itself.
+        XCUIDevice.shared.press(.home)
+        sleep(5)
+        app.activate()
+        face("match", in: dir, keep: "cover")
+        XCTAssertTrue(hittable(hello), "Face ID must take the cover away, and the files must be as they were")
+
+        // Away again, and Face ID fails: the cover stays, and closes Files.
+        XCUIDevice.shared.press(.home)
+        sleep(5)
+        app.activate()
+        face("nomatch", in: dir)
+        sleep(2)
+        // Then the system offers Try Face ID Again and Cancel, and Cancel it is.
+        keep("wrong face", screen: true)
+        let cancels = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons.matching(NSPredicate(format: "label == 'Cancel'"))
+        XCTAssertTrue(cancels.firstMatch.waitForExistence(timeout: 5), "a wrong face must offer Cancel")
+        guard let cancel = cancels.allElementsBoundByIndex.first(where: { $0.isHittable }) else { return XCTFail("no Cancel to tap") }
+        cancel.tap()
+        let close = app.buttons["close-remote"]
+        if !close.waitForExistence(timeout: 10) {
+            keep("no close", screen: true)
+            return XCTFail("the cover must offer Close once Face ID is cancelled")
+        }
+        keep("cover in front", screen: true)
+        close.tap()
+        XCTAssertTrue(files.waitForExistence(timeout: 10), "Close must go back to the Mac's page")
+        XCTAssertFalse(hello.exists)
+    }
+
+    /// Once the system's Face ID shows, has `iOSUITests/face-id-driver.sh` show it the enrolled face ("match") or
+    /// another ("nomatch").
+    private func face(_ answer: String, in dir: URL, keep shot: String? = nil) {
+        XCTAssertTrue(XCUIApplication(bundleIdentifier: "com.apple.springboard").staticTexts["Face ID"].waitForExistence(timeout: 10),
+                      "Face ID must ask")
+        if let shot { keep(shot, screen: true) }
+        let file = dir.appendingPathComponent("face-id")
+        try? answer.write(to: file, atomically: true, encoding: .utf8)
+        XCTAssertTrue(wait(for: file) { !FileManager.default.fileExists(atPath: $0.path) }, "the driver must answer Face ID")
+        sleep(1)
+    }
+
     /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4796 that names the stand-in sshd's host key
     /// and its authorized_keys and answers "Allow this iPhone?" itself (`--allow-answer yes`), with a scratch key:
     /// no password typed for Terminal, no question about the Mac's identity, and the password asked by Screen alone.
@@ -314,7 +427,7 @@ final class FleetPhoneUITests: XCTestCase {
         try "".write(to: allowed, atomically: true, encoding: .utf8)       // this iPhone not let in yet
         continueAfterFailure = false
         let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796"]
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
         app.launch()
 
         // The scratch helper's key, in place of any kept from an earlier run.
@@ -435,6 +548,15 @@ final class FleetPhoneUITests: XCTestCase {
     }
 
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.
+    /// Whether the element can be tapped within 10 seconds: not under the cover, say.
+    private func hittable(_ element: XCUIElement) -> Bool {
+        for _ in 0..<20 {
+            if element.exists && element.isHittable { return true }
+            usleep(500_000)
+        }
+        return false
+    }
+
     private func wait(for url: URL, _ test: (URL) -> Bool) -> Bool {
         for _ in 0..<30 {
             if test(url) { return true }
@@ -452,8 +574,8 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5))
     }
 
-    private func keep(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+    private func keep(_ name: String, screen: Bool = false) {
+        let shot = XCTAttachment(screenshot: screen ? XCUIScreen.main.screenshot() : app.screenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)

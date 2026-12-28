@@ -25,6 +25,7 @@ struct FleetPhone: App {
         WindowGroup {
             Overview()
                 .environment(store)
+                .remoteLockCover()
                 .task(id: phase) {
                     notifications.store = store
                     if phase == .active {

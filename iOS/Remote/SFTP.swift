@@ -172,6 +172,53 @@ nonisolated final class SFTPClient: @unchecked Sendable {
         }
     }
 
+    /// Up to `length` bytes of the Mac's `path` from `offset`, fewer where the file ends first: what a preview shows,
+    /// the start of a file or a log's end. Asked for in pieces, many at once, as a download is.
+    func read(_ path: String, from offset: UInt64 = 0, length: Int) async throws -> Data {
+        var reply = try await request(Packet.open) {
+            $0.writeSSHString(path)
+            $0.writeInteger(UInt32(0x01))        // read
+            $0.writeInteger(UInt32(0))           // no attributes
+        }
+        let handle = try reply.handle()
+        defer { Task { try? await self.closeHandle(handle) } }
+        var buffer = Data(count: length)
+        var limit = length          // where the file was found to end, from `offset`
+        var pending: [(at: Int, length: Int, reply: EventLoopFuture<Reply>)] = []
+        var next = 0
+        func ask(_ at: Int, _ count: Int) {
+            pending.append((at, count, send(Packet.read) {
+                $0.writeSSHBytes(handle)
+                $0.writeInteger(offset + UInt64(at))
+                $0.writeInteger(UInt32(count))
+            }))
+        }
+        while true {
+            while pending.count < Self.inFlight && next < limit {
+                let count = min(Self.chunk, limit - next)
+                ask(next, count)
+                next += count
+            }
+            guard !pending.isEmpty else { break }
+            try Task.checkCancellation()
+            let read = pending.removeFirst()
+            var reply = try await read.reply.get()
+            if reply.type == Packet.status, reply.code == 1 {           // past the end
+                limit = min(limit, read.at)
+                continue
+            }
+            guard reply.type == Packet.data, let data = reply.body.readSSHBytes() else { throw reply.failure }
+            let count = min(data.count, max(0, limit - read.at))
+            buffer.replaceSubrange(read.at ..< read.at + count, with: data.prefix(count))
+            if data.isEmpty {
+                limit = min(limit, read.at)
+            } else if data.count < read.length && read.at + data.count < limit {
+                ask(read.at + data.count, read.length - data.count)
+            }
+        }
+        return buffer.prefix(limit)
+    }
+
     /// Copies `file` from this iPhone to the Mac's `path`, replacing what is there, telling `progress` the bytes so far.
     func upload(_ file: URL, to path: String, progress: @escaping @Sendable (UInt64) -> Void) async throws {
         var reply = try await request(Packet.open) {

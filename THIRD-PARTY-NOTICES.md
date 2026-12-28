@@ -1,6 +1,6 @@
 # Third-party notices
 
-Fleet's iPhone app builds these open-source packages into itself for Terminal, Files and Screen Sharing (`project.yml`, `packages:`). Each is used as published; Fleet changes none of them. Their licences and notices follow, as each package ships them.
+Fleet's iPhone app builds these open-source packages into itself for Terminal, Files and Screen Sharing (`project.yml`, `packages:`), and carries highlight.js for the colours of code in Files (`iOS/Highlight/`: its published build, `highlight.min.js`, and some of its language files, as `@highlightjs/cdn-assets` ships them). Each is used as published; Fleet changes none of them. Their licences and notices follow, as each package ships them.
 
 | Package | Version | Licence | Used for |
 | --- | --- | --- | --- |
@@ -15,6 +15,7 @@ Fleet's iPhone app builds these open-source packages into itself for Terminal, F
 | [swift-asn1](https://github.com/apple/swift-asn1) | 1.8.1 | Apache 2.0 | swift-crypto |
 | [swift-atomics](https://github.com/apple/swift-atomics) | 1.3.1 | Apache 2.0 with the Runtime Library Exception | swift-nio |
 | [swift-collections](https://github.com/apple/swift-collections) | 1.7.8 | Apache 2.0 with the Runtime Library Exception | swift-nio |
+| [highlight.js](https://github.com/highlightjs/highlight.js) | 11.13.0 | BSD 3-Clause | code in colour in Files, run in JavaScriptCore on the phone |
 
 The idea of putting these on each Mac's page came from [Orbit](https://github.com/ashhart/Orbit), which uses several of the same packages. None of Orbit's own code is in Fleet.
 
@@ -44,6 +45,42 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## highlight.js (BSD 3-Clause)
+
+Also in the app, as `highlight.js-LICENSE.txt`.
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2006, Ivan Sagalaev.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## rootshell-vnc (MIT)
