@@ -1,8 +1,9 @@
 // A Mac's files, from its home folder down, with the path to the folder showing across the top, each folder in it a tap
-// away: folders first, then files, by name, date or size, each with its size and when it changed. A file
-// opens in Quick Look, which previews text, code, pictures, PDFs and films, and shares or saves it from there; Save to
-// Files puts it where the iPhone's Files app chooses. Files from the iPhone upload into the folder showing. Rename,
-// Copy Path and Delete are a long press away.
+// away: folders first, then files, by name, date or size, each with its size and when it changed. Code, scripts,
+// configs, logs and other text open in color in a sheet of Fleet's own (CodePreview.swift), where a swipe goes to the
+// folder's next one; pictures, PDFs, films and the like open in Quick Look, which shares or saves them from there.
+// Save to Files puts a file where the iPhone's Files app chooses. Files from the iPhone upload into the folder showing.
+// Rename, Copy Path and Delete are a long press away, under a text file's first lines.
 
 import QuickLook
 import SwiftUI
@@ -51,6 +52,7 @@ private struct FolderView: View {
     @State private var files: [RemoteFile]?
     @State private var failure: String?
     @State private var preview: URL?
+    @State private var reading: Reading?
     @State private var saving: URL?
     @State private var importing = false
     @State private var naming: Naming?
@@ -74,6 +76,13 @@ private struct FolderView: View {
 
     private struct Going: Identifiable, Hashable { var path: String; var id: String { path } }
 
+    /// A text file open in the code sheet, with the folder's others it swipes to.
+    private struct Reading: Identifiable {
+        var file: RemoteFile
+        var files: [RemoteFile]
+        var id: String { file.path }
+    }
+
     /// The folders this one can go back to by closing pages, rather than opening one more.
     private var reachable: [String: DismissAction] {
         var reachable = back
@@ -81,26 +90,25 @@ private struct FolderView: View {
         return reachable
     }
 
+    /// The folder's files as listed: hidden ones only when asked for, in the order chosen.
+    private var shown: [RemoteFile] {
+        model.sort.order((files ?? []).filter { model.showHidden || !$0.name.hasPrefix(".") })
+    }
+
     var body: some View {
-        let shown = model.sort.order((files ?? []).filter { model.showHidden || !$0.name.hasPrefix(".") })
+        let shown = shown
         List {
             Section {
                 ForEach(shown) { file in
-                    Group {
-                        if file.folder {
-                            NavigationLink { FolderView(model: model, path: file.path, title: file.name, back: reachable, parent: path) } label: { FileRow(file: file) }
-                        } else {
-                            Button { open(file) } label: { FileRow(file: file) }.tint(.primary)
-                        }
-                    }
-                    .contextMenu { menu(for: file) }
-                    .swipeActions { Button("Delete", systemImage: "trash") { deleting = file }.tint(.red) }
+                    row(file)
+                        .swipeActions { Button("Delete", systemImage: "trash") { deleting = file }.tint(.red) }
                 }
             } header: {
                 if files != nil && !shown.isEmpty { SortHeader(count: shown.count, sort: Bindable(model).sort) }
             }
         }
         .safeAreaBar(edge: .top, spacing: 0) { PathBar(path: path, home: model.home) { go(to: $0) } }
+        .lockedPage()       // each folder opened, so a folder pushed over another still counts for the cover
         .overlay {
             if let failure {
                 ContentUnavailableView {
@@ -147,6 +155,7 @@ private struct FolderView: View {
             if case .success(let urls) = result { upload(urls) }
         }
         .quickLookPreview($preview)
+        .sheet(item: $reading) { CodePreview(model: model, files: $0.files, showing: $0.file) }
         .fileMover(isPresented: Binding(get: { saving != nil }, set: { if !$0 { saving = nil } }), file: saving) { _ in saving = nil }
         .navigationDestination(item: $going) { FolderView(model: model, path: $0.path, title: folderTitle($0.path), back: reachable, parent: path) }
         .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
@@ -176,6 +185,20 @@ private struct FolderView: View {
 
     private func folderTitle(_ folder: String) -> String {
         folder == model.home ? "Home" : folder == "/" ? "/" : (folder as NSString).lastPathComponent
+    }
+
+    /// A file's row: a folder opens below, a file opens. A long press on a text file shows its first lines over the menu.
+    @ViewBuilder private func row(_ file: RemoteFile) -> some View {
+        if file.folder {
+            NavigationLink { FolderView(model: model, path: file.path, title: file.name, back: reachable, parent: path) } label: { FileRow(file: file) }
+                .contextMenu { menu(for: file) }
+        } else if Previewing.inColor(file) {
+            Button { open(file) } label: { FileRow(file: file) }.tint(.primary)
+                .contextMenu { menu(for: file) } preview: { CodePeek(file: file, model: model) }
+        } else {
+            Button { open(file) } label: { FileRow(file: file) }.tint(.primary)
+                .contextMenu { menu(for: file) }
+        }
     }
 
     @ViewBuilder private func menu(for file: RemoteFile) -> some View {
@@ -214,8 +237,13 @@ private struct FolderView: View {
         }
     }
 
+    /// Text in the code sheet, with the folder's other text files a swipe away; anything else in Quick Look.
     private func open(_ file: RemoteFile) {
-        download(file) { preview = $0 }
+        if Previewing.inColor(file) {
+            reading = Reading(file: file, files: shown.filter(Previewing.inColor))
+        } else {
+            download(file) { preview = $0 }
+        }
     }
 
     /// Copies a file to this iPhone, into a folder of its own so it keeps its name, then hands it on.
