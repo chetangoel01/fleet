@@ -539,7 +539,7 @@ extension Tailnet {
     nonisolated static func answers(port: UInt16) -> Bool {
         let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard socket >= 0 else { return false }
-        defer { close(socket) }
+        defer { Darwin.close(socket) }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -624,7 +624,7 @@ extension Tailnet {
             Thread.detachNewThread {
                 var fd: Int32 = -1
                 if tailscale_dial(sd, "tcp", address, &fd) == 0 {
-                    if !answer.give(.success(fd)) { close(fd) }       // too late: the caller has given up on it
+                    if !answer.give(.success(fd)) { Darwin.close(fd) }       // too late: the caller has given up on it
                 } else {
                     let reason = Tailnet.lastError(sd)
                     let refused = reason.localizedCaseInsensitiveContains("refused")
