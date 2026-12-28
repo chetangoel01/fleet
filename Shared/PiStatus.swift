@@ -25,7 +25,7 @@ func fetchWatcher(_ url: URL) async -> WatcherAnswer {
     var request = URLRequest(url: url)
     request.timeoutInterval = 6
     do {
-        let (data, _) = try await directSession.data(for: request)
+        let (data, _) = try await helperSession().data(for: request)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601

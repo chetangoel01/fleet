@@ -80,7 +80,7 @@ targets:
     platform: iOS
     sources:
       - path: iOS
-        excludes: ["Info.plist", "Fleet.entitlements", "icon/**"]      # icon/ holds the app icon's source SVGs
+        excludes: ["Info.plist", "Fleet.entitlements", "icon/**", "Tailnet/*.sh"]   # icon/ holds the app icon's source SVGs
       - path: Shared
     info:
       path: iOS/Info.plist
@@ -109,6 +109,18 @@ targets:
         product: NIOTransportServices
       - package: rootshell-vnc
         product: rootshellVNC
+      # Fleet's own Tailscale connection (iOS/Tailnet): Tailscale's kit, built from Tailscale's source by
+      # iOS/Tailnet/build-tailscalekit.sh before the first build; SwiftNIO's own sockets take over the connections it
+      # dials for SSH, and the screen's byte stream is rootshell-vnc's.
+      - framework: build/TailscaleKit.xcframework
+        embed: true
+        codeSign: true
+      - package: swift-nio
+        product: NIOPosix
+      - package: rootshell-vnc
+        product: RFBTransport
+      - package: rootshell-vnc
+        product: RFBProtocol
     # Notifications through Apple's push service, in its development environment: the app is installed from Xcode.
     entitlements:
       path: iOS/Fleet.entitlements

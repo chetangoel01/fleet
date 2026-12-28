@@ -215,6 +215,16 @@ nonisolated enum Knock: Sendable { case open, refused, silent }
 
 /// Opens a TCP connection to `host`'s `port` and closes it at once, to see whether anything listens there.
 nonisolated func knock(_ host: String, port: Int, within seconds: Double = 4) async -> Knock {
+    if Tailnet.carries {
+        do {
+            close(try await Tailnet.dial(host, port, within: seconds))
+            return .open
+        } catch RemoteError.refused {
+            return .refused
+        } catch {
+            return .silent
+        }
+    }
     guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return .silent }
     let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
     let queue = DispatchQueue(label: "knock")

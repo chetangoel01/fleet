@@ -92,6 +92,7 @@ struct MacsEditor: View {
                 } footer: {
                     Text("Sleep, container and fan commands, and setting up Terminal and Files, need it. Copy it on a Mac, from Fleet's menu: Copy iPhone Key.")
                 }
+                TailnetSection()
                 Section {
                     LabeledContent("Version", value: Self.version)
                         .accessibilityIdentifier("version")
@@ -177,5 +178,55 @@ private struct TailnetRow: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Add \(device.name), \(device.os == "macOS" ? "Mac" : "Linux"), \(device.online ? "online" : "offline")")
         .accessibilityIdentifier("tailnet \(device.name)")
+    }
+}
+
+/// TEST VERSION: Fleet's own Tailscale connection, turned on and off here, with what it has seen. The sign-in's real
+/// design is still to be chosen.
+private struct TailnetSection: View {
+    @Environment(\.openURL) private var openURL
+    @State private var showReadings = false
+    private var tailnet: Tailnet { Tailnet.shared }
+
+    var body: some View {
+        Section {
+            switch tailnet.state {
+            case .off:
+                Button("Sign In to Tailscale") { tailnet.turnOn() }
+                    .accessibilityIdentifier("tailnet-on")
+            case .starting:
+                LabeledContent("Tailscale", value: "Connecting…").accessibilityIdentifier("tailnet-state")
+            case .needsLogin(let url):
+                if let url {
+                    Button("Continue Sign-In") { openURL(url) }
+                        .accessibilityIdentifier("tailnet-signin")
+                } else {
+                    LabeledContent("Tailscale", value: "Opening sign-in…").accessibilityIdentifier("tailnet-state")
+                }
+            case .running(let name, let address, let net):
+                LabeledContent("Tailscale", value: "On as \(name)").accessibilityIdentifier("tailnet-state")
+                LabeledContent("Address", value: address)
+                if !net.isEmpty { LabeledContent("Tailnet", value: net) }
+            case .failed(let reason):
+                LabeledContent("Tailscale", value: reason).accessibilityIdentifier("tailnet-state")
+                Button("Try Again") { tailnet.turnOn() }
+            }
+            if tailnet.on {
+                DisclosureGroup("Readings", isExpanded: $showReadings) {
+                    ForEach(tailnet.paths.sorted(by: { $0.value < $1.value }), id: \.key) { path in
+                        Text(path.value).font(.caption.monospaced())
+                    }
+                    ForEach(Array(tailnet.readings.suffix(40).reversed().enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+                Button("Sign Out of Tailscale", role: .destructive) { Task { await tailnet.signOut() } }
+                    .accessibilityIdentifier("tailnet-off")
+            }
+        } header: {
+            Text("Tailscale in Fleet (test)")
+        } footer: {
+            Text("Fleet signs in to Tailscale as a device of its own and reaches your Macs through it, with the Tailscale app's VPN on or off.")
+        }
     }
 }

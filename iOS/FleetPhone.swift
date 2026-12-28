@@ -15,6 +15,12 @@ struct FleetPhone: App {
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        // The helpers' http goes through Fleet's own Tailscale connection while it is on.
+        routedSession = { await Tailnet.session() }
+        Tailnet.shared.start("launch")
+    }
+
     var body: some Scene {
         WindowGroup {
             Overview()
@@ -22,6 +28,7 @@ struct FleetPhone: App {
                 .task(id: phase) {
                     notifications.store = store
                     if phase == .active {
+                        await Tailnet.shared.resume()
                         await store.refresh(unlessWithin: 5)
                         await store.alerts()
                         await store.follow()
@@ -244,7 +251,7 @@ final class Store {
         guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }) else { return nil }
         piAsked += 1
         let ask = piAsked
-        let data = try? await directSession.data(for: URLRequest(url: url, timeoutInterval: 4)).0
+        let data = try? await helperSession().data(for: URLRequest(url: url, timeoutInterval: 4)).0
         if Task.isCancelled { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -292,7 +299,7 @@ final class Store {
         let watch = Self.watchList(saved)
         guard let push, let watcher, push.device != keyMark(deviceToken) || push.watching != watch,
               let request = signUpRequest(to: watcher, token: deviceToken, topic: topic, team: team, watch: watch, key: key) else { return }
-        _ = try? await directSession.data(for: request)
+        _ = try? await helperSession().data(for: request)
     }
 
     /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).
@@ -349,6 +356,10 @@ final class Store {
             return Task {
                 let sent = Date()
                 let answer = await fetch(machine)
+                if Tailnet.carries {
+                    let answered = if case .status = answer { "answered" } else { "did not answer" }
+                    Tailnet.shared.note(String(format: "%@ %@ in %.2f s", name, answered, Date().timeIntervalSince(sent)))
+                }
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
                 pending.remove(name)

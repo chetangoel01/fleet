@@ -7,6 +7,7 @@
 import Foundation
 import Network
 import NIOCore
+import NIOPosix
 import NIOSSH
 import NIOTransportServices
 
@@ -80,10 +81,37 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     /// Mac has let the account in, so a wrong password or a changed identity is said here and not on the first keystroke.
     static func open(host: String, port: Int, user: String, password: String, key: NIOSSHPrivateKey?,
                      check: @escaping HostKeyCheck) async throws -> SSHConnection {
-        let loop = NIOTSEventLoopGroup.singleton.next()
+        // Across Fleet's own Tailscale, on a socket the kit dialed, which SwiftNIO's own sockets take over.
+        let viaTailnet = Tailnet.carries
+        let loop = viaTailnet ? MultiThreadedEventLoopGroup.singleton.next() : NIOTSEventLoopGroup.singleton.next()
         let ready = loop.makePromise(of: Void.self)
         let auth = Authenticator(user: user, password: password, key: key)
         let hostKey = HostKeyVerifier(check: check)
+        let initializer: @Sendable (Channel) -> EventLoopFuture<Void> = { channel in
+            channel.eventLoop.makeCompletedFuture {
+                let ssh = NIOSSHHandler(role: .client(.init(userAuthDelegate: auth, serverAuthDelegate: hostKey)),
+                                        allocator: channel.allocator, inboundChildChannelInitializer: nil)
+                try channel.pipeline.syncOperations.addHandler(ssh)
+                try channel.pipeline.syncOperations.addHandler(SignInWatcher(ready: ready))
+            }
+        }
+        if viaTailnet {
+            let channel: Channel
+            do {
+                let socket = try await Tailnet.dial(host, port)
+                channel = try await ClientBootstrap(group: loop).channelInitializer(initializer).withConnectedSocket(socket).get()
+            } catch {
+                ready.fail(error)
+                throw RemoteError.from(error, host: host, port: port)
+            }
+            do {
+                try await ready.futureResult.get()
+            } catch {
+                channel.close(promise: nil)
+                throw RemoteError.from(error, host: host, port: port)
+            }
+            return SSHConnection(host: host, channel: channel)
+        }
         // Keepalives notice a Mac that went away (asleep, off the network) in about half a minute, rather than never.
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
@@ -97,14 +125,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
             // Fail at once on a refusal (Remote Login off) instead of waiting out the timeout, which would read as a
             // Mac that is asleep.
             .channelOption(NIOTSChannelOptions.waitForActivity, value: false)
-            .channelInitializer { channel in
-                channel.eventLoop.makeCompletedFuture {
-                    let ssh = NIOSSHHandler(role: .client(.init(userAuthDelegate: auth, serverAuthDelegate: hostKey)),
-                                            allocator: channel.allocator, inboundChildChannelInitializer: nil)
-                    try channel.pipeline.syncOperations.addHandler(ssh)
-                    try channel.pipeline.syncOperations.addHandler(SignInWatcher(ready: ready))
-                }
-            }
+            .channelInitializer(initializer)
         let channel: Channel
         do {
             channel = try await bootstrap.connect(host: host, port: port).get()
