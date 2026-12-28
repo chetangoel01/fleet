@@ -24,8 +24,9 @@ here=${0:A:h}
 case $action in
 start)
     mkdir -p $dir/home/Folder
-    print "A file to open in Quick Look." > $dir/home/hello.txt
+    print "A file to read on the iPhone." > $dir/home/hello.txt
     print "Inside a folder." > $dir/home/Folder/inside.txt
+    print -l "# Notes" "" "- one" "- **two**" > $dir/home/notes.md
     : > $dir/authorized_keys
     [[ -f $dir/host_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -f $dir/host_ed25519
     cat > $dir/sshd_config <<EOF

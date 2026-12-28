@@ -92,11 +92,19 @@ struct RemoteActions: View {
                         .frame(width: 92, height: 60)
                         .foregroundStyle(.tint)
                         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        // A small lock while the next tap asks for Face ID first.
+                        .overlay(alignment: .topTrailing) {
+                            if RemoteLock.shared.locked {
+                                Image(systemName: "lock.fill").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.tertiary)
+                                    .padding(8)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
                     .buttonStyle(Pressable(scale: 0.94))
                     .contextMenu {
-                        Button("Sign-In Details…", systemImage: "person.crop.circle") { route.signingIn = RemoteRoute.SignInAsk() }
+                        Button("Sign-In Details…", systemImage: "person.crop.circle") { route.askSignIn() }
                     }
                     .accessibilityIdentifier("remote-\(kind.rawValue)")
                 }
@@ -185,8 +193,24 @@ final class RemoteRoute {
         var door: HelperDoor?
     }
 
+    init() {
+        RemoteLock.shared.follow(self)
+    }
+
+    /// Face ID first, unless unlocked in the last minute away (RemoteLock.swift), then the sign-in or what was tapped.
     func open(_ kind: RemoteKind, on host: RemoteHost) {
-        if Logins.load(host.address) == nil { signingIn = SignInAsk(opening: kind, door: host.door) } else { show(kind) }
+        Task {
+            guard await RemoteLock.shared.unlock() else { return }
+            if Logins.load(host.address) == nil { signingIn = SignInAsk(opening: kind, door: host.door) } else { show(kind) }
+        }
+    }
+
+    /// The long press's Sign-In Details, which shows the account and its password: Face ID first, as for the pages.
+    func askSignIn() {
+        Task {
+            guard await RemoteLock.shared.unlock() else { return }
+            signingIn = SignInAsk()
+        }
     }
 
     func show(_ kind: RemoteKind) {
@@ -282,14 +306,14 @@ extension View {
         .navigationDestination(item: $route.opened) { kind in
             if let host {
                 switch kind {
-                case .terminal: TerminalPage(mac: host.address, name: host.name)
-                case .files: FilesPage(mac: host.address, name: host.name)
+                case .terminal: TerminalPage(mac: host.address, name: host.name).lockedPage()
+                case .files: FilesPage(mac: host.address, name: host.name).lockedPage()
                 case .screen: EmptyView()
                 }
             }
         }
         .fullScreenCover(isPresented: $route.sharing) {
-            if let host, host.isMac { ScreenPage(mac: host.address, name: host.name) }
+            if let host, host.isMac { ScreenPage(mac: host.address, name: host.name).lockedPage() }
         }
     }
 }
