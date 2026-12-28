@@ -266,10 +266,10 @@ enum ScreenQuality: String, CaseIterable, Identifiable {
         // The Mac's own sound stays on the Mac. A dropped connection is said, not retried behind the person's back.
         // Across Fleet's own Tailscale the picture comes over its TCP connection: High's video, which needs UDP, falls
         // back to Standard there.
-        VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
-                         enableRemoteAudio: false,
-                         reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0),
-                         transportProvider: tunnel)
+        return VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
+                                enableRemoteAudio: false,
+                                reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0),
+                                transportProvider: tunnel)
     }
 }
 
