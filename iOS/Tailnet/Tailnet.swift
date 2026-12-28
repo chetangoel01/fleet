@@ -244,7 +244,7 @@ nonisolated final class Link: @unchecked Sendable {
 
     func set(proxy: TailnetProxy) {
         let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: proxy.port)!)
-        let socks = ProxyConfiguration(socksv5Proxy: endpoint)
+        var socks = ProxyConfiguration(socksv5Proxy: endpoint)
         socks.applyCredential(username: "tsnet", password: proxy.password)
         socks.allowFailover = false             // never straight to the Mac behind the proxy's back
         let configuration = URLSessionConfiguration.ephemeral

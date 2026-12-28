@@ -171,16 +171,35 @@ final class FleetPhoneUITests: XCTestCase {
     ///   TEST_RUNNER_FLEET_REMOTE=/tmp/fleet-remote-test TEST_RUNNER_FLEET_USER=$USER xcodebuild test -project Fleet.xcodeproj -scheme FleetPhone -destination 'platform=iOS Simulator,name=Fleet iPhone 17' -only-testing:FleetPhoneUITests/FleetPhoneUITests/testRemoteAccess -resultBundlePath build/remote.xcresult
     ///   iOSUITests/remote-test-servers.sh stop /tmp/fleet-remote-test
     func testRemoteAccess() throws {
+        try remoteAccess(at: "127.0.0.1")
+    }
+
+    /// testRemoteAccess across the tailnet, through Fleet's own Tailscale connection (iOS/Tailnet), against the same
+    /// stand-ins started at this Mac's Tailscale address, TEST_RUNNER_FLEET_TAILNET_ADDRESS (`FLEET_LISTEN=… start`).
+    /// The simulator's Fleet must have been signed in to Tailscale once (its Macs sheet, Tailscale in Fleet); it keeps
+    /// the sign-in under the device name TEST_RUNNER_FLEET_TAILNET_HOST. The connections then come from that device's
+    /// own Tailscale address, which the stand-in sshd's log shows, and not through this Mac's Tailscale app.
+    func testTailnetRemoteAccess() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["FLEET_TAILNET_ADDRESS"], let host = environment["FLEET_TAILNET_HOST"] else {
+            throw XCTSkip("FLEET_TAILNET_ADDRESS is not set")
+        }
+        // The helper is asked on a port where none answers, so the page is the silent one, as on the loopback, and no
+        // helper vouches for the Mac's own SSH identity in place of the stand-in's.
+        try remoteAccess(at: address, arguments: ["-tailnetOn", "YES", "-tailnetHost", host, "-helperPort", "4796"])
+    }
+
+    private func remoteAccess(at address: String, arguments: [String] = []) throws {
         let environment = ProcessInfo.processInfo.environment
         guard let stand = environment["FLEET_REMOTE"], let user = environment["FLEET_USER"] else { throw XCTSkip("FLEET_REMOTE is not set") }
         let dir = URL(fileURLWithPath: stand)
         continueAfterFailure = false
-        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"]
+        let data = try JSONSerialization.data(withJSONObject: [["name": address, "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"] + arguments
         app.launch()
 
         // The page of a Mac whose helper does not answer still has Terminal, Files and Screen.
-        app.buttons["127.0.0.1"].tap()
+        app.buttons[address].tap()
         let terminal = app.buttons["remote-terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["remote-reach"].waitForExistence(timeout: 10), "the page must say whether Remote Login answers")
@@ -196,7 +215,7 @@ final class FleetPhoneUITests: XCTestCase {
             XCTAssertTrue(terminal.waitForExistence(timeout: 5))
             terminal.press(forDuration: 1.2)
             app.buttons["Sign-In Details…"].tap()
-            XCTAssertTrue(app.navigationBars["Sign In to 127.0.0.1"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Sign In to \(address)"].waitForExistence(timeout: 5))
             // At the form's end, which a list makes only once it is scrolled to.
             let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
             for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
@@ -227,7 +246,7 @@ final class FleetPhoneUITests: XCTestCase {
 
         // The first connection asks whether to trust the Mac's identity.
         let trust = app.alerts.buttons["Trust"]
-        XCTAssertTrue(trust.waitForExistence(timeout: 15), "the stand-in sshd must answer on 127.0.0.1:2222")
+        XCTAssertTrue(trust.waitForExistence(timeout: 20), "the stand-in sshd must answer on \(address):2222")
         keep("trust")
         trust.tap()
         let typed = dir.appendingPathComponent("typed.txt")
