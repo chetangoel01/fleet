@@ -510,7 +510,6 @@ private struct CodeView: View {
     var wrap: Bool
     var find: FindState?
     @Environment(\.colorScheme) private var scheme
-    @ScaledMetric(relativeTo: .caption2) private var digit: CGFloat = 6.8
 
     var body: some View {
         let dark = scheme == .dark
@@ -523,7 +522,7 @@ private struct CodeView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if case .tail = document.cut { note }
                     ForEach(lines) { line in
-                        CodeRow(line: line, digits: digits, digit: digit, wrap: wrap, dark: dark,
+                        CodeRow(line: line, digits: digits, wrap: wrap, dark: dark,
                                 marks: marks[line.id]?.map { ($0.element.range, $0.element == current) } ?? [])
                             .id(line.id)
                     }
@@ -560,7 +559,6 @@ private struct CodeView: View {
 struct CodeRow: View {
     var line: CodeLine
     var digits: Int
-    var digit: CGFloat
     var wrap: Bool
     var dark: Bool
     var marks: [(range: Range<Int>, current: Bool)] = []
@@ -568,11 +566,16 @@ struct CodeRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             if digits > 0 {
-                Text(line.number.map(String.init) ?? "")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(CodeColors.number(dark: dark))
-                    .frame(width: CGFloat(digits) * digit, alignment: .trailing)
-                    .accessibilityHidden(true)
+                // As wide as the longest number, measured in the font itself, so 10 and 100 never shrink to "…".
+                ZStack(alignment: .trailing) {
+                    Text(String(repeating: "0", count: digits)).hidden()
+                    Text(line.number.map(String.init) ?? "")
+                }
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(CodeColors.number(dark: dark))
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityHidden(true)
             }
             Text(attributed)
                 .font(.system(.footnote, design: .monospaced))
@@ -616,14 +619,13 @@ struct CodePeek: View {
     @State private var lines: [CodeLine]?
     @State private var notText = false
     @Environment(\.colorScheme) private var scheme
-    @ScaledMetric(relativeTo: .caption2) private var digit: CGFloat = 6.8
 
     var body: some View {
         let dark = scheme == .dark
         VStack(alignment: .leading, spacing: 0) {
             if let lines {
                 ForEach(lines) { line in
-                    CodeRow(line: line, digits: 2, digit: digit, wrap: false, dark: dark)
+                    CodeRow(line: line, digits: 2, wrap: false, dark: dark)
                 }
                 Spacer(minLength: 0)
             } else if notText {

@@ -209,7 +209,7 @@ private struct MarkdownCode: View {
         ScrollView(.horizontal) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(lines ?? plain) { line in
-                    CodeRow(line: line, digits: 0, digit: 0, wrap: false, dark: dark)
+                    CodeRow(line: line, digits: 0, wrap: false, dark: dark)
                 }
             }
             .padding(.vertical, 10)
