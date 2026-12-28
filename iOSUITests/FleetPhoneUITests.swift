@@ -201,7 +201,7 @@ final class FleetPhoneUITests: XCTestCase {
         if viaTailnet {
             // Signed in, or the connections would go this Mac's way and the test would prove nothing.
             app.buttons["Macs"].tap()
-            XCTAssertTrue(app.descendants(matching: .any)["tailnet-name"].waitForExistence(timeout: 20),
+            XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 20),
                           "the simulator's Fleet must be signed in to its own Tailscale")
             app.navigationBars["Macs"].buttons["Done"].tap()
         }
@@ -642,9 +642,12 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertEqual(app.buttons["tailnet-sign-in"].label, "Sign In Again")
         keep("tailnet signed out")
         app.buttons["Macs"].tap()
-        XCTAssertTrue(app.staticTexts["Signed out by Tailscale"].waitForExistence(timeout: 5))
+        let state = app.descendants(matching: .any)["tailnet-state"]
+        XCTAssertTrue(scrolledTo(state, within: 10))
+        XCTAssertTrue(state.label.contains("Signed out by Tailscale") || (state.value as? String)?.contains("Signed out by Tailscale") == true
+                      || app.staticTexts["Signed out by Tailscale"].exists, "the sheet says so: \(state.label)")
         let signOut = app.buttons["tailnet-sign-out"]
-        for _ in 0..<6 where !signOut.isHittable { app.swipeUp() }
+        XCTAssertTrue(scrolledTo(signOut, within: 5))
         keep("tailnet signed out sheet")
         signOut.tap()
         let sure = app.buttons.matching(NSPredicate(format: "label == 'Sign Out'")).firstMatch
@@ -679,15 +682,30 @@ final class FleetPhoneUITests: XCTestCase {
         waitForExpectations(timeout: 20)
 
         app.buttons["Macs"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["tailnet-name"].waitForExistence(timeout: 10))
-        let first = app.descendants(matching: .any)["tailnet-path \(names[0])"]
-        for _ in 0..<6 where !first.isHittable { app.swipeUp() }
+        XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 10))
+        XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-path \(names[names.count - 1])"], within: 10))
         let reached = NSPredicate(format: "label CONTAINS 'direct' OR label CONTAINS 'relay'")
         for name in names {
             expectation(for: reached, evaluatedWith: app.descendants(matching: .any)["tailnet-path \(name)"])
         }
         waitForExpectations(timeout: 30)
         keep("tailnet sheet")
+    }
+
+    /// Scrolls the sheet's list up until `element` is on screen: a list draws only the rows it shows. Within `seconds`.
+    private func scrolledTo(_ element: XCUIElement, within seconds: Double) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        var swipes = 0
+        while Date() < until {
+            if element.exists && element.isHittable { return true }
+            if swipes < 8 {
+                app.swipeUp(velocity: .slow)
+                swipes += 1
+            } else {
+                usleep(500_000)
+            }
+        }
+        return element.exists && element.isHittable
     }
 
     /// Waits up to 15 seconds for `test` to hold of the file at `url`.
