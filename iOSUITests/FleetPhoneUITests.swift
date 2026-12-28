@@ -575,6 +575,7 @@ final class FleetPhoneUITests: XCTestCase {
         try tailnetLaunch(folder: "tailnet-ui-test", ["-tailnetAskAfter", "0"])
         let ask = app.descendants(matching: .any)["tailnet-ask"]
         XCTAssertTrue(ask.waitForExistence(timeout: 20), "nothing answers and Fleet is not signed in: the card asks")
+        sleep(1)        // the card fades in as the Macs' cards move down: a tap before that lands on a card
         XCTAssertTrue(app.staticTexts["Reach your Macs from anywhere"].exists)
         XCTAssertFalse(app.staticTexts["Can’t reach your Macs"].exists, "one card, in place of the out-of-reach one")
         keep("tailnet ask")
@@ -591,6 +592,7 @@ final class FleetPhoneUITests: XCTestCase {
         try tailnetLaunch(folder: "tailnet-ui-test", ["-tailnetAskAfter", "0"])
         let signIn = app.buttons["tailnet-sign-in"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 20))
+        sleep(1)
         signIn.tap()
         // iOS's own question first, in the app or from SpringBoard depending on the version.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -636,6 +638,7 @@ final class FleetPhoneUITests: XCTestCase {
         continueAfterFailure = false
         try tailnetLaunch(folder: "tailnet-ui-signed-out", ["-tailnetPretendSignedOut", "YES", "-tailnetAskAfter", "0"])
         XCTAssertTrue(app.staticTexts["Tailscale signed Fleet out"].waitForExistence(timeout: 30))
+        sleep(1)
         XCTAssertEqual(app.buttons["tailnet-sign-in"].label, "Sign In Again")
         keep("tailnet signed out")
         app.buttons["Macs"].tap()
