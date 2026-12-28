@@ -43,7 +43,7 @@ final class Tailnet {
     /// The device name on the tailnet. A UI test passes `-tailnetHost` so a simulator is not taken for the phone.
     private var hostName: String { UserDefaults.standard.string(forKey: "tailnetHost") ?? "fleet-iphone" }
 
-    nonisolated static let link = Link()
+    nonisolated static let link = TailnetLink()
     private var started: Date?
     private var watching: Task<Void, Never>?
 
@@ -230,7 +230,7 @@ nonisolated struct TailnetProxy: Sendable {
 }
 
 /// The kit's handle and proxy, read from any thread.
-nonisolated final class Link: @unchecked Sendable {
+nonisolated final class TailnetLink: @unchecked Sendable {
     private let lock = NSLock()
     private var _handle: Int32?
     private var _proxy: TailnetProxy?
@@ -324,7 +324,7 @@ extension Tailnet {
     }
 
     /// Logs this device out of the tailnet through the kit's LocalAPI, so its keys stop working at once.
-    nonisolated static func logOut(_ link: Link) {
+    nonisolated static func logOut(_ link: TailnetLink) {
         guard let proxy = link.proxy, let url = URL(string: "http://127.0.0.1:\(proxy.port)/localapi/v0/logout") else { return }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.httpMethod = "POST"
