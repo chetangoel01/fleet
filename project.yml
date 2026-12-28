@@ -4,6 +4,8 @@ options:
   deploymentTarget:
     macOS: "15.0"
     iOS: "26.0"
+  # Tailscale's kit for the iPhone app (iOS/Tailnet), built from Tailscale's source the first time, then at once.
+  preGenCommand: iOS/Tailnet/build-tailscalekit.sh --if-possible
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
@@ -112,8 +114,8 @@ targets:
       - package: rootshell-vnc
         product: rootshellVNC
       # Fleet's own Tailscale connection (iOS/Tailnet): Tailscale's kit, built from Tailscale's source by
-      # iOS/Tailnet/build-tailscalekit.sh before the first build; SwiftNIO's own sockets take over the connections it
-      # dials for SSH, and the screen's byte stream is rootshell-vnc's.
+      # iOS/Tailnet/build-tailscalekit.sh when xcodegen makes the project (preGenCommand above); SwiftNIO's own sockets
+      # take over the connections it dials for SSH, and the screen's byte stream is rootshell-vnc's.
       - framework: build/TailscaleKit.xcframework
         embed: true
         codeSign: true

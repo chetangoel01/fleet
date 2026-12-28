@@ -16,7 +16,7 @@ struct FleetPhone: App {
     @Environment(\.scenePhase) private var phase
 
     init() {
-        // The helpers' http goes through Fleet's own Tailscale connection while it is on.
+        // The helpers' and the Pi's http go across Fleet's own Tailscale once it is signed in (iOS/Tailnet).
         routedSession = { @Sendable in await Tailnet.session() }
         Tailnet.shared.start("launch")
     }
@@ -357,11 +357,6 @@ final class Store {
             return Task {
                 let sent = Date()
                 let answer = await fetch(machine)
-                if Tailnet.carries {
-                    var answered = "did not answer"
-                    if case .status = answer { answered = "answered" }
-                    Tailnet.shared.note(String(format: "%@ %@ in %.2f s", name, answered, Date().timeIntervalSince(sent)))
-                }
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
                 pending.remove(name)

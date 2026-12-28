@@ -27,7 +27,7 @@ struct ScreenPage: View {
                                   initialPointerMode: ScreenPointer.current,
                                   hudMenuExtras: VNCHUDMenuExtras(display: {
                     Picker("Quality", selection: Binding(get: { ScreenQuality.current }, set: { change($0) })) {
-                        ForEach(ScreenQuality.allCases) { Text($0.title).tag($0) }
+                        ForEach(ScreenQuality.offered) { Text($0.title).tag($0) }
                     }
                 }))
                 .desktopControls(controls)
@@ -256,16 +256,22 @@ enum ScreenQuality: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The choice as last made, where it can be had: across Fleet's own Tailscale, High Performance is Standard.
     static var current: ScreenQuality {
-        get { UserDefaults.standard.string(forKey: "screenQuality").flatMap(ScreenQuality.init) ?? .standard }
+        get {
+            let chosen = UserDefaults.standard.string(forKey: "screenQuality").flatMap(ScreenQuality.init) ?? .standard
+            return offered.contains(chosen) ? chosen : .standard
+        }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "screenQuality") }
     }
+
+    /// High Performance's video needs UDP, which Fleet's own Tailscale does not carry for an app: across it, the picture
+    /// comes over its one TCP connection, Standard or Full Quality.
+    static var offered: [ScreenQuality] { Tailnet.carries ? [.standard, .full] : allCases }
 
     var configuration: VNCConfiguration {
         let tunnel: VNCTransportProvider? = Tailnet.carries ? tailnetTransport : nil
         // The Mac's own sound stays on the Mac. A dropped connection is said, not retried behind the person's back.
-        // Across Fleet's own Tailscale the picture comes over its TCP connection: High's video, which needs UDP, falls
-        // back to Standard there.
         return VNCConfiguration(videoQualityMode: self == .high ? .adaptive : self == .full ? .fullQuality : .standard,
                                 enableRemoteAudio: false,
                                 reconnectionPolicy: VNCReconnectionPolicy(isEnabled: false, maximumAttempts: 0),
