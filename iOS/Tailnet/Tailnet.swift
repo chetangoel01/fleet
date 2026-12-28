@@ -521,9 +521,16 @@ extension Tailnet {
         }
         return TailnetStatus(backendState: json["BackendState"] as? String ?? "?",
                              authURL: (json["AuthURL"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                             name: (me?["HostName"] as? String) ?? "",
+                             name: shownName(me),
                              tailnet: ((json["CurrentTailnet"] as? [String: Any])?["Name"] as? String) ?? "",
                              peers: peers)
+    }
+
+    /// The name Tailscale's admin page and the tailnet's other devices show: the first part of its MagicDNS name, which
+    /// can differ from the name Fleet asked for (renamed there, or taken by another device), else that name.
+    nonisolated private static func shownName(_ me: [String: Any]?) -> String {
+        let dns = ((me?["DNSName"] as? String) ?? "").split(separator: ".").first.map(String.init) ?? ""
+        return dns.isEmpty ? (me?["HostName"] as? String) ?? "" : dns
     }
 
     nonisolated static func loopback(_ sd: Int32) -> TailnetProxy? {
