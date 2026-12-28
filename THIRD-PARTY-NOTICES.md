@@ -1,6 +1,6 @@
 # Third-party notices
 
-Fleet's iPhone app builds these open-source packages into itself for Terminal, Files and Screen Sharing (`project.yml`, `packages:`), and carries highlight.js for the colours of code in Files (`iOS/Highlight/`: its published build, `highlight.min.js`, and some of its language files, as `@highlightjs/cdn-assets` ships them). Each is used as published; Fleet changes none of them. Their licences and notices follow, as each package ships them.
+Fleet's iPhone app builds these open-source packages into itself for Terminal, Files and Screen Sharing (`project.yml`, `packages:`), and carries highlight.js for the colours of code in Files (`iOS/Highlight/`: its published build, `highlight.min.js`, and some of its language files, as `@highlightjs/cdn-assets` ships them). For its own Tailscale connection it embeds TailscaleKit, which `iOS/Tailnet/build-tailscalekit.sh` builds from Tailscale's source at a pinned commit; it carries Tailscale and the Go modules listed under it. Each is used as published; Fleet changes none of them. Their licences and notices follow, as each package ships them.
 
 | Package | Version | Licence | Used for |
 | --- | --- | --- | --- |
@@ -16,6 +16,8 @@ Fleet's iPhone app builds these open-source packages into itself for Terminal, F
 | [swift-atomics](https://github.com/apple/swift-atomics) | 1.3.1 | Apache 2.0 with the Runtime Library Exception | swift-nio |
 | [swift-collections](https://github.com/apple/swift-collections) | 1.7.8 | Apache 2.0 with the Runtime Library Exception | swift-nio |
 | [highlight.js](https://github.com/highlightjs/highlight.js) | 11.13.0 | BSD 3-Clause | code in colour in Files, run in JavaScriptCore on the phone |
+| [TailscaleKit (libtailscale)](https://github.com/tailscale/libtailscale) | commit 6e39932 (2026-12-08) | BSD 3-Clause | Fleet's own Tailscale connection |
+| [Tailscale](https://github.com/tailscale/tailscale) | 1.106.3 | BSD 3-Clause | inside TailscaleKit |
 
 The idea of putting these on each Mac's page came from [Orbit](https://github.com/ashhart/Orbit), which uses several of the same packages. None of Orbit's own code is in Fleet.
 
@@ -82,6 +84,110 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## TailscaleKit and Tailscale (BSD 3-Clause)
+
+TailscaleKit, from libtailscale:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2023 Tailscale & AUTHORS.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Tailscale (`tailscale.com`), which TailscaleKit carries:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2020 Tailscale Inc & contributors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### The Go modules inside TailscaleKit
+
+TailscaleKit's Go half is built with Go 1.27.5, whose standard library is BSD 3-Clause (Copyright 2009 The Go Authors), from these modules, as `go list -deps` lists them for iOS at libtailscale's pinned commit. Each one's licence and notices are in its source at that version; the Apache 2.0 text is below.
+
+| Module | Version | Licence |
+| --- | --- | --- |
+| `filippo.io/edwards25519` | v1.2.0 | BSD 3-Clause |
+| `github.com/creachadair/msync` | v0.10.1 | BSD 2-Clause |
+| `github.com/fxamacker/cbor/v2` | v2.9.3 | MIT |
+| `github.com/gaissmai/bart` | v0.29.0 | MIT |
+| `github.com/go-json-experiment/json` | v0.0.0-20260820222146-c27c302e5fc3 | BSD 3-Clause |
+| `github.com/golang/groupcache` | v0.0.0-20241129210726-2c02b8208cf8 | Apache 2.0 |
+| `github.com/google/btree` | v1.1.3 | Apache 2.0 |
+| `github.com/hdevalence/ed25519consensus` | v0.2.0 | BSD 3-Clause |
+| `github.com/huin/goupnp` | v1.3.0 | BSD 2-Clause |
+| `github.com/klauspost/compress` | v1.20.2 | Apache 2.0 |
+| `github.com/pires/go-proxyproto` | v0.15.0 | Apache 2.0 |
+| `github.com/tailscale/peercred` | v0.0.0-20250107143737-35a0c7bd7edc | BSD 3-Clause |
+| `github.com/tailscale/web-client-prebuilt` | v0.0.0-20260917222731-e0ed2d0d0fea | BSD 3-Clause |
+| `github.com/tailscale/wireguard-go` | v0.0.0-20261121000637-a8c4fbf26d6c | MIT |
+| `github.com/x448/float16` | v0.8.4 | MIT |
+| `go4.org/mem` | v0.0.0-20240501181205-ae6ca9944745 | Apache 2.0 |
+| `go4.org/netipx` | v0.0.0-20260823151212-3075585bcbeb | BSD 3-Clause |
+| `golang.org/x/crypto` | v0.59.0 | BSD 3-Clause |
+| `golang.org/x/exp` | v0.0.0-20260908205506-85c1c2202aba | BSD 3-Clause |
+| `golang.org/x/net` | v0.62.0 | BSD 3-Clause |
+| `golang.org/x/oauth2` | v0.37.0 | BSD 3-Clause |
+| `golang.org/x/sync` | v0.25.0 | BSD 3-Clause |
+| `golang.org/x/sys` | v0.50.0 | BSD 3-Clause |
+| `golang.org/x/term` | v0.48.0 | BSD 3-Clause |
+| `golang.org/x/text` | v0.44.0 | BSD 3-Clause |
+| `golang.org/x/time` | v0.16.0 | BSD 3-Clause |
+| `gvisor.dev/gvisor` | v0.0.0-20261117040555-0303b2605d5e | Apache 2.0 |
+| `tailscale.com` | v1.106.3 | BSD 3-Clause |
 
 ## rootshell-vnc (MIT)
 

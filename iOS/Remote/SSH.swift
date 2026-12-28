@@ -82,7 +82,7 @@ nonisolated final class SSHConnection: @unchecked Sendable {
     static func open(host: String, port: Int, user: String, password: String, key: NIOSSHPrivateKey?,
                      check: @escaping HostKeyCheck) async throws -> SSHConnection {
         // Across Fleet's own Tailscale, on a socket the kit dialed, which SwiftNIO's own sockets take over.
-        let viaTailnet = Tailnet.carries
+        let viaTailnet = Tailnet.carries(host)
         let loop = viaTailnet ? MultiThreadedEventLoopGroup.singleton.next() : NIOTSEventLoopGroup.singleton.next()
         let ready = loop.makePromise(of: Void.self)
         let auth = Authenticator(user: user, password: password, key: key)

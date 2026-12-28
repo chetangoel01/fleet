@@ -5,7 +5,7 @@
 //
 // What goes through it, once it is on the tailnet:
 // - the helpers' and the Pi's http (status, commands, pictures): URLSession through the SOCKS5 proxy the kit serves on
-//   the phone's loopback, behind a password of its own (helperSession() in Shared/FleetStatus.swift);
+//   the phone's loopback, behind a password of its own (helperSession(for:) in Shared/FleetStatus.swift);
 // - Terminal and Files (SSH), Screen (VNC) and the knock that tells whether a Mac answers: a TCP connection the kit dials
 //   itself and hands over as a socket (dial). SwiftNIO adopts it for SSH; TailnetStream reads and writes it for the
 //   screen. Network's own SOCKS client is kept out of those: it can hold back what a server says first, and an SSH or
@@ -607,9 +607,23 @@ extension Tailnet {
         }
     }
 
-    /// The session for the helpers' http across Fleet's own Tailscale, once it is on the tailnet; nil to go direct.
-    nonisolated static func session() async -> URLSession? {
-        guard carries, await ready(within: 15) != nil else { return nil }
+    /// Whether a connection to `host` goes across Fleet's own Tailscale: a Tailscale address (100.64.0.0/10,
+    /// fd7a:115c:a1e0::/48) or a name, which the tailnet looks up, while it carries the app's connections. Never this
+    /// phone's loopback, a home network's address or a .local name, which only the phone's own network reaches.
+    nonisolated static func carries(_ host: String) -> Bool {
+        guard carries else { return false }
+        let host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        if let v4 = IPv4Address(host) {
+            let bytes = [UInt8](v4.rawValue)
+            return bytes[0] == 100 && bytes[1] & 0xC0 == 64
+        }
+        if let v6 = IPv6Address(host) { return [UInt8](v6.rawValue).prefix(6) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0] }
+        return host != "localhost" && !host.hasSuffix(".local")
+    }
+
+    /// The session for `url` across Fleet's own Tailscale, once it is on the tailnet; nil to go the phone's own way.
+    nonisolated static func session(for url: URL) async -> URLSession? {
+        guard let host = url.host(), carries(host), await ready(within: 15) != nil else { return nil }
         return link.session
     }
 

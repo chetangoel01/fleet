@@ -82,7 +82,7 @@ struct Picture: View {
         }
         .task(id: "\(mac.picture?.absoluteString ?? "")#\(attempt)") {
             guard image == nil, let url = mac.picture,
-                  let (data, response) = try? await helperSession().data(for: URLRequest(url: url, timeoutInterval: 6)),
+                  let (data, response) = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 6)),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             loaded = UIImage(data: data)
             if let loaded { Self.kept[url] = loaded }
@@ -371,7 +371,7 @@ final class Favicons {
     }
 
     nonisolated private static func fetch(_ url: URL) async throws -> (Data, URLResponse) {
-        try await helperSession().data(for: URLRequest(url: url, timeoutInterval: 4))
+        try await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 4))
     }
 
     nonisolated private static func attribute(_ name: String, in tag: String) -> String? {

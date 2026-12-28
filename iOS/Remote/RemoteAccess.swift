@@ -239,7 +239,7 @@ nonisolated enum Knock: Sendable { case open, refused, silent }
 
 /// Opens a TCP connection to `host`'s `port` and closes it at once, to see whether anything listens there.
 nonisolated func knock(_ host: String, port: Int, within seconds: Double = 4) async -> Knock {
-    if Tailnet.carries {
+    if Tailnet.carries(host) {
         do {
             Darwin.close(try await Tailnet.dial(host, port, within: seconds))
             return .open

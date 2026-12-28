@@ -17,7 +17,7 @@ struct FleetPhone: App {
 
     init() {
         // The helpers' and the Pi's http go across Fleet's own Tailscale once it is signed in (iOS/Tailnet).
-        routedSession = { @Sendable in await Tailnet.session() }
+        routedSession = { @Sendable url in await Tailnet.session(for: url) }
         Tailnet.shared.start("launch")
     }
 
@@ -252,7 +252,7 @@ final class Store {
         guard let url = watcher.flatMap({ URL(string: "status", relativeTo: $0) }) else { return nil }
         piAsked += 1
         let ask = piAsked
-        let data = try? await helperSession().data(for: URLRequest(url: url, timeoutInterval: 4)).0
+        let data = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 4)).0
         if Task.isCancelled { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -300,7 +300,7 @@ final class Store {
         let watch = Self.watchList(saved)
         guard let push, let watcher, push.device != keyMark(deviceToken) || push.watching != watch,
               let request = signUpRequest(to: watcher, token: deviceToken, topic: topic, team: team, watch: watch, key: key) else { return }
-        _ = try? await helperSession().data(for: request)
+        _ = try? await helperSession(for: request.url).data(for: request)
     }
 
     /// Reads the key from the Keychain (nil), or saves one there, or removes it (.some(nil)).
