@@ -160,6 +160,7 @@ final class Tailnet {
                         guard let proxy else { state = .failed("Tailscale's proxy did not open"); break }
                         Self.link.set(proxy: proxy)
                         note("on the tailnet in \(since(started)), proxy on port \(proxy.port)")
+                        if let target = UserDefaults.standard.string(forKey: "tailnetSpeed") { Task { await Self.speed(target) } }
                     }
                     state = .running(name: status.name, address: status.address, tailnet: status.tailnet)
                     paths = status.paths
@@ -390,6 +391,36 @@ extension Tailnet {
         }
         record(String(format: "dialed %@ in %.2f s", address, Date().timeIntervalSince(asked)))
         return socket
+    }
+}
+
+extension Tailnet {
+    /// TEST: reads everything a TCP server at `target` ("host:port") sends, across the tailnet, and notes how fast it came.
+    /// A UI test or a launch passes it as `-tailnetSpeed`.
+    nonisolated static func speed(_ target: String) async {
+        let parts = target.split(separator: ":")
+        guard parts.count == 2, let port = Int(parts[1]) else { return }
+        do {
+            let started = Date()
+            let socket = try await dial(String(parts[0]), port)
+            let total: Int = await withCheckedContinuation { done in
+                Thread.detachNewThread {
+                    var bytes = [UInt8](repeating: 0, count: 1 << 16), total = 0
+                    while true {
+                        let count = Darwin.read(socket, &bytes, bytes.count)
+                        if count <= 0 { break }
+                        total += count
+                    }
+                    Darwin.close(socket)
+                    done.resume(returning: total)
+                }
+            }
+            let seconds = Date().timeIntervalSince(started)
+            record(String(format: "speed: %.1f MB in %.2f s, %.1f MB/s (%.0f Mbit/s)", Double(total) / 1e6, seconds,
+                          Double(total) / 1e6 / seconds, Double(total) * 8 / 1e6 / seconds))
+        } catch {
+            record("speed: \(error.localizedDescription)")
+        }
     }
 }
 
