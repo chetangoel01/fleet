@@ -194,6 +194,10 @@ targets:
         # otherwise refuses a program. Tailscale already encrypts that traffic.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # What macOS shows when the helper first tells the home network where to find this Mac (Bonjour), which a
+        # launchd agent must be allowed to. The cask's job names Fleet as the app it belongs to, so the question is Fleet's.
+        NSLocalNetworkUsageDescription: Fleet lets your iPhone find this Mac on your Wi‑Fi and talk to it directly.
+        NSBonjourServices: [_fleet._tcp]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleetd

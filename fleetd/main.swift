@@ -42,6 +42,15 @@ var hostKeyFolder = "/etc/ssh"
 /// The answer to "Allow this iPhone?" that `--allow-answer yes` or `no` gives in place of the person at this Mac, for
 /// the check. Nil, as launchd starts the helper, asks on this Mac's screen.
 var allowAnswer: Bool?
+/// The port the helper also answers on over the networks this Mac is on, its home Wi‑Fi first: 4792, encrypted with
+/// this helper's own certificate, and found by Bonjour as `_fleet._tcp`. There an iPhone pairs with this Mac (below) and
+/// then asks it everything with its own key; nothing is answered without one but the pairing itself and this Mac's
+/// picture. `--lan-port` names another port, 0 turns it off; `--lan-address` keeps it to one address, and `--no-bonjour`
+/// leaves it unadvertised, for the check.
+var lanPort: UInt16 = 4792
+var lanAddress: String?
+var bonjour = true
+
 var once = false
 var waking: String?
 var picturing = false
@@ -67,6 +76,9 @@ while let argument = arguments.next() {
     case "--authorized-keys": authorizedKeysFile = arguments.next() ?? authorizedKeysFile
     case "--host-keys": hostKeyFolder = arguments.next() ?? hostKeyFolder
     case "--allow-answer": allowAnswer = arguments.next() == "yes"
+    case "--lan-port": lanPort = UInt16(arguments.next() ?? "") ?? lanPort
+    case "--lan-address": lanAddress = arguments.next()
+    case "--no-bonjour": bonjour = false
     case "--once": once = true
     case "--wake": waking = arguments.next() ?? ""
     case "--picture": picturing = true
@@ -831,13 +843,15 @@ func commandKey() -> String? {
     return key.utf8.count >= 32 ? key : nil
 }
 
-/// Whether a request carries this Mac's key in its X-Fleet-Key header. Every byte is compared, so how long the
-/// answer takes does not say how much of a guess was right.
+/// Whether a request carries this Mac's key in its X-Fleet-Key header, or the key of an iPhone let in by pairing. Every
+/// byte is compared, so how long the answer takes does not say how much of a guess was right.
 func keyed(_ lines: [String]) -> Bool {
-    let name = "x-fleet-key:"
-    guard let key = commandKey(), let line = lines.dropFirst().first(where: { $0.lowercased().hasPrefix(name) }) else { return false }
-    let given = Array(line.dropFirst(name.count).trimmingCharacters(in: .whitespaces).utf8), wanted = Array(key.utf8)
-    return given.count == wanted.count && zip(given, wanted).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    guard let value = header(lines, "X-Fleet-Key") else { return false }
+    if let key = commandKey() {
+        let given = Array(value.utf8), wanted = Array(key.utf8)
+        if given.count == wanted.count && zip(given, wanted).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0 { return true }
+    }
+    return phoneKeyed(value)
 }
 
 /// What the status says of the key, so an iPhone can tell that its own is this Mac's without sending it: the
@@ -1727,6 +1741,9 @@ func status() -> [String: Any] {
     }
     result["slow_ms"] = slow
     if let mark = keyMark() { result["key"] = mark }
+    // The marks of the iPhones let in, so one can tell it still is; and where this Mac answers on the home network.
+    result["phones"] = phones().map(\.mark)
+    if let lanFingerprint { result["lan"] = ["port": Int(lanPort), "fingerprint": lanFingerprint] }
     result["remote_login"] = remoteLogin()
     if screenLocked() { result["locked"] = true }
     if let app = stoppedBy.value { result["restart_stopped_by"] = app }
@@ -1767,6 +1784,324 @@ func snapshot() -> Data {
     return body
 }
 
+// MARK: The home network
+
+/// Where the helper keeps what pairing makes, beside the key: its certificate (identity.p12) and the iPhones let in
+/// (phones.json), readable by this account alone.
+var stateFolder: String { (keyFile as NSString).deletingLastPathComponent }
+
+/// The certificate's file is protected by its permissions, as the key's is; a PKCS#12 must have a passphrase all the same.
+let identityPassphrase = "fleet"
+
+func hex<D: Sequence>(_ bytes: D) -> String where D.Element == UInt8 { bytes.map { String(format: "%02x", $0) }.joined() }
+func unhex(_ text: String) -> Data? {
+    guard text.count % 2 == 0, text.allSatisfy(\.isHexDigit) else { return nil }
+    var data = Data()
+    var index = text.startIndex
+    while index < text.endIndex {
+        let next = text.index(index, offsetBy: 2)
+        data.append(UInt8(text[index..<next], radix: 16)!)
+        index = next
+    }
+    return data
+}
+
+/// A header's value from the head of a request, or nil when it has none.
+func header(_ lines: [String], _ name: String) -> String? {
+    let prefix = name.lowercased() + ":"
+    return lines.dropFirst().first { $0.lowercased().hasPrefix(prefix) }.map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) }
+}
+
+/// This helper's own certificate and its key, made once by macOS's openssl: an ECDSA P-256 key, a certificate good for
+/// 20 years that names only "Fleet helper", in a PKCS#12 in the state folder. Nobody vouches for it: an iPhone learns its
+/// fingerprint while pairing, the six digits prove it is this Mac's, and from then on the iPhone talks to nothing else
+/// at this Mac's address. Read into memory only, so nothing goes into a keychain.
+struct Identity { let identity: SecIdentity; let fingerprint: String }
+
+func identity() -> Identity? {
+    let file = stateFolder + "/identity.p12"
+    if !FileManager.default.fileExists(atPath: file) { makeIdentity(file) }
+    guard let data = FileManager.default.contents(atPath: file) else { return nil }
+    var items: CFArray?
+    let options = [kSecImportExportPassphrase: identityPassphrase, kSecImportToMemoryOnly: true] as CFDictionary
+    guard SecPKCS12Import(data as CFData, options, &items) == errSecSuccess,
+          let found = (items as? [[String: Any]])?.first?[kSecImportItemIdentity as String] else { return nil }
+    let identity = found as! SecIdentity
+    var certificate: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate else { return nil }
+    return Identity(identity: identity, fingerprint: hex(SHA256.hash(data: SecCertificateCopyData(certificate) as Data)))
+}
+
+/// Makes the certificate in a folder of its own, then moves it into place, so a half-made one is never read.
+func makeIdentity(_ file: String) {
+    let folder = (file as NSString).deletingLastPathComponent
+    try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    guard let scratch = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                                     appropriateFor: URL(fileURLWithPath: folder), create: true) else { return }
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let key = scratch.appendingPathComponent("key.pem").path, cert = scratch.appendingPathComponent("cert.pem").path
+    let made = scratch.appendingPathComponent("identity.p12").path
+    let openssl = "/usr/bin/openssl"
+    do {
+        _ = try run(openssl, ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], mustSucceed: true, timeout: 10)
+        _ = try run(openssl, ["req", "-new", "-x509", "-sha256", "-days", "7300", "-key", key, "-out", cert, "-subj", "/CN=Fleet helper"],
+                    mustSucceed: true, timeout: 10)
+        _ = try run(openssl, ["pkcs12", "-export", "-inkey", key, "-in", cert, "-out", made, "-passout", "pass:\(identityPassphrase)"],
+                    mustSucceed: true, timeout: 10)
+        chmod(made, 0o600)
+        guard rename(made, file) == 0 else { throw Failure(message: String(cString: strerror(errno))) }
+        FileHandle.standardError.write(Data("fleetd: made this helper's certificate for the home network\n".utf8))
+    } catch {
+        FileHandle.standardError.write(Data("fleetd: could not make a certificate for the home network: \(error)\n".utf8))
+    }
+}
+
+/// The certificate's fingerprint while the helper answers on the home network, for the status.
+var lanFingerprint: String?
+
+// MARK: Pairing
+
+/// An iPhone let in by pairing: the name it gave, the SHA-256 of the key it made for this Mac, and when. Never the key
+/// itself, so the file gives nobody a way in. The same file as the helper for Linux and Windows keeps.
+struct Phone: Codable {
+    var name: String
+    var keySHA256: String
+    var added: String
+    enum CodingKeys: String, CodingKey { case name, keySHA256 = "key_sha256", added }
+    /// What the status shows of it, the same mark as of the Mac's own key (`mark`).
+    var mark: String { String(keySHA256.prefix(8)) }
+}
+
+var phonesFile: String { stateFolder + "/phones.json" }
+
+func phones() -> [Phone] {
+    FileManager.default.contents(atPath: phonesFile).flatMap { try? JSONDecoder().decode([Phone].self, from: $0) } ?? []
+}
+
+/// Writes the list through a file of its own that then takes the list's place, readable by this account alone.
+func savePhones(_ list: [Phone]) -> Bool {
+    guard let data = try? JSONEncoder().encode(list) else { return false }
+    try? FileManager.default.createDirectory(atPath: stateFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let scratch = phonesFile + ".new"
+    guard FileManager.default.createFile(atPath: scratch, contents: data, attributes: [.posixPermissions: 0o600]) else { return false }
+    return rename(scratch, phonesFile) == 0
+}
+
+/// Whether `given` is the key of an iPhone let in, every byte of every one compared.
+func phoneKeyed(_ given: String) -> Bool {
+    let wanted = Array(hex(SHA256.hash(data: Data(given.utf8))).utf8)
+    return phones().reduce(false) { found, phone in
+        let theirs = Array(phone.keySHA256.utf8)
+        return (theirs.count == wanted.count && zip(theirs, wanted).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0) || found
+    }
+}
+
+/// A pairing under way. One at a time: an iPhone begins with a commitment to a number it keeps to itself, gets the
+/// helper's number, then sends its own with the key it made for this Mac. Both sides work the same six digits out of the
+/// two numbers, the key and the helper's certificate as each sees it, and this Mac shows them while asking whether to
+/// let that iPhone in. A device in between would have to show the iPhone another certificate, and could not choose
+/// numbers that come out the same on both sides: it has one chance in a million.
+struct Pairing {
+    let session: String
+    let name: String
+    let commitment: Data
+    let nonce: Data             // the helper's
+    var key: String?            // the iPhone's, once sent
+    var state = "begun"         // then asking, then allowed, denied or ended
+    var changed = Date()
+    var question: CFUserNotification?
+}
+/// On the work queue, like the rest.
+var pairing: Pairing?
+/// No pairing begins for a while after one ends with Don't Allow, so a device on the network cannot keep asking.
+var quietUntil = Date.distantPast
+
+/// The six digits both sides show, as "482 913".
+func pairingDigits(fingerprint: String, key: String, phoneNonce: Data, helperNonce: Data) -> String {
+    var input = Data("fleet pairing 1".utf8)
+    input += unhex(fingerprint) ?? Data()
+    input += Data(SHA256.hash(data: Data(key.utf8)))
+    input += phoneNonce + helperNonce
+    let hash = Array(SHA256.hash(data: input))
+    let number = (UInt32(hash[0]) << 24 | UInt32(hash[1]) << 16 | UInt32(hash[2]) << 8 | UInt32(hash[3])) % 1_000_000
+    let digits = String(format: "%06u", number)
+    return digits.prefix(3) + " " + digits.suffix(3)
+}
+
+/// A name an iPhone gives itself, as the question and the list show it: printable, 64 characters at most.
+func cleanName(_ name: String?) -> String {
+    let kept = String((name ?? "").unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(64))
+        .trimmingCharacters(in: .whitespaces)
+    return kept.isEmpty ? "iPhone" : kept
+}
+
+/// A key an iPhone made for this Mac: 32 to 128 characters of base64url, as Fleet makes 32 random bytes.
+func pairingKey(_ given: String?) -> String? {
+    guard let given, (32...128).contains(given.count),
+          given.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+    return given
+}
+
+/// Asks the person at this Mac whether to let the iPhone in, in an alert of the system's own with Fleet's icon, which
+/// goes unanswered after 2 minutes. Don't Allow is the default button, so Return alone lets nothing in. `--allow-answer`
+/// answers in place of a person, for the check.
+func askToPair(_ name: String, _ digits: String, session: String) {
+    let answered: (Bool?) -> Void = { allowed in work.async { finishPairing(session, allowed: allowed) } }
+    FileHandle.standardError.write(Data("fleetd: asking whether to let in \u{201C}\(name)\u{201D} (\(digits))\n".utf8))
+    if let allowAnswer { answered(allowAnswer); return }
+    var details: [CFString: Any] = [
+        kCFUserNotificationAlertHeaderKey: "Allow \u{201C}\(name)\u{201D}?",
+        kCFUserNotificationAlertMessageKey: "It asks to watch this Mac with Fleet, and to restart it, keep it awake or put it to sleep when you "
+            + "ask. Allow it only if Fleet on that iPhone shows\n\n\(digits)",
+        kCFUserNotificationDefaultButtonTitleKey: "Don\u{2019}t Allow",
+        kCFUserNotificationAlternateButtonTitleKey: "Allow",
+    ]
+    if let icon = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Resources/AppIcon.icns"), FileManager.default.fileExists(atPath: icon.path) {
+        details[kCFUserNotificationIconURLKey] = icon
+    }
+    var error: Int32 = 0
+    guard let question = CFUserNotificationCreate(nil, 120, kCFUserNotificationCautionAlertLevel, &error, details as CFDictionary) else {
+        answered(false)
+        return
+    }
+    work.async { if pairing?.session == session { pairing?.question = question } }
+    Thread {
+        var response: CFOptionFlags = 0
+        let shown = CFUserNotificationReceiveResponse(question, 120, &response)
+        // Nil when nobody answered: 2 minutes went by, or the iPhone gave up and the question was taken down.
+        answered(shown == 0 && response & 0x3 != CFOptionFlags(kCFUserNotificationCancelResponse)
+                 ? response & 0x3 == CFOptionFlags(kCFUserNotificationAlternateResponse) : nil)
+    }.start()
+}
+
+/// Ends the question with its answer, and lets the iPhone in when it was Allow; nil is no answer. On the work queue.
+func finishPairing(_ session: String, allowed: Bool?) {
+    guard var current = pairing, current.session == session, current.state == "asking", let key = current.key else { return }
+    current.question = nil
+    if allowed == true {
+        var list = phones().filter { $0.keySHA256 != hex(SHA256.hash(data: Data(key.utf8))) }
+        list.append(Phone(name: current.name, keySHA256: hex(SHA256.hash(data: Data(key.utf8))), added: iso(Date())))
+        current.state = savePhones(list) ? "allowed" : "ended"
+        lastSnapshot = nil
+    } else if allowed == false {
+        current.state = "denied"
+        quietUntil = Date().addingTimeInterval(15)
+    } else {
+        current.state = "ended"
+    }
+    current.changed = Date()
+    pairing = current
+    FileHandle.standardError.write(Data("fleetd: pairing with \u{201C}\(current.name)\u{201D}: \(current.state)\n".utf8))
+}
+
+/// Answers the pairing's requests, which need no key: "/pair/begin", "/pair/finish", "/pair/state" and "/pair/cancel", as
+/// commands (POST, X-Fleet, no Origin). Nil for any other request. On the work queue.
+func pairingAnswer(_ target: String, _ lines: [String]) -> (code: String, body: [String: Any])? {
+    let refused = ("404 Not Found", [String: Any]())
+    // A pairing that ended, or whose iPhone went quiet, is forgotten after 2 minutes; the question goes with it.
+    if let current = pairing, Date().timeIntervalSince(current.changed) > 150 {
+        if let question = current.question { CFUserNotificationCancel(question) }
+        pairing = nil
+    }
+    switch target {
+    case "/pair/begin":
+        guard let fingerprint = lanFingerprint, let commitment = header(lines, "X-Fleet-Commit").flatMap(unhex), commitment.count == 32 else {
+            return ("400 Bad Request", ["error": "a pairing begins with X-Fleet-Commit, 64 hexadecimal characters"])
+        }
+        if pairing?.state == "asking" || Date() < quietUntil { return ("409 Conflict", ["error": "this Mac is answering another pairing"]) }
+        let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
+        let session = hex((0..<16).map { _ in UInt8.random(in: 0...255) })
+        pairing = Pairing(session: session, name: cleanName(header(lines, "X-Fleet-Name")), commitment: commitment, nonce: nonce)
+        return ("200 OK", ["session": session, "nonce": hex(nonce), "host": hostName(), "fingerprint": fingerprint])
+    case "/pair/finish":
+        guard var current = pairing, header(lines, "X-Fleet-Session") == current.session, current.state == "begun" else { return refused }
+        guard let key = pairingKey(header(lines, "X-Fleet-Key")), let phoneNonce = header(lines, "X-Fleet-Nonce").flatMap(unhex),
+              phoneNonce.count == 16, Data(SHA256.hash(data: phoneNonce + Data(key.utf8))) == current.commitment,
+              let fingerprint = lanFingerprint else {
+            pairing = nil
+            return ("400 Bad Request", ["error": "the key or the number does not match the pairing's beginning"])
+        }
+        current.key = key
+        current.state = "asking"
+        current.changed = Date()
+        pairing = current
+        let digits = pairingDigits(fingerprint: fingerprint, key: key, phoneNonce: phoneNonce, helperNonce: current.nonce)
+        askToPair(current.name, digits, session: current.session)
+        return ("200 OK", ["state": "asking"])
+    case "/pair/state":
+        guard let current = pairing, header(lines, "X-Fleet-Session") == current.session else { return refused }
+        var body: [String: Any] = ["state": current.state]
+        if current.state == "allowed", let key = current.key { body["phone"] = mark(key); body["host"] = hostName() }
+        return ("200 OK", body)
+    case "/pair/cancel":
+        guard let current = pairing, header(lines, "X-Fleet-Session") == current.session else { return refused }
+        if let question = current.question { CFUserNotificationCancel(question) }
+        pairing = nil
+        return ("200 OK", [:])
+    default:
+        return nil
+    }
+}
+
+/// "/pair/forget", from an iPhone with its own key, which takes it off this Mac: Fleet on the iPhone sends it when the
+/// Mac is deleted there. "/phones/forget?mark=…", with this Mac's key, takes off the iPhone of that mark, as Fleet on this
+/// Mac does. The work to do, or nil when the command is neither.
+func forgetCommand(_ target: String, _ lines: [String]) -> (() -> Bool)? {
+    if target == "/pair/forget", let key = header(lines, "X-Fleet-Key"), phoneKeyed(key) {
+        let hash = hex(SHA256.hash(data: Data(key.utf8)))
+        return { savePhones(phones().filter { $0.keySHA256 != hash }) }
+    }
+    if target.hasPrefix("/phones/forget?mark="), let given = header(lines, "X-Fleet-Key"), given == commandKey() {
+        let wanted = String(target.dropFirst("/phones/forget?mark=".count))
+        guard wanted.count == 8, wanted.allSatisfy(\.isHexDigit) else { return nil }
+        return {
+            let list = phones()
+            return list.contains { $0.mark == wanted } && savePhones(list.filter { $0.mark != wanted })
+        }
+    }
+    return nil
+}
+
+/// Starts answering on the home network, once the certificate is ready; tried again a minute later when the port is
+/// taken or the certificate cannot be made, as the status on 127.0.0.1 carries on either way.
+var lanListener: NWListener?
+func startLan() {
+    guard lanPort != 0 else { return }
+    let retry = { work.asyncAfter(deadline: .now() + 60) { lanListener = nil; startLan() } }
+    guard let made = identity() else { retry(); return }
+    lanFingerprint = made.fingerprint
+    let tls = NWProtocolTLS.Options()
+    sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec_identity_create(made.identity)!)
+    sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+    let parameters = NWParameters(tls: tls)
+    parameters.allowLocalEndpointReuse = true
+    let port = NWEndpoint.Port(rawValue: lanPort)!
+    if let lanAddress { parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(lanAddress), port: port) }
+    guard let listener = lanAddress == nil ? try? NWListener(using: parameters, on: port) : try? NWListener(using: parameters) else {
+        retry()
+        return
+    }
+    if bonjour {
+        var record = NWTXTRecord()
+        record["v"] = "1"
+        record["kind"] = "mac"
+        record["id"] = String(made.fingerprint.prefix(16))
+        if let model = hardware()["model"] as? String { record["model"] = model }
+        listener.service = NWListener.Service(name: hostName(), type: "_fleet._tcp", txtRecord: record)
+    }
+    listener.newConnectionHandler = { handle($0, lan: true) }
+    listener.stateUpdateHandler = { state in
+        if case .failed(let error) = state {
+            FileHandle.standardError.write(Data("fleetd: cannot answer on the home network at port \(lanPort): \(error)\n".utf8))
+            listener.cancel()
+            retry()
+        }
+    }
+    lanListener = listener
+    listener.start(queue: work)
+}
+
 // MARK: Server
 
 /// Whether `host` is an IPv4 address in Tailscale's range, 100.64.0.0/10.
@@ -1805,7 +2140,7 @@ var connectionsSoFar = 0
 /// a few hundred connections that sent nothing held them all until each was dropped, 20 seconds later.
 let mostConnections = 64
 
-func handle(_ connection: NWConnection) {
+func handle(_ connection: NWConnection, lan: Bool = false) {
     connectionsSoFar += 1
     let number = connectionsSoFar
     if openConnections.count >= mostConnections {
@@ -1830,12 +2165,12 @@ func handle(_ connection: NWConnection) {
     // A request has 5 s to come in, and no connection outlives 20 s.
     work.asyncAfter(deadline: .now() + 5) { if openConnections[number]?.waiting == true { connection.cancel() } }
     work.asyncAfter(deadline: .now() + 20) { connection.cancel() }
-    readRequest(connection, number, Data())
+    readRequest(connection, number, Data(), lan: lan)
 }
 
 /// Reads a request's head, the request line and the headers up to the blank line after them, 8 KB at most, and
 /// answers it. Nothing after the blank line is read, so nothing in a body can pass for a header.
-func readRequest(_ connection: NWConnection, _ number: Int, _ head: Data) {
+func readRequest(_ connection: NWConnection, _ number: Int, _ head: Data, lan: Bool) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 8192 - head.count) { data, _, ended, error in
         guard error == nil else {
             connection.cancel()
@@ -1845,18 +2180,20 @@ func readRequest(_ connection: NWConnection, _ number: Int, _ head: Data) {
         if let data { received.append(data) }
         if let end = received.range(of: Data("\r\n\r\n".utf8)) {
             openConnections[number]?.waiting = false
-            respond(connection, String(decoding: received[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n"))
+            respond(connection, String(decoding: received[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n"), lan: lan)
         } else if ended || received.count >= 8192 {
             openConnections[number]?.waiting = false
-            respond(connection, [])     // cut short, or longer than any app's: a 404
+            respond(connection, [], lan: lan)     // cut short, or longer than any app's: a 404
         } else {
-            readRequest(connection, number, received)
+            readRequest(connection, number, received, lan: lan)
         }
     }
 }
 
-/// Answers a request, from the lines of its head: the request line, then the headers.
-func respond(_ connection: NWConnection, _ lines: [String]) {
+/// Answers a request, from the lines of its head: the request line, then the headers. `lan` is a request that came over
+/// the home network (port 4792), where any name or address reaches this Mac and nothing is answered without a key but
+/// the pairing and the picture.
+func respond(_ connection: NWConnection, _ lines: [String], lan: Bool) {
     /// Sends the answer and closes the connection; `then` runs a second after the answer is out.
     func answer(_ code: String, _ body: Data = Data("{}".utf8), kind: String = "application/json", then: (() -> Void)? = nil) {
         let head = "HTTP/1.1 \(code)\r\nContent-Type: \(kind)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -1865,19 +2202,23 @@ func respond(_ connection: NWConnection, _ lines: [String]) {
             if let then { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1, execute: then) }
         })
     }
-    let here = addressedHere(Array(lines.dropFirst()))
+    let here = lan || addressedHere(Array(lines.dropFirst()))
     let command = here ? commandTarget(lines) : nil
-    if here, lines.first?.hasPrefix("GET /status ") == true {
+    let letIn = !lan || keyed(lines)
+    if lan, let command, let (code, body) = pairingAnswer(command, lines) {
+        answer(code, (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data("{}".utf8))
+    } else if here, lines.first?.hasPrefix("GET /status ") == true {
         requests += 1
-        answer("200 OK", snapshot())
+        // An iPhone that pairing let in and that has since been taken off learns so, where any other refusal is a 404.
+        if letIn { answer("200 OK", snapshot()) } else { answer("403 Forbidden", Data(#"{"error":"not paired"}"#.utf8)) }
     } else if here, lines.first?.hasPrefix("GET /picture ") == true, let png = picture() {
         // The picture never changes, so whoever asks may keep it: a year, and a Mac that is off still has its picture.
         answer("200 OK", png, kind: "image/png\r\nCache-Control: max-age=31536000")
-    } else if let command, awakeCommand(command) {
+    } else if let command, letIn, awakeCommand(command) {
         answer("200 OK")
     } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
                 ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command)
-                ?? allowCommand(command, lines) {
+                ?? allowCommand(command, lines) ?? forgetCommand(command, lines) {
         // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
         DispatchQueue.global(qos: .utility).async {
             let did = job()
@@ -1999,5 +2340,6 @@ listener.stateUpdateHandler = { state in
     }
 }
 listener.start(queue: work)
+work.async(execute: startLan)
 startTailscaleAfterStartUp()
 dispatchMain()
