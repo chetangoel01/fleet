@@ -43,6 +43,10 @@ WHAT YOU NEED
 • An iPhone with iOS 26
 • Fleet's helper on each computer: Fleet for Mac (macOS 15 or later, Apple silicon), or the Linux or Windows helper, all free from the Fleet website
 
+## Screenshots
+
+From the sample computers, in the site's own simulator, with `-hideSamplesNote YES` and the status bar at 9:41: the list, a Mac's page, the Linux server's page, the restart question and the pairing digits. App Store Connect requires at least one screenshot for an iPhone with Dynamic Island, medium display, and takes 1206 × 2622 for it (checked 2026-12-29), which is what the site's iPhone 17 Pro simulator gives, so the same shots can go up.
+
 ## Keywords (100)
 
 `mac,linux,windows,server,homelab,restart,monitor,status,cpu,tailscale,ssh,terminal,remote,menu bar`
@@ -63,7 +67,7 @@ None of the questionnaire's content applies: 4+.
 
 ## Notes for App Review (draft)
 
-Fleet reads the health of the user's own computers and can restart them. It needs Fleet's helper on a computer to show anything, so the reviewer can use **Try with Sample Computers** on the first screen: it fills Fleet with sample Macs, a Linux server and a Windows PC whose readings come with the app, and every screen and button works on them, except that commands go nowhere.
+Fleet reads the health of the user's own computers and can restart them. It needs Fleet's helper on a computer to show anything, so the reviewer can tap **Look Around with Sample Computers** at the end of the first screen: it fills Fleet with four made-up computers (two Macs, a Linux server and a Windows PC) whose readings come with the app. Every command on them (Restart, Sleep, Keep Awake, Lock, Back Up Now, starting a container) is acted out in the app and goes nowhere. Terminal, Files and Screen need a real computer, so samples don't offer them. **Set Up Your Own** takes the samples off.
 
 - **Local network:** Fleet asks once to find devices on the local network, to find computers running its helper on the same Wi‑Fi (Bonjour). It connects to nothing else on the network.
 - **Tailscale:** optional, for reaching the user's own computers from away. Fleet embeds Tailscale's open-source library (libtailscale) as a connection inside the app, used only for Fleet's own traffic to the user's computers. It does not set up a VPN for the device and does not use the Network Extension framework. Signing in uses Tailscale's own sign-in page; Fleet has no accounts of its own (guideline 4.8's exception for clients of a third-party service).

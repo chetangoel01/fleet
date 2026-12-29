@@ -55,7 +55,13 @@
   <p>You don't need the Tailscale app on your iPhone: Fleet has its own connection.</p>
 
   <h2>A computer has no Restart button</h2>
-  <p>On Linux and Windows, Restart needs the helper to run as root or as the system account, which the installer sets up. If the helper was started some other way, run the installer again.</p>
+  <p>Restart may be turned off on that computer. On a Mac, Fleet's menu has <b>iPhones › Turn On Restart from iPhones</b>. On Linux, <code>sudo fleetd --restart on</code>; on Windows, <code>&amp; "C:\Program Files\Fleet\fleetd.exe" --restart on</code> in PowerShell run as administrator. The same with <code>off</code> turns it off.</p>
+
+  <h2>Windows blocked the helper</h2>
+  <p>Fleet's Windows helper isn't signed yet, because signing costs money. Most PCs run it without a word, but a Windows 11 PC with Smart App Control on blocks it. Turn Smart App Control off in <b>Windows Security › App &amp; browser control › Smart App Control settings</b>, then run the install command again.</p>
+
+  <h2>Pairing another iPhone</h2>
+  <p>On a Mac, tap the Mac on the new iPhone and click Allow on the Mac. On Linux, run <code>sudo fleetd --pair</code>; on Windows, <code>&amp; "C:\Program Files\Fleet\fleetd.exe" --pair</code> in PowerShell run as administrator. Then tap the computer on the iPhone, and answer <code>y</code> when both show the same six digits.</p>
 
   <!-- DRAFT: the Mac and Windows removal steps follow the launch installers; today a Mac's is brew uninstall --cask fleet. -->
   <h2>Taking Fleet off</h2>
@@ -63,7 +69,7 @@
     <li><b>iPhone:</b> delete the app. The computers and keys it kept go with it.</li>
     <li><b>Mac:</b> quit Fleet from its menu and move it from Applications to the Trash.</li>
     <li><b>Linux:</b> <code>sudo sh helper/install.sh --remove</code>, from the folder you installed from.</li>
-    <li><b>Windows:</b> run the installer again and choose Remove.</li>
+    <li><b>Windows:</b> the install command from the <a href="./#download">download section</a>, with <code>-Remove</code> after <code>install.ps1</code>.</li>
   </ul>
   <p>Taking the helper off a computer deletes its key, so no iPhone can ask it anything after that.</p>
 
