@@ -13,6 +13,7 @@ struct Status: Decodable {
     var locked: Bool?               // its screen is locked, from 0.3.7
     var wakes: [String]?            // the Macs it can send the wake packet to, by name, from 0.3.7
     var restartStoppedBy: String?   // the app that would not quit for a restart, while the Mac waits on it; helpers after 0.4.1
+    var restartOff: Bool?           // Restart turned off on that Mac for the iPhones, in its Fleet menu; helpers after 0.4.9
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -250,6 +251,7 @@ enum Action {
     case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
     case forgetPhone(mark: String, name: String)    // takes an iPhone paired over the home network off this Mac's list, after asking
     case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
+    case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
     case window
     case login
     case quit

@@ -376,6 +376,7 @@ extension Action {
         case .key: "key"
         case .forgetPhone: "xmark.circle"
         case .helperSettings: "gearshape"
+        case .restartFromPhones(let on): on ? "restart" : "nosign"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -804,7 +805,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
-    rows += [.separator, phonesRow(pairedPhones())]
+    rows += [.separator, phonesRow(pairedPhones(), restartOff: restartTurnedOffHere())]
     rows += [.separator] + (isOwnFleet ? [Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt))] : [])
     rows += [Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
@@ -1002,6 +1003,7 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .login: "  →  turns opening at login on or off"
         case .forgetPhone(let mark, _): "  →  forgets the iPhone \(mark), after asking"
         case .helperSettings: "  →  opens Login Items in System Settings"
+        case .restartFromPhones(let on): on ? "  →  lets the iPhones restart this Mac" : "  →  stops the iPhones restarting this Mac"
         case .quit: "  →  quits"
         case nil: ""
         }
@@ -1384,6 +1386,8 @@ func carryOut(_ action: Action) {
         forgetPhone(mark: mark, name: name)
     case .helperSettings:
         SMAppService.openSystemSettingsLoginItems()
+    case .restartFromPhones(let on):
+        restartFromPhones(on)
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.

@@ -549,7 +549,8 @@ struct PowerButton: View {
         // A Linux machine's helper says what it takes: Restart, where it can, and no Sleep or Lock.
         let isMac = mac.status?.isMac != false
         let sleeps = isMac && mac.status?.awake.sleepDisabled != true
-        let restarts = isMac ? mac.status?.helper(atLeast: "0.3.5") == true : mac.status?.offers("restart") == true
+        // Restart can be turned off on the computer itself: a Mac says so, and another system's helper stops offering it.
+        let restarts = isMac ? mac.status?.helper(atLeast: "0.3.5") == true && mac.status?.restartOff != true : mac.status?.offers("restart") == true
         let locks = isMac && mac.status?.helper(atLeast: "0.3.7") == true && mac.status?.locked != true
         let choices = [locks ? "Lock Screen" : nil, sleeps ? "Sleep" : nil, restarts ? "Restart" : nil].compactMap { $0 }
         if store.commands(mac), !choices.isEmpty {

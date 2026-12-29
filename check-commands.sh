@@ -279,6 +279,12 @@ fi
 restarts() { [[ -e $dir/restart.given ]] && wc -l < $dir/restart.given | tr -d ' ' || print 0; }
 check "restart: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/power/restart) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/power/restart) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/power/restart) $(send -H 'Origin: http://example.com' $url/power/restart) $(restarts)" "404 404 404 404 0"
 check "restart: with the key, asked for once" "$(send $url/power/restart) $(restarts)" "200 1"
+# Restart turned off in the Fleet menu (a file beside the key): refused, nothing asked for, and the status says so.
+restartOff() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("restart_off"))'; }
+touch $dir/no-restart
+check "restart turned off: refused, nothing asked for, and the status says so" "$(send $url/power/restart) $(restarts) $(restartOff)" "404 1 True"
+rm $dir/no-restart
+check "restart turned on again: the status no longer says off" "$(restartOff)" "None"
 check "a header after the blank line that ends the headers is none: refused, and nothing asked for" \
     "$(raw "POST /power/restart HTTP/1.1${crlf}Host: 127.0.0.1:$port${crlf}X-Fleet-Key: $key${crlf}Content-Length: 12${crlf}${crlf}X-Fleet: 1${crlf}") $(restarts)" "404 1"
 touch $dir/restart.refuses

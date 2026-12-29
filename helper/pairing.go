@@ -450,6 +450,11 @@ func pairFromTerminal() int {
 		switch {
 		case code == http.StatusOK && said["state"] == "allowed":
 			fmt.Printf("“%s” is paired with %s. To pair another phone, run this again.\n", question["name"], host)
+			if restartTurnedOff() {
+				fmt.Printf("Restart is off for the phones. To turn it on: %s\n", strings.Replace(pairingCommand(), "--pair", "--restart on", 1))
+			} else {
+				fmt.Printf("It can restart %s. To turn that off: %s\n", host, strings.Replace(pairingCommand(), "--pair", "--restart off", 1))
+			}
 			return 0
 		case answer == "":
 			fmt.Println("Nobody answered. Waiting for a phone again.")
