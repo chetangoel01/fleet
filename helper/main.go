@@ -316,6 +316,10 @@ func (*server) answer(w http.ResponseWriter, r *http.Request, lan bool) {
 		answer(http.StatusNotFound, empty, "application/json")
 		return
 	}
+	if wanted, ok := strings.CutPrefix(target, "/update/"); ok {
+		answerUpdate(w, wanted, answer)
+		return
+	}
 	job, after := commandFor(target)
 	if job == nil {
 		answer(http.StatusNotFound, empty, "application/json")

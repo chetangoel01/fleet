@@ -8,16 +8,17 @@ After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/fleetd
+ExecStart=/usr/local/lib/fleetd/fleetd
 Restart=always
 RestartSec=5
 # The key its commands must carry, in /var/lib/fleetd/key, readable by root alone.
 StateDirectory=fleetd
 StateDirectoryMode=0700
-# It reads, and runs systemctl, the package manager's dry run and tailscale. It writes only its state above and, where
-# avahi runs, the service avahi tells the home network of (fleet.service there).
+# It reads, and runs systemctl, the package manager's dry run and tailscale. It writes only its state above, its own
+# folder, where an update puts the new helper in its place (from 0.4.11), and, where avahi runs, the service avahi
+# tells the home network of (fleet.service there).
 ProtectSystem=strict
-ReadWritePaths=-/etc/avahi/services
+ReadWritePaths=-/etc/avahi/services /usr/local/lib/fleetd
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes
