@@ -30,6 +30,13 @@ import SystemConfiguration
 /// Addresses, not names: a Mac whose Tailscale DNS is off (mini, 2026-12-03) cannot look the names up.
 /// A Mac asked by name is given its address when Tailscale lists it (`readdress`).
 var machines: [Machine] = {
+    // "--samples": the made-up computers the iPhone app shows newcomers, the first of them as this Mac (see `showsSamples`).
+    if showsSamples {
+        return Samples.computers.enumerated().map { index, sample in
+            Machine(name: sample.name, url: URL(string: "\(Samples.scheme)://\(sample.name)/status")!, ssh: index == 0 ? nil : sample.name,
+                    sleeps: !sample.alwaysOn, server: sample.alwaysOn, system: sample.system, key: Samples.key)
+        }
+    }
     // "--status FILE" shows one saved status in place of the three Macs, as a server, for states that are rare live.
     if let flag = CommandLine.arguments.firstIndex(of: "--status"), let file = CommandLine.arguments.dropFirst(flag + 1).first {
         return [Machine(name: "saved status", url: URL(fileURLWithPath: file), server: true)]
@@ -37,7 +44,9 @@ var machines: [Machine] = {
     // Either of this Mac's names will do: macOS can add " (2)" to the computer name by itself, as it did on m1-server.
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
     let addresses = launchAddresses
-    let macs = ["m1-server", "mini", "m5-macbook"].map { name in
+    // Any other Mac starts with itself alone, by the name its owner gave it, and adds the machines it finds.
+    let macs = !isOwnFleet ? [Machine(name: here.compactMap { $0 }.first ?? "This Mac", url: URL(string: "http://127.0.0.1:4790/status")!)]
+        : ownFleet.map { name in
         here.contains(name)
             ? Machine(name: name, url: URL(string: "http://127.0.0.1:4790/status")!, server: name == "m1-server")
             : Machine(name: name, url: URL(string: "http://\(addresses[name] ?? name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
@@ -48,6 +57,21 @@ var machines: [Machine] = {
     return macs + kept(linuxKey).map { helperMachine($0, address: addresses[$0], system: "linux") }
         + kept(windowsKey).map { helperMachine($0, address: addresses[$0], system: "windows") }
 }()
+
+/// The three Macs Fleet was first written for, each of which lists all three with what is known of each (which one is a
+/// server, which sleeps, which has a second way in over its own network), and the Raspberry Pi beside them. Fleet on
+/// any other Mac lists none of them.
+let ownFleet = ["m1-server", "mini", "m5-macbook"]
+let isOwnFleet: Bool = {
+    if showsSamples { return false }
+    let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
+    return ownFleet.contains { here.contains($0) }
+}()
+
+/// `--samples`: the four made-up computers of Shared/Samples.swift (iOS/Samples) in place of any real one, answering
+/// from the app itself, with no Pi, nothing read from this Mac's Tailscale and one made-up iPhone paired, for pictures of
+/// Fleet that show nobody's own computers (the site's). What is sent to them is acted out in the app and goes nowhere.
+let showsSamples = CommandLine.arguments.contains("--samples")
 
 /// Where the names of the Linux machines and Windows PCs with Fleet's helper are kept, once one has answered this Mac.
 let linuxKey = "linuxMachines"
@@ -83,7 +107,7 @@ var piSSH: String {
 var watcherURL: URL? = {
     let arguments = CommandLine.arguments
     if let flag = arguments.firstIndex(of: "--pi"), let file = arguments.dropFirst(flag + 1).first { return URL(fileURLWithPath: file) }
-    if arguments.contains("--status") { return nil }
+    if arguments.contains("--status") || !isOwnFleet { return nil }
     if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return nil }
     return URL(string: "http://\(launchAddresses[piName] ?? piName):4791/status")
 }()
@@ -155,6 +179,7 @@ let savedTailnet: String? = CommandLine.arguments.firstIndex(of: "--tailnet").fl
 /// `--dump FILE`), whose own `tailnet` then says whether Tailscale is off, unless `--tailnet` gives a saved answer too.
 let readsTailnet: Bool = {
     let arguments = CommandLine.arguments
+    if showsSamples { return false }
     if savedTailnet != nil { return true }
     if arguments.contains("--status") { return false }
     if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return false }
@@ -318,11 +343,13 @@ struct Reach {
     /// Set while this Mac is off the tailnet: then a machine that does not answer is no sign of anything wrong with it.
     private(set) var cutOff: Tailnet.Here?
 
-    /// `answered`: whether another machine answered; `failed`: whether one did not.
+    /// `answered`: whether another machine answered; `failed`: whether one did not. With nothing failing there is nothing
+    /// to be cut off from: a new Mac with no Tailscale, alone or with computers found on its Wi‑Fi, was told in red to
+    /// install Tailscale, which Fleet on the home network does not need (seen on clean Macs, 2026-12-29).
     init(tailnet: Tailnet?, answered: Bool, failed: Bool) {
         self.tailnet = tailnet
-        guard let here = tailnet?.here else { return }
-        if here.off || (here.maybeOff && failed && !answered) { cutOff = here }
+        guard let here = tailnet?.here, failed else { return }
+        if here.off || (here.maybeOff && !answered) { cutOff = here }
     }
 
     init(tailnet: Tailnet?, fetched: [(Machine, Fetched)], pi: PiState?) {
@@ -363,6 +390,9 @@ extension Action {
         case .page: "macwindow"
         case .wake: "sunrise"
         case .key: "key"
+        case .forgetPhone: "xmark.circle"
+        case .helperSettings: "gearshape"
+        case .restartFromPhones(let on): on ? "restart" : "nosign"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -759,6 +789,14 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     }
     alerts += afterPi
 
+    // The helper Fleet started for itself, turned off in Login Items: this Mac then answers nothing, and only the person
+    // can turn it on again, there.
+    if helperTurnedOff {
+        alerts.insert(Row(title: "Fleet's helper is off", value: "Turn On…", level: .bad, dot: .bad,
+                          note: "It was turned off in System Settings, under Login Items. Without it, this Mac answers nothing.",
+                          action: .helperSettings), at: 0)
+    }
+
     // This Mac off the tailnet first: it is why nothing else answers.
     let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
     if let here { alerts.insert(here, at: 0) }
@@ -783,7 +821,9 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
-    rows += [.separator, Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt)), Row(title: "Copy iPhone Key", action: .key),
+    rows += [.separator, phonesRow(pairedPhones(), restartOff: restartTurnedOffHere())]
+    rows += [.separator] + (isOwnFleet ? [Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt))] : [])
+    rows += [Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
     return Contents(rows: rows, alerts: alerts, here: here)
@@ -977,6 +1017,9 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .window: "  →  opens the window"
         case .key: "  →  runs: \(keyCommand)\n      then copies the key"
         case .login: "  →  turns opening at login on or off"
+        case .forgetPhone(let mark, _): "  →  forgets the iPhone \(mark), after asking"
+        case .helperSettings: "  →  opens Login Items in System Settings"
+        case .restartFromPhones(let on): on ? "  →  lets the iPhones restart this Mac" : "  →  stops the iPhones restarting this Mac"
         case .quit: "  →  quits"
         case nil: ""
         }
@@ -1355,6 +1398,12 @@ func carryOut(_ action: Action) {
         if let url = link.url { NSWorkspace.shared.open(url) }
     case .run(let name, let command):
         runQuietly(name, command)
+    case .forgetPhone(let mark, let name):
+        forgetPhone(mark: mark, name: name)
+    case .helperSettings:
+        SMAppService.openSystemSettingsLoginItems()
+    case .restartFromPhones(let on):
+        restartFromPhones(on)
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.
@@ -1480,6 +1529,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = NSMenu()
         NSApp.mainMenu?.addItem(holder)
         fleet.changed = { [weak self] in self?.show() }
+        startHelper()               // on a Mac where Fleet was not put by Homebrew, the first time it opens
         fleet.refresh()
         takeKeyOffClipboard()       // a key left there when Fleet last stopped
         let arguments = CommandLine.arguments
@@ -1491,13 +1541,27 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.appearance = NSAppearance(named: .darkAqua)
             menu.appearance = NSAppearance(named: .darkAqua)
         }
+        // "--light" draws them light on a Mac set to Dark Mode, for pictures in the light look.
+        if arguments.contains("--light") {
+            NSApp.appearance = NSAppearance(named: .aqua)
+            menu.appearance = NSAppearance(named: .aqua)
+        }
         // "--open" opens the menu once at launch, and "--window PAGE" the window, for checking them on screen.
-        if arguments.contains("--open") { item.button?.perform(#selector(NSButton.performClick(_:)), with: nil, afterDelay: 0.1) }
+        if arguments.contains("--open") { perform(#selector(openMenuForChecking), with: nil, afterDelay: 0.1) }
         if let flag = arguments.firstIndex(of: "--window") {
             // "--height N" after the page makes the window that tall, to capture a page whole.
             let height = arguments.firstIndex(of: "--height").flatMap { arguments.dropFirst($0 + 1).first }.flatMap { Double($0) }
             openWindow(arguments.dropFirst(flag + 1).first.flatMap(Page.init(named:)) ?? .overview, printNumber: true, checkHeight: height.map { CGFloat($0) })
         }
+    }
+
+    /// "--open": the menu on its own, under the menu bar 80 points from the right, rather than from the menu bar item.
+    /// A second copy's item is often hidden behind the camera on a full menu bar, and its menu then opened partly off
+    /// the screen, where a picture of it could not be taken whole. (macOS 27 puts the menu against the menu bar
+    /// whatever height it is asked for, so only the across is chosen here.)
+    @objc private func openMenuForChecking() {
+        guard let screen = NSScreen.main?.visibleFrame else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: screen.maxX - menu.size.width - 80, y: screen.maxY), in: nil)
     }
 
     func menuWillOpen(_ menu: NSMenu) {

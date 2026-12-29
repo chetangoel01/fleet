@@ -14,6 +14,8 @@ struct FleetPhone: App {
     @State private var store = Store()
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
     @Environment(\.scenePhase) private var phase
+    /// Whether Bonjour is watching for the computers paired over the home network, to follow them to a new address.
+    @State private var following = false
 
     init() {
         // The helpers' and the Pi's http go across Fleet's own Tailscale once it is signed in (iOS/Tailnet).
@@ -26,6 +28,13 @@ struct FleetPhone: App {
             Overview()
                 .environment(store)
                 .remoteLockCover()
+                .onChange(of: phase, initial: true) { _, now in
+                    let want = now == .active && store.saved.contains { $0.pin != nil }
+                    guard want != following else { return }
+                    following = want
+                    if want { NearbyBrowser.shared.start() } else { NearbyBrowser.shared.stop() }
+                }
+                .onChange(of: NearbyBrowser.shared.found) { _, found in Task { await store.relocate(found) } }
                 .task(id: phase) {
                     notifications.store = store
                     if phase == .active {
@@ -78,13 +87,28 @@ struct Saved: Codable, Hashable, Identifiable {
     /// "linux" for a machine whose helper is helper/'s, from its answers or, before its first, from the tailnet's list it was
     /// added from; nil for a Mac. So one that has stopped keeps its picture and what can be done to it.
     var system: String?
+    /// For a computer paired over the home network: its certificate's fingerprint, which this iPhone talks to nothing but,
+    /// and where it answers there, "192.168.1.20:4792", as Bonjour last found it. Asked with the key made for it.
+    var pin: String?
+    var lan: String?
+    /// For one of the sample computers (`Samples`): the name it answers with. Its answers come from the app itself.
+    var sample: String?
     var id: String { name }
+    /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
+    var lanHost: String? { lan.map { String($0.prefix { $0 != ":" }) } }
 
     /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
     /// ts.net) or its Tailscale address. An iPhone whose DNS does not go through Tailscale finds no Mac by name,
     /// so there the address (100.x, as the Tailscale app shows it) is the one that works. Shown by its name.
     var machine: Machine {
         let shown = title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." }))
+        if let sample {
+            return Machine(name: sample, url: URL(string: "\(Samples.scheme)://\(sample)/status")!, sleeps: !alwaysOn, server: alwaysOn,
+                           key: Samples.key)
+        }
+        if let pin, let lan, let url = URL(string: "https://\(lan)/status") {
+            return Machine(name: shown, url: url, sleeps: !alwaysOn, server: alwaysOn, key: PairedKeys.key(for: pin))
+        }
         return Machine(name: shown, url: URL(string: "http://\(name):\(Self.helperPort)/status")!, sleeps: !alwaysOn, server: alwaysOn)
     }
 
@@ -169,6 +193,8 @@ struct Mac: Identifiable {
 final class Store {
     var saved: [Saved] {
         didSet {
+            // The sample computers go once a computer of one's own is added: they were for looking around until then.
+            if saved.contains(where: { $0.sample == nil }) && saved.contains(where: { $0.sample != nil }) { saved.removeAll { $0.sample != nil } }
             UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "macs")
             // The Pi taken off the list takes its card with it, and what the Pi watches follows the list at once: until
             // 2026-12-23 the card stayed until the app was opened again, and the Pi watched the old list until the app
@@ -177,6 +203,10 @@ final class Store {
             if Self.watchList(saved) != Self.watchList(oldValue) || Self.watcherName(saved) != Self.watcherName(oldValue) {
                 Task { await register() }
             }
+            // A computer paired over the home network and deleted here is told to forget this iPhone, and its key goes.
+            let pins = Set(saved.compactMap(\.pin))
+            for gone in oldValue where gone.pin.map({ !pins.contains($0) }) == true { forget(gone) }
+            Self.pinAddresses(saved)
         }
     }
     private(set) var answers: [String: Fetched] = [:]
@@ -190,6 +220,66 @@ final class Store {
 
     init() {
         saved = UserDefaults.standard.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Saved].self, from: $0) } ?? []
+        Self.pinAddresses(saved)
+    }
+
+    /// Tells the helpers' sessions which addresses are paired computers, and the certificate each must show.
+    private static func pinAddresses(_ saved: [Saved]) {
+        Pins.shared.set(Dictionary(saved.compactMap { mac in mac.pin.flatMap { pin in mac.lan.map { ($0, pin) } } }) { first, _ in first })
+    }
+
+    /// Whether the list is the sample computers, to look around Fleet with.
+    var showingSamples: Bool { saved.contains { $0.sample != nil } }
+
+    /// Puts the sample computers on the list, or takes them off.
+    func showSamples(_ show: Bool) {
+        if show {
+            saved = Samples.computers.map { Saved(name: $0.name, alwaysOn: $0.alwaysOn, system: $0.system, sample: $0.name) }
+            Task { await refresh() }
+        } else {
+            saved.removeAll { $0.sample != nil }
+        }
+    }
+
+    /// Adds a computer this iPhone has just paired with over the home network, or puts one paired before at its new address.
+    func add(paired nearby: Nearby, title: String?, address: String, pin: String) {
+        let shown = title ?? nearby.name
+        if let index = saved.firstIndex(where: { $0.pin == pin }) {
+            saved[index].lan = address
+            saved[index].title = shown
+            Task { await refresh(named: saved[index].name) }
+            return
+        }
+        // Another computer on the list that calls itself the same gets this one's address after its name.
+        var name = shown
+        if saved.contains(where: { $0.name.lowercased() == name.lowercased() }) { name += " (\(address.prefix { $0 != ":" }))" }
+        saved.append(Saved(name: name, title: shown, model: nearby.model, system: nearby.kind == "mac" ? nil : nearby.kind, pin: pin, lan: address))
+        Task { await refresh(named: name) }
+    }
+
+    /// Asks a computer paired over the home network to forget this iPhone, and forgets its key here. The computer may be
+    /// off or away: its list then keeps this iPhone until someone takes it off there.
+    private func forget(_ gone: Saved) {
+        guard let pin = gone.pin else { return }
+        let key = PairedKeys.key(for: pin)
+        PairedKeys.remove(for: pin)
+        guard let key, let lan = gone.lan, let url = URL(string: "https://\(lan)/pair/forget") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.httpMethod = "POST"
+        request.setValue("1", forHTTPHeaderField: "X-Fleet")
+        request.setValue(key, forHTTPHeaderField: "X-Fleet-Key")
+        Task { _ = try? await pinnedSession(PinCheck(pin: pin)).data(for: request) }
+    }
+
+    /// Moves each computer paired over the home network to the address Bonjour now finds it at, when that has changed.
+    func relocate(_ found: [Nearby]) async {
+        for nearby in found {
+            guard let index = saved.firstIndex(where: { $0.pin?.hasPrefix(nearby.id) == true }),
+                  let now = await address(of: nearby.endpoint), let at = saved.firstIndex(where: { $0.pin == saved[index].pin }),
+                  saved[at].lan != now else { continue }
+            saved[at].lan = now
+            await refresh(named: saved[at].name)
+        }
     }
 
     /// The key the helpers' commands need, copied once from Fleet on a Mac. It is kept in this iPhone's Keychain
@@ -201,7 +291,7 @@ final class Store {
     /// Whether this iPhone may send a Mac the commands that need the key: its helper takes them (0.3.4 on) and
     /// holds the same key, which the mark in its status shows without the key being sent.
     func commands(_ mac: Mac) -> Bool {
-        mac.status?.takes(key) == true
+        mac.status?.takes(mac.machine.key ?? key) == true
     }
 
     /// This iPhone's token for notifications, which iOS gives afresh at each launch once notifications are allowed.
@@ -226,7 +316,7 @@ final class Store {
 
     /// The Macs the watcher is to watch for this iPhone's notifications: those marked always on, as "name@address".
     private static func watchList(_ saved: [Saved]) -> [String] {
-        saved.filter { $0.alwaysOn && $0.watcher != true }.map { "\($0.machine.name)@\($0.name)" }.sorted()
+        saved.filter { $0.alwaysOn && $0.watcher != true && $0.sample == nil }.map { "\($0.machine.name)@\($0.name)" }.sorted()
     }
 
     /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time
@@ -463,6 +553,20 @@ final class Store {
             let asks = restarting.map { name in Task { await refresh(named: name) } }
             for ask in asks { await ask.value }
         }
+    }
+
+    /// Has a Linux machine's or Windows PC's helper update itself to `version` (helper/update.go), then asks it again until
+    /// it answers as that version. Nil once it does; else why not, in the helper's words where it gave them. The helper
+    /// fetches and checks the release before it answers, so the ask may take a minute on a slow line.
+    func updateHelper(_ mac: Mac, to version: String) async -> String? {
+        if let refused = await commandRefusal(mac.machine, "update/\(version)", key: key, timeout: 150) { return refused }
+        // It starts again a second after answering: in the same process on Linux, from its task on Windows.
+        for _ in 0..<15 {
+            try? await Task.sleep(for: .seconds(2))
+            await refresh(named: mac.id)
+            if macs.first(where: { $0.id == mac.id })?.status?.build == version { return nil }
+        }
+        return "\(mac.machine.name)'s helper took the update but has not answered as \(version) in half a minute."
     }
 
     /// Locks a Mac's screen and sleeps its display, then asks it again.

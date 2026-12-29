@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,10 +184,61 @@ func TestCommands(t *testing.T) {
 	t.Error("restart's tool was not run a second after the answer")
 }
 
+// Restart turned off on the machine: the status stops offering it, the command is refused and nothing runs, and
+// turned on again it is offered and taken.
+func TestRestartSwitch(t *testing.T) {
+	address, key, restarted := startScratch(t)
+	host := "127.0.0.1:4790"
+	good := map[string]string{"X-Fleet": "1", "X-Fleet-Key": key}
+	offered := func() bool { return slices.Contains(commandsTaken(), "restart") }
+	if !offered() {
+		t.Fatal("restart is not offered to begin with")
+	}
+	if switchRestart("sideways") != 2 || switchRestart("off") != 0 {
+		t.Fatal("--restart off failed")
+	}
+	if offered() {
+		t.Error("restart is still offered once turned off")
+	}
+	if code, _ := ask(t, "POST", address, "/power/restart", host, good); code != 404 {
+		t.Errorf("restart turned off answered %d", code)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(restarted); err == nil {
+		t.Fatal("restart's tool ran while Restart was off")
+	}
+	if switchRestart("on") != 0 || !offered() {
+		t.Fatal("--restart on did not offer it again")
+	}
+	if code, _ := ask(t, "POST", address, "/power/restart", host, good); code != 200 {
+		t.Errorf("restart turned on again answered %d", code)
+	}
+}
+
 func TestShortKeyIsNoKey(t *testing.T) {
 	address, _, _ := startScratch(t)
 	os.WriteFile(*keyFile, []byte("short"), 0o600)
 	if code, _ := ask(t, "POST", address, "/containers/web/start", "localhost", map[string]string{"X-Fleet": "1", "X-Fleet-Key": "short"}); code != 404 {
 		t.Errorf("a key cut short was taken: %d", code)
+	}
+}
+
+// The installer's last line, which someone new reads before pairing: no Tailscale talk unless it is there.
+func TestHelperAnswered(t *testing.T) {
+	for _, c := range []struct {
+		home      bool
+		tailscale string
+		phones    int
+		key, want string
+	}{
+		{true, "", 0, "", "Fleet's helper 0.4.12 answers as desk on the home network; no phone paired yet."},
+		{true, "100.64.0.9", 1, "", "Fleet's helper 0.4.12 answers as desk on the home network and at 100.64.0.9 on Tailscale; 1 phone paired."},
+		{false, "100.64.0.9", 0, "4414046f", "Fleet's helper 0.4.12 answers as desk at 100.64.0.9 on Tailscale; a key whose mark is 4414046f."},
+		{true, "", 2, "4414046f", "Fleet's helper 0.4.12 answers as desk on the home network; 2 phones paired, and a key whose mark is 4414046f."},
+		{false, "", 0, "", "Fleet's helper 0.4.12 answers as desk only on this machine; no phone paired yet."},
+	} {
+		if got := helperAnswered("0.4.12", "desk", c.home, c.tailscale, c.phones, c.key); got != c.want {
+			t.Errorf("got  %q\nwant %q", got, c.want)
+		}
 	}
 }

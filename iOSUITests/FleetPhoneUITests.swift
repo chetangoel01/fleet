@@ -22,16 +22,17 @@ final class FleetPhoneUITests: XCTestCase {
         // An empty list of Macs for this run only (the argument domain is never saved), so it starts on the empty screen.
         app.launchArguments = ["-macs", "<5b5d>"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["No Macs"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
         keep("empty")
 
-        app.buttons["Add a Mac"].tap()
+        app.buttons["Add by Tailscale Address"].tap()
         // fleet-test-nowhere is no Mac at all: marked always on, it has to be reported as not answering.
         let server = ProcessInfo.processInfo.environment["FLEET_TAILNET"].map { "m1-server.\($0)" } ?? "m1-server"
         for name in [server, "m5-macbook", "mini", "fleet-test-nowhere"] { add(name) }
         for name in [server, "fleet-test-nowhere"] {
             // A tap on the row's name does nothing; the switch is at its right end.
             let always = app.switches[name]
+            for _ in 0..<4 where !always.isHittable { app.swipeDown() }
             always.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             XCTAssertEqual(always.value as? String, "1")
         }
@@ -426,6 +427,49 @@ final class FleetPhoneUITests: XCTestCase {
     /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4796 that names the stand-in sshd's host key
     /// and its authorized_keys and answers "Allow this iPhone?" itself (`--allow-answer yes`), with a scratch key:
     /// no password typed for Terminal, no question about the Mac's identity, and the password asked by Screen alone.
+    /// Pairing over the home network, with the scratch helper of `iOSUITests/remote-test-servers.sh start DIR FLEETD`
+    /// (TEST_RUNNER_FLEET_REMOTE=DIR) answering as on the home network at 127.0.0.1:4798, which the app is given in place of
+    /// Bonjour: the first screen lists it; the six digits shown are the ones the helper asked with; once it says Allow, its
+    /// card takes commands with the key this iPhone made for it; deleted here, the helper forgets this iPhone.
+    func testWiFiPairing() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_REMOTE"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-mac"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the computer on this Wi‑Fi")
+        keep("first run")
+        row.tap()
+        let digits = app.staticTexts["pair-digits"]
+        XCTAssertTrue(digits.waitForExistence(timeout: 10), "the pairing must reach the scratch helper on 127.0.0.1:4798")
+        keep("six digits")
+        let shown = digits.label
+        let log = try String(contentsOf: dir.appendingPathComponent("helper.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("(\(shown.prefix(3)) \(shown.suffix(3)))"), "the helper must ask with the digits this iPhone shows, \(shown)")
+        XCTAssertTrue(app.staticTexts["pair-added"].waitForExistence(timeout: 15))
+        keep("added")
+
+        // Its card, with the power button that only a helper taking this iPhone's key gives.
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the paired helper must answer with the key made for it")
+        let name = String(power.identifier.dropFirst("power ".count))
+        keep("card")
+        XCTAssertEqual(phones(), 1)
+
+        // Deleted in the sheet, it is told to forget this iPhone.
+        app.buttons["Macs"].tap()
+        let entry = app.switches[name]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.swipeLeft()
+        app.buttons["Delete"].tap()
+        for _ in 0..<10 where phones() > 0 { sleep(1) }
+        XCTAssertEqual(phones(), 0, "the helper must forget an iPhone that deleted it")
+        keep("deleted")
+    }
+
     func testRemoteSetup() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let stand = environment["FLEET_REMOTE"], let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
@@ -732,6 +776,41 @@ final class FleetPhoneUITests: XCTestCase {
     /// A Linux machine's card, power button and page, from the real helper answering a saved VPS's status
     /// (iOSUITests/linux-helper.sh start DIR, then TEST_RUNNER_FLEET_LINUX=DIR), and the offer to put the helper on a Linux
     /// machine that does not answer. Restart goes to the scratch helper, whose restart only leaves DIR/restarted.
+    /// Pairing with a Linux machine on the home network, against the real Go helper of `iOSUITests/linux-helper.sh start DIR
+    /// pair` (TEST_RUNNER_FLEET_LINUX_PAIR=DIR) at 127.0.0.1:4799, given in place of Bonjour: with nobody at its terminal
+    /// the phone shows what to run there; once someone runs it (DIR/pair-now has the driver do it, answering y), the
+    /// terminal asks with the digits the phone shows, and the machine's card takes this iPhone's own key.
+    func testLinuxPairing() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX_PAIR"] else { throw XCTSkip("FLEET_LINUX_PAIR is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4799", "-nearbyKind", "linux", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-linux"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the Linux machine")
+        row.tap()
+        let command = app.staticTexts["pair-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 10), "with nobody at its terminal, the phone must say what to run there")
+        XCTAssertEqual(command.label, "sudo fleetd --pair")
+        keep("run this")
+
+        try "".write(to: dir.appendingPathComponent("pair-now"), atomically: true, encoding: .utf8)
+        let digits = app.staticTexts["pair-digits"]
+        XCTAssertTrue(digits.waitForExistence(timeout: 20), "the phone must go on by itself once `fleetd --pair` runs")
+        let shown = digits.label
+        keep("six digits, linux")
+        XCTAssertTrue(app.staticTexts["pair-added"].waitForExistence(timeout: 20))
+        let asked = (try? String(contentsOf: dir.appendingPathComponent("pair.log"), encoding: .utf8)) ?? ""
+        XCTAssertTrue(asked.contains("    \(shown.prefix(3)) \(shown.suffix(3))"), "the terminal must ask with the digits the phone shows, \(shown):\n\(asked)")
+
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the paired helper must answer with the key made for it")
+        keep("linux card, paired")
+        XCTAssertEqual(phones(), 1)
+    }
+
     func testLinuxMachine() throws {
         guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX"] else { throw XCTSkip("FLEET_LINUX is not set") }
         let dir = URL(fileURLWithPath: stand)
@@ -813,6 +892,85 @@ final class FleetPhoneUITests: XCTestCase {
         app.navigationBars["Install Fleet's Helper"].buttons["Cancel"].tap()
     }
 
+    /// Updating a helper from its page (helper/update.go): the real helper built as 0.4.0, which trusts a throwaway key and
+    /// takes releases from 127.0.0.1:4793 (iOSUITests/linux-helper.sh start DIR update, then TEST_RUNNER_FLEET_UPDATE=DIR).
+    /// Its card says an update is ready; its page's button asks first; a release without its signature is refused with the
+    /// helper's reason and nothing changes; with the signature back the helper starts again as this app's version, and
+    /// neither the card's line nor the button is offered any more.
+    func testHelperUpdate() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_UPDATE"] else { throw XCTSkip("FLEET_UPDATE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let key = try String(contentsOf: dir.appendingPathComponent("key"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = try String(contentsOf: dir.appendingPathComponent("version"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let signature = dir.appendingPathComponent("release/v\(version)/SHA256SUMS.sig")
+        let aside = dir.appendingPathComponent("SHA256SUMS.sig.aside")
+        try? FileManager.default.removeItem(at: aside)
+        try FileManager.default.moveItem(at: signature, to: aside)
+        defer { if !FileManager.default.fileExists(atPath: signature.path) { try? FileManager.default.moveItem(at: aside, to: signature) } }
+        // What the helper wrote: each update it refused, and the one it took.
+        let said = { (try? String(contentsOf: dir.appendingPathComponent("fleetd.log"), encoding: .utf8)) ?? "" }
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": true]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
+        app.launch()
+
+        // The scratch helper's key, in place of any kept from an earlier run.
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(key)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        let card = app.buttons["vps"]
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796")
+        let ready = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Helper 0.4.0 · update to \(version)")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 5), "the card must say an update is ready")
+        sleep(1)
+        keep("update on the card")
+
+        card.tap()
+        let update = app.buttons["install-helper"]
+        XCTAssertTrue(update.waitForExistence(timeout: 5))
+        XCTAssertEqual(update.label, "Update Fleet's Helper")
+        sleep(1)
+        keep("update on the page")
+
+        // Refused: the release has no signature. The helper's reason is shown, and it is still 0.4.0.
+        update.tap()
+        let yes = app.buttons["Update"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 5), "the update must be asked about first")
+        XCTAssertTrue(app.staticTexts["Update vps's helper to \(version)?"].exists)
+        keep("update asked")
+        yes.tap()
+        let refused = app.alerts["The helper was not updated"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 30))
+        XCTAssertTrue(refused.staticTexts.matching(NSPredicate(format: "label CONTAINS 'SHA256SUMS.sig'")).firstMatch.exists, "the helper's reason must be shown")
+        keep("update refused")
+        refused.buttons["OK"].tap()
+        XCTAssertTrue(said().contains("no update to \(version)"))
+        XCTAssertFalse(said().contains("updated from"))
+
+        // With its signature, the helper takes it and starts again as this app's version.
+        try FileManager.default.moveItem(at: aside, to: signature)
+        XCTAssertTrue(update.waitForExistence(timeout: 5))
+        update.tap()
+        XCTAssertTrue(yes.waitForExistence(timeout: 5))
+        yes.tap()
+        XCTAssertTrue(update.waitForNonExistence(timeout: 40), "the offer must go once the helper answers as \(version)")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "no refusal")
+        XCTAssertTrue(said().contains("updated from 0.4.0 to \(version)"))
+        sleep(1)
+        keep("updated")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertFalse(ready.exists, "the card's line must go")
+    }
+
     /// A Windows PC with helper/'s Windows build: its card and page from a scratch helper answering samples/windows-pc.json
     /// (iOSUITests/linux-helper.sh start DIR windows, then TEST_RUNNER_FLEET_WINDOWS=DIR), Restart alone, and for a PC that
     /// does not answer, the steps that put the helper on from the PC itself, with this iPhone's key to type.
@@ -863,7 +1021,7 @@ final class FleetPhoneUITests: XCTestCase {
         keep("windows page")
         app.navigationBars.buttons.firstMatch.tap()
 
-        // A PC whose helper does not answer: the steps on the PC, and this iPhone's key to type there.
+        // A PC whose helper does not answer: the steps on the PC, and the installer's command with this iPhone's key.
         let desk = app.buttons["desk"]
         XCTAssertTrue(desk.waitForExistence(timeout: 10))
         for _ in 0..<3 where !desk.isHittable { app.swipeUp() }
@@ -875,21 +1033,86 @@ final class FleetPhoneUITests: XCTestCase {
         install.tap()
         XCTAssertTrue(app.navigationBars["Install Fleet's Helper"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Run its installer as administrator"].exists)
-        let shown = app.staticTexts["windows-key"]
+        let shown = app.staticTexts["windows-command"]
         XCTAssertTrue(shown.exists)
-        XCTAssertEqual(shown.label.replacingOccurrences(of: " ", with: ""), key, "the key to type is this iPhone's")
+        XCTAssertTrue(shown.label.hasPrefix("powershell -ExecutionPolicy Bypass -File install.ps1 -Key \""), shown.label)
+        XCTAssertTrue(shown.label.replacingOccurrences(of: " ", with: "").contains(key), "the command carries this iPhone's key")
+        XCTAssertFalse(app.staticTexts["Type this iPhone's key when it asks"].exists)
         sleep(1)
         keep("windows steps")
         app.navigationBars["Install Fleet's Helper"].buttons["Done"].tap()
     }
 
+    /// The sample computers, from the first screen: three made-up ones that answer from the app itself, a command acted
+    /// out on one, nowhere to sign in to, and the way back to setting up one's own. Needs nothing on the network.
+    func testSampleComputers() throws {
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO"]
+        app.launch()
+        let show = app.buttons["samples-show"]
+        for _ in 0..<4 where !show.waitForExistence(timeout: 1) { app.swipeUp() }
+        keep("first run with samples")
+        show.tap()
+        for name in ["studio", "den", "nas", "gaming-pc"] { XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10), "\(name) must answer") }
+        XCTAssertTrue(app.otherElements["samples-note"].exists)
+        XCTAssertTrue(app.staticTexts["Ubuntu 24.04.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Windows 11 Pro 24H2"].exists)
+        XCTAssertTrue(app.staticTexts["2 updates waiting"].exists)
+        sleep(1)
+        keep("samples")
+
+        // A restart goes down and comes back, as a real one would, and touches nothing.
+        let power = app.buttons["power nas"]
+        XCTAssertTrue(power.waitForExistence(timeout: 5), "a sample takes every command")
+        power.tap()
+        // gaming-pc's power button reads Restart too: the dialog's button is the one that is no power button.
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND NOT (identifier BEGINSWITH 'power ')")).firstMatch
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        restart.tap()
+        let restarting = app.buttons["nas"].staticTexts["Restarting…"]
+        XCTAssertTrue(restarting.waitForExistence(timeout: 8))
+        keep("sample restarting")
+        XCTAssertTrue(restarting.waitForNonExistence(timeout: 40), "a sample comes back from a restart")
+
+        // Kept awake from its card, and let go.
+        let cup = app.buttons["awake studio"]
+        XCTAssertTrue(cup.waitForExistence(timeout: 5))
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Kept awake", timeout: 10))
+        XCTAssertTrue(cup.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Keep awake", timeout: 10))
+
+        // Its page has its readings and nothing to sign in to.
+        app.buttons["studio"].tap()
+        XCTAssertTrue(app.staticTexts["Battery"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Terminal"].exists)
+        sleep(1)
+        keep("sample page")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Set Up Your Own takes them off, back to the first screen.
+        let leave = app.buttons["samples-leave"]
+        for _ in 0..<3 where !leave.isHittable { app.swipeDown() }
+        leave.tap()
+        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["studio"].exists)
+    }
+
     private func add(_ name: String) {
-        let field = app.textFields["Tailscale address or name"]
+        // By its identifier: its placeholder changes once a Mac added lists the tailnet.
+        let field = app.textFields["address"]
+        // Below the Macs added, the Wi‑Fi's list and the tailnet's: the list draws it only once scrolled to.
+        for _ in 0..<6 where !field.waitForExistence(timeout: 1) { app.swipeUp() }
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(name)
         app.buttons["Add"].tap()
-        XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5))
+        // Its row is at the top, which the list draws only once scrolled back to. Until the row is drawn the list is
+        // not at its top, so a swipe down scrolls it and does not close the sheet.
+        let added = app.switches[name]
+        for _ in 0..<6 where !added.waitForExistence(timeout: 1) { app.swipeDown() }
+        XCTAssertTrue(added.exists, "\(name) must be added")
     }
 
     private func keep(_ name: String, screen: Bool = false) {

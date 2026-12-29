@@ -7,19 +7,24 @@ struct MacsEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var key = ""
+    @State private var picked: Nearby?          // the computer on this Wi‑Fi being paired with
     @FocusState private var typing: Bool
 
     var body: some View {
-        @Bindable var store = store
         let entered = name.trimmingCharacters(in: .whitespaces)
         let addable = Saved.valid(entered) && !store.saved.contains { $0.name.lowercased() == entered.lowercased() }
         NavigationStack {
             List {
                 if !store.saved.isEmpty {
                     Section {
-                        ForEach($store.saved) { $mac in
+                        // Each switch finds its Mac by name: a binding into the list by place read past its end once
+                        // the last Mac was deleted, and the app stopped (2026-12-29, in testWiFiPairing).
+                        ForEach(store.saved) { mac in
                             // The dot shows at once whether a name just added answers, the likeliest mistake here.
-                            Toggle(isOn: $mac.alwaysOn) {
+                            Toggle(isOn: Binding(get: { store.saved.first { $0.name == mac.name }?.alwaysOn ?? false },
+                                                 set: { on in
+                                                     if let index = store.saved.firstIndex(where: { $0.name == mac.name }) { store.saved[index].alwaysOn = on }
+                                                 })) {
                                 HStack(spacing: 8) {
                                     Dot(level: mac.watcher == true ? (store.pi == nil ? .off : store.piAnswering ? .ok : .bad)
                                         : store.macs.first { $0.id == mac.name }?.level ?? .off)
@@ -42,6 +47,7 @@ struct MacsEditor: View {
                         Text("A Mac that is always on gets a warning when it stops answering or runs on battery.")
                     }
                 }
+                NearbySection(picked: $picked)
                 Section {
                     let tailnet = onTailnet
                     ForEach(tailnet.devices, id: \.address) { device in
@@ -54,11 +60,12 @@ struct MacsEditor: View {
                             .keyboardType(.URL)
                             .submitLabel(.done)
                             .focused($typing)
+                            .accessibilityIdentifier("address")
                             .onSubmit { if addable { add(entered) } }
                         Button("Add") { add(entered) }.disabled(!addable)
                     }
                 } header: {
-                    Text("Add a Mac")
+                    Text("Add by Tailscale")
                 } footer: {
                     let from = onTailnet.from
                     if from.isEmpty {
@@ -108,6 +115,7 @@ struct MacsEditor: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear { if store.saved.isEmpty { typing = true } }
+            .pairingNearby($picked)
         }
     }
 

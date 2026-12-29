@@ -50,6 +50,9 @@ if (( publish )); then
     git fetch -q origin main
     git merge-base --is-ancestor origin/main HEAD || { print -u2 "main does not build on origin/main"; exit 1; }
     git ls-remote -q git@github.com:chetangoel01/homebrew-tap.git HEAD >/dev/null
+    # The release key, which the checksums are signed with further on (here only whether the keychain holds it).
+    security find-generic-password -s 'Fleet release signing key' >/dev/null 2>&1 \
+        || { print -u2 "the login keychain holds no 'Fleet release signing key' (helper/releasesign makes one)"; exit 1; }
     # Nothing is published unasked: the version is typed, or given as --confirm=VERSION where nothing can be typed.
     print "Fleet $version from main at $(git rev-parse --short HEAD) goes to GitHub as $tag and to the Homebrew tap."
     ahead=$(git log --oneline origin/main..HEAD)
@@ -118,16 +121,25 @@ fi
 print "==> Packing the helpers for Linux and Windows"
 # What a Linux machine's or Windows PC's owner downloads from the release: the helper with its installer (helper/).
 helper/build.sh
-helpers=($out/Fleet-helper-linux.tar.gz $out/Fleet-helper-windows.zip)
+# Whole paths: zip writes from inside build/helper-windows, where $out does not lead (0.4.10's first run stopped there).
+helpers=($PWD/$out/Fleet-helper-linux.tar.gz $PWD/$out/Fleet-helper-windows.zip)
 tar -czf $helpers[1] -C build helper
 (cd build/helper-windows && zip -q -X $helpers[2] fleetd-windows-amd64.exe fleetd-windows-arm64.exe install.ps1)
 
 print "==> Checksums"
-# One SHA-256 per file the release offers, by its name as downloaded, so anyone (and the Linux install command on the
-# site) can check a download with `shasum -a 256 -c SHA256SUMS --ignore-missing`. Three lines or nothing is published.
-sums=$out/SHA256SUMS
-(cd $out && shasum -a 256 ${dmg:t} ${helpers:t}) > $sums
-[[ $(wc -l < $sums) -eq 3 ]] || { print -u2 "SHA256SUMS does not have a line for each file"; exit 1; }
+# SHA256SUMS lists the downloads. Published, it goes with SHA256SUMS.sig, its signature with Fleet's release key, whose
+# private half is in this Mac's login keychain ("Fleet release signing key") and whose public half every helper carries
+# (releaseKey in helper/update.go): a helper takes an update only from a release with both, and checks them first. The
+# private half goes from the keychain into the signing through a pipe, and nowhere else.
+sums=$PWD/$out/SHA256SUMS
+(cd $out && shasum -a 256 ${dmg:t} ${helpers[1]:t} ${helpers[2]:t} > SHA256SUMS)
+if (( publish )); then
+    path=(/opt/homebrew/bin /usr/local/go/bin $path)
+    release_key=$(sed -n 's/^[[:space:]]*releaseKey[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' helper/update.go)
+    [[ -n $release_key ]] || { print -u2 "helper/update.go has no release key (helper/releasesign makes one)"; exit 1; }
+    security find-generic-password -s 'Fleet release signing key' -w | (cd helper && go run ./releasesign sign $sums)
+    (cd helper && go run ./releasesign verify $sums $release_key)
+fi
 
 if (( publish )); then
     # The checksum first, and checked: taken inside sed's argument, a shasum that failed went unnoticed by set -e
@@ -138,7 +150,7 @@ if (( publish )); then
     print "==> Publishing $tag"
     git tag $tag
     git push --atomic origin HEAD:main $tag
-    gh release create $tag $dmg $helpers $sums --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
+    gh release create $tag $dmg $helpers $sums $sums.sig --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
 
     print "==> Updating the Homebrew tap"
     tap=$out/homebrew-tap

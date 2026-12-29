@@ -58,10 +58,12 @@ extension Mac {
     /// What its buttons reach, with its helper's word on Remote Login while the helper answers (0.4.9 on). `key` is this
     /// iPhone's key for the helpers' commands, used only where this Mac's helper takes it.
     func remote(key: String?) -> RemoteHost {
+        let key = machine.key ?? key    // a computer paired over the home network takes the key made for it
         let door = status.flatMap { status in
             status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true) }
         }
-        return RemoteHost(address: id, name: machine.name, isMac: isMac, door: door, called: isMac ? nil : machine.name)
+        // One paired over the home network is reached there, at its helper's address.
+        return RemoteHost(address: saved.lanHost ?? id, name: machine.name, isMac: isMac, door: door, called: isMac ? nil : machine.name)
     }
 }
 

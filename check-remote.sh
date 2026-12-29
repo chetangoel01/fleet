@@ -55,11 +55,13 @@ ssh-keygen -q -t ecdsa -b 256 -N '' -C 'Fleet on iPhone' -f $dir/phone
 ssh-keygen -q -t ed25519 -N '' -C 'Fleet on iPhone' -f $dir/phone2
 ssh-keygen -q -t rsa -b 2048 -N '' -C 'Fleet on iPhone' -f $dir/rsa
 phone="$(cut -d' ' -f1-2 $dir/phone.pub)" ed="$(cut -d' ' -f1-2 $dir/phone2.pub)"
+# The key already let in: a laptop's, not one of this Mac's host keys, which the status rightly gives whole.
+ssh-keygen -q -t ed25519 -N '' -C 'laptop' -f $dir/laptop
 
 # An account with a key let in already, whose file has no line end after it.
 home=$dir/home
 mkdir -m 700 -p $home/.ssh
-printf 'from="10.0.0.1" ssh-ed25519 %s laptop' "$(blob $dir/etc/ssh_host_ed25519_key.pub)" > $home/.ssh/authorized_keys
+printf 'from="10.0.0.1" ssh-ed25519 %s laptop' "$(blob $dir/laptop.pub)" > $home/.ssh/authorized_keys
 chmod 600 $home/.ssh/authorized_keys
 before=$(cat $home/.ssh/authorized_keys)
 start $home no
@@ -67,8 +69,9 @@ start $home no
 now=$(login)
 check "the status names the account, this Mac's SSH identity and the key let in, by its mark" \
     "$(field $now user) | $(field $now host_keys) | $(field $now allowed) | $(field $now asking)" \
-    "$USER | $(cut -d' ' -f1-2 $dir/etc/ssh_host_ecdsa_key.pub) $(cut -d' ' -f1-2 $dir/etc/ssh_host_ed25519_key.pub) | $(mark $(blob $dir/etc/ssh_host_ed25519_key.pub)) | None"
-check "the status gives no key let in away whole" "$(curl -s -m 8 $url/status | grep -c $(blob $dir/etc/ssh_host_ed25519_key.pub))" "0"
+    "$USER | $(cut -d' ' -f1-2 $dir/etc/ssh_host_ecdsa_key.pub) $(cut -d' ' -f1-2 $dir/etc/ssh_host_ed25519_key.pub) | $(mark $(blob $dir/laptop.pub)) | None"
+# JSON may write "/" as "\/", so that is undone first, or a key with a "/" in it would never be found.
+check "the status gives no key let in away whole" "$(curl -s -m 8 $url/status | sed 's#\\/#/#g' | grep -cF -- $(blob $dir/laptop.pub))" "0"
 
 code() { curl -s -m 25 -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' "$@" $url/remote/allow; }
 check "no helpers' key, a wrong one: refused" "$(code -H "X-Fleet-SSH-Key: $phone") $(code -H "X-Fleet-Key: $other" -H "X-Fleet-SSH-Key: $phone")" "404 404"
@@ -81,7 +84,7 @@ check "nothing refused was written" "$(cat $home/.ssh/authorized_keys)" "$before
 
 check "Don't Allow: the request is taken, and the key is not let in" "$(allow $phone) $(cat $home/.ssh/authorized_keys | wc -l | tr -d ' ')" "200 0"
 now=$(login)
-check "Don't Allow: the status lists only the key there before, and asks nothing" "$(field $now allowed) $(field $now asking)" "$(mark $(blob $dir/etc/ssh_host_ed25519_key.pub)) None"
+check "Don't Allow: the status lists only the key there before, and asks nothing" "$(field $now allowed) $(field $now asking)" "$(mark $(blob $dir/laptop.pub)) None"
 stop
 
 start $home yes
@@ -92,7 +95,7 @@ check "Allow: the key is added on a line of its own after the line there, which 
     "$(cat $home/.ssh/authorized_keys)" "$before
 $phone Fleet on iPhone, allowed $day"
 now=$(login)
-check "Allow: the status lists the key by its mark" "$(field $now allowed)" "$(mark $(blob $dir/etc/ssh_host_ed25519_key.pub)) $(mark $(blob $dir/phone.pub))"
+check "Allow: the status lists the key by its mark" "$(field $now allowed)" "$(mark $(blob $dir/laptop.pub)) $(mark $(blob $dir/phone.pub))"
 check "asked again for a key let in: taken, and not written twice" "$(allow $phone) $(grep -c "$(blob $dir/phone.pub)" $home/.ssh/authorized_keys)" "200 1"
 check "an Ed25519 key, as an iPhone with no Secure Enclave makes" "$(allow $ed) $(sleep 1; tail -1 $home/.ssh/authorized_keys)" "200 $ed Fleet on iPhone, allowed $day"
 stop

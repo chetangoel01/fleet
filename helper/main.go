@@ -40,6 +40,10 @@ var (
 	once          = flag.Bool("once", false, "print the status and leave")
 	waitForIt     = flag.Bool("wait", false, "wait up to 20 s for the helper on 127.0.0.1:4790 to answer, say what it answered, and leave")
 	showVersion   = flag.Bool("version", false, "print the version and leave")
+	pairPhone     = flag.Bool("pair", false, "wait for a phone on the home network, ask here whether to let it in, and leave once one is (as root or an administrator)")
+	listPhones    = flag.Bool("phones", false, "list the paired phones by their marks, and leave")
+	forgetMark    = flag.String("forget", "", "let the paired phone with this mark go, and leave")
+	restartSwitch = flag.String("restart", "", "off: no phone can restart this machine; on: paired phones can again (as root or an administrator), and leave")
 )
 
 // The helper's own port on every system, which Tailscale forwards 4791 to on a Mac. Here 4791 is answered on the
@@ -87,9 +91,23 @@ func main() {
 	if *waitForIt {
 		os.Exit(waitForHelper())
 	}
+	if *pairPhone {
+		os.Exit(pairFromTerminal())
+	}
+	if *listPhones {
+		os.Exit(printPhones())
+	}
+	if *forgetMark != "" {
+		os.Exit(forgetFromCommandLine(*forgetMark))
+	}
+	if *restartSwitch != "" {
+		os.Exit(switchRestart(*restartSwitch))
+	}
 	startSampler()
 	startSlowReadings()
+	saveAnswerToken()
 	handler := &server{}
+	go startLan(handler)
 	if *listenAt != "" {
 		serveOn(*listenAt, handler, true)
 		select {}
@@ -110,26 +128,52 @@ func waitForHelper() int {
 		}
 		var answered struct {
 			Host, Build, Key string
+			Phones           []string
 			Network          struct{ Tailscale string }
+			Lan              *struct{ Port int }
 		}
 		err = json.NewDecoder(response.Body).Decode(&answered)
 		response.Body.Close()
 		if err != nil || response.StatusCode != http.StatusOK {
 			continue
 		}
-		where := "not on Tailscale yet"
-		if answered.Network.Tailscale != "" {
-			where = "Fleet's apps reach it at " + answered.Network.Tailscale
-		}
-		keyed := "it has no key yet, so it takes no commands"
-		if answered.Key != "" {
-			keyed = "its key's mark is " + answered.Key
-		}
-		fmt.Printf("Fleet's helper %s answers as %s: %s; %s.\n", answered.Build, answered.Host, where, keyed)
+		fmt.Println(helperAnswered(answered.Build, answered.Host, answered.Lan != nil, answered.Network.Tailscale, len(answered.Phones), answered.Key))
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, "fleetd: the helper did not answer on 127.0.0.1:"+localPort+" within 20 s")
 	return 1
+}
+
+// helperAnswered is the installer's last line about the helper: where Fleet's apps find it, and who it takes commands
+// from. Someone new reads it before pairing their first phone, on the home network, where Tailscale is not needed.
+func helperAnswered(build, host string, home bool, tailscale string, phones int, key string) string {
+	var where []string
+	if home {
+		where = append(where, "on the home network")
+	}
+	if tailscale != "" {
+		where = append(where, "at "+tailscale+" on Tailscale")
+	}
+	found := "only on this machine"
+	if len(where) > 0 {
+		found = strings.Join(where, " and ")
+	}
+	var from []string
+	switch phones {
+	case 0:
+	case 1:
+		from = append(from, "1 phone paired")
+	default:
+		from = append(from, fmt.Sprintf("%d phones paired", phones))
+	}
+	if key != "" {
+		from = append(from, "a key whose mark is "+key)
+	}
+	takes := "no phone paired yet"
+	if len(from) > 0 {
+		takes = strings.Join(from, ", and ")
+	}
+	return fmt.Sprintf("Fleet's helper %s answers as %s %s; %s.", build, host, found, takes)
 }
 
 // serveOn answers on one address until its listener fails. With `must`, a listener that cannot be opened ends the helper.
@@ -260,7 +304,11 @@ func (c *counted) Close() error {
 
 type server struct{}
 
-func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.answer(w, r, false) }
+
+// answer answers a request on 127.0.0.1:4790 or the Tailscale address, or, with `lan`, one on the home network that
+// lanServer has already found to carry a key.
+func (*server) answer(w http.ResponseWriter, r *http.Request, lan bool) {
 	answer := func(code int, body []byte, kind string) {
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
@@ -268,7 +316,7 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(body)
 	}
 	empty := []byte("{}")
-	if !addressedHere(r.Host) {
+	if !lan && !addressedHere(r.Host) {
 		answer(http.StatusNotFound, empty, "application/json")
 		return
 	}
@@ -278,8 +326,24 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, isCommand := commandTarget(r)
+	// `fleetd --pair`, on this machine.
+	if isCommand && !lan && fromHere(r.RemoteAddr) {
+		if code, body, ok := answerFromTerminal(target, r); ok {
+			if body == nil {
+				w.WriteHeader(code)
+				return
+			}
+			data, _ := json.Marshal(body)
+			answer(code, data, "application/json")
+			return
+		}
+	}
 	if !isCommand || !keyed(r) {
 		answer(http.StatusNotFound, empty, "application/json")
+		return
+	}
+	if wanted, ok := strings.CutPrefix(target, "/update/"); ok {
+		answerUpdate(w, wanted, answer)
 		return
 	}
 	job, after := commandFor(target)
@@ -299,6 +363,13 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		go func() { time.Sleep(time.Second); after() }()
 	}
+}
+
+// fromHere says whether a request came from this machine itself.
+func fromHere(remote string) bool {
+	host, _, err := net.SplitHostPort(remote)
+	ip := net.ParseIP(host)
+	return err == nil && ip != nil && ip.IsLoopback()
 }
 
 // addressedHere says whether a request's Host is this machine: the loopback address or localhost, on any port; a
@@ -349,14 +420,18 @@ func commandKey() string {
 	return key
 }
 
-// keyed says whether a request carries this machine's key in its X-Fleet-Key header, compared in constant time.
+// keyed says whether a request carries this machine's key, or a paired phone's, in its X-Fleet-Key header, compared
+// in constant time.
 func keyed(r *http.Request) bool {
-	key := commandKey()
 	given := r.Header.Values("X-Fleet-Key")
-	if key == "" || len(given) != 1 {
+	if len(given) != 1 {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(given[0])), []byte(key)) == 1
+	value := strings.TrimSpace(given[0])
+	if key := commandKey(); key != "" && subtle.ConstantTimeCompare([]byte(value), []byte(key)) == 1 {
+		return true
+	}
+	return phoneKeyed(value)
 }
 
 // mark is the first eight characters of a secret's SHA-256, as the status gives the key's: enough to tell whether two
@@ -398,6 +473,9 @@ func lookPath(tool string) bool {
 // canRestart says whether Restart can work here: the tool is there and, for systemd's own, the system lets the helper
 // use it (on Linux, the helper runs as root). A stand-in tool given with --restart-tool counts on any system.
 func canRestart() bool {
+	if restartTurnedOff() {
+		return false
+	}
 	tool := splitTool(*restartTool)
 	if len(tool) == 0 || !lookPath(tool[0]) {
 		return false
@@ -406,3 +484,35 @@ func canRestart() bool {
 }
 
 var errNoSuchTool = errors.New("no such tool")
+
+// restartTurnedOff says whether Restart is turned off on this machine (`fleetd --restart off`): a file beside the key
+// while it is. Read on each command and each status, so the service needs no restart for it, and the status then
+// leaves "restart" out of its commands, which is how a phone knows not to offer it.
+func restartTurnedOff() bool {
+	_, err := os.Stat(stateFile("no-restart"))
+	return err == nil
+}
+
+// switchRestart turns Restart off or on for the phones, from the command line.
+func switchRestart(to string) int {
+	switch strings.ToLower(to) {
+	case "off":
+		if err := os.WriteFile(stateFile("no-restart"), []byte("Restart is turned off for the phones: fleetd --restart on turns it on.\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "fleetd: Restart could not be turned off:", err)
+			return 1
+		}
+		forgetSnapshot()
+		fmt.Println("Restart is off: no phone can restart this machine. fleetd --restart on turns it on again.")
+	case "on":
+		if err := os.Remove(stateFile("no-restart")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "fleetd: Restart could not be turned on:", err)
+			return 1
+		}
+		forgetSnapshot()
+		fmt.Println("Restart is on: a paired phone can restart this machine.")
+	default:
+		fmt.Fprintln(os.Stderr, "fleetd: --restart takes on or off")
+		return 2
+	}
+	return 0
+}

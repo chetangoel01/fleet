@@ -130,6 +130,10 @@ func status() reading {
 	if key := commandKey(); key != "" {
 		result["key"] = mark(key)
 	}
+	result["phones"] = phoneMarks()
+	if lan := lanStatus(); lan != nil {
+		result["lan"] = lan
+	}
 	counters.Lock()
 	result["helper"] = reading{"requests": counters.requests}
 	counters.Unlock()
@@ -139,7 +143,8 @@ func status() reading {
 }
 
 // savedStatus is the status in --status-file, as of now: its time and its history moved up to now, with this helper's
-// key and the commands it takes, so the apps' tests read a Linux machine that is not there and send it commands.
+// key and the commands it takes, so the apps' tests read a Linux machine that is not there and send it commands, and its
+// own version where it was built with one (not "dev"), so a test sees an update take.
 func savedStatus() reading {
 	var saved reading
 	data, err := os.ReadFile(*statusFile)
@@ -166,16 +171,24 @@ func savedStatus() reading {
 			}
 		}
 	}
+	if versionPattern.MatchString(version) {
+		saved["build"] = version
+	}
 	delete(saved, "key")
 	if key := commandKey(); key != "" {
 		saved["key"] = mark(key)
 	}
 	saved["commands"] = commandsTaken()
+	saved["phones"] = phoneMarks()
+	delete(saved, "lan")
+	if lan := lanStatus(); lan != nil {
+		saved["lan"] = lan
+	}
 	return saved
 }
 
 // commandsTaken names the commands this helper takes, so an app offers only those: Restart where it can restart this
-// machine, and the containers' Start and Restart where an engine answers.
+// machine, the containers' Start and Restart where an engine answers, and Update where it can update itself (from 0.4.11).
 func commandsTaken() []string {
 	taken := []string{}
 	if canRestart() {
@@ -183,6 +196,9 @@ func commandsTaken() []string {
 	}
 	if dockerSocketPath() != "" {
 		taken = append(taken, "containers")
+	}
+	if updateTarget() != "" {
+		taken = append(taken, "update")
 	}
 	return taken
 }

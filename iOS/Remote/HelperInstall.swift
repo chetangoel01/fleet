@@ -28,74 +28,127 @@ enum CarriedHelper {
     }
 }
 
+/// The version a Linux machine's or Windows PC's helper can update itself to, at a tap (helper/update.go, from 0.4.11):
+/// this app's, where the helper offers `update` and is older. Nil where it cannot, or need not.
+func helperUpdate(_ status: Status) -> String? {
+    guard status.offers("update"), let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
+          build.compare(carried, options: .numeric) == .orderedAscending else { return nil }
+    return carried
+}
+
 /// Why a Linux machine's page offers its helper, and what the button says: one that does not answer gets it installed,
-/// one whose helper lacks this iPhone's key or is older than the one this app carries gets it updated. Nil for a Mac,
-/// whose helper comes with Fleet on it, and for a Linux machine whose helper is as it should be.
-func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
-    guard !mac.isMac, mac.changing == nil else { return nil }
+/// one whose helper lacks this iPhone's key or is older than the one this app carries gets it updated: by the helper
+/// itself where it can (`update`, the version to ask for), else over SSH. Nil for a Mac, whose helper comes with Fleet
+/// on it, and for a Linux machine whose helper is as it should be.
+func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String, update: String?)? {
+    guard !mac.isMac, mac.changing == nil, mac.saved.sample == nil else { return nil }
     let name = mac.machine.name
     if mac.isWindows { return windowsOffer(mac, key: key) }
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
         return mac.saved.seen == nil
-            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on over SSH, as a service that starts with \(name).")
-            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Putting it on again over SSH starts it.")
+            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on over SSH, as a service that starts with \(name).", nil)
+            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Putting it on again over SSH starts it.", nil)
     }
     if !status.takes(key) {
-        return ("Update Fleet's Helper", "Restart and the containers' buttons need \(name)'s helper to have this iPhone's key. Updating it over SSH puts the key there.")
+        return ("Update Fleet's Helper", "Restart and the containers' buttons need \(name)'s helper to have this iPhone's key. Updating it over SSH puts the key there.", nil)
+    }
+    if let update = helperUpdate(status), let build = status.build {
+        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(update). It fetches \(update) itself and checks Fleet's signature first.", update)
     }
     if let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
        build.compare(carried, options: .numeric) == .orderedAscending {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app carries \(carried).")
+        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app carries \(carried).", nil)
     }
     return nil
 }
 
 /// A Windows PC's offer: the same three reasons, though the helper goes on from the PC itself (`WindowsHelperSteps`).
-private func windowsOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
+private func windowsOffer(_ mac: Mac, key: String?) -> (title: String, why: String, update: String?)? {
     let name = mac.machine.name
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
         return mac.saved.seen == nil
-            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on from \(name) itself, in a minute.")
-            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Running its installer again on \(name) starts it.")
+            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on from \(name) itself, in a minute.", nil)
+            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Running its installer again on \(name) starts it.", nil)
     }
     if !status.takes(key) {
-        return ("Give the Helper This iPhone's Key", "Restart needs \(name)'s helper to have this iPhone's key. Running the installer again on \(name) puts it there.")
+        return ("Give the Helper This iPhone's Key", "Restart needs \(name)'s helper to have this iPhone's key. Running the installer again on \(name) puts it there.", nil)
+    }
+    if let update = helperUpdate(status), let build = status.build {
+        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(update). It fetches \(update) itself and checks Fleet's signature first.", update)
     }
     if let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
        build.compare(carried, options: .numeric) == .orderedAscending {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(carried).")
+        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(carried).", nil)
     }
     return nil
 }
 
-/// The button on a Linux machine's or Windows PC's page, with why, while `helperOffer` has one.
+/// The button on a Linux machine's or Windows PC's page, with why, while `helperOffer` has one. A helper that can update
+/// itself does, once its owner has said yes to the question; any other offer opens the steps over SSH or on the PC.
 struct HelperButton: View {
     var mac: Mac
     var prominent = false
     @Environment(Store.self) private var store
     @State private var installing = false
+    @State private var asking: String?          // the version the question asks about
+    @State private var updating = false
+    @State private var refusal: String?
+
+    /// The offer, kept while an update is under way and while its refusal is shown: the helper may not answer meanwhile.
+    private var shown: (title: String, why: String, update: String?)? {
+        if let offer = helperOffer(mac, key: store.key) { return offer }
+        return updating || refusal != nil ? (title: "Update Fleet's Helper", why: "", update: nil) : nil
+    }
 
     var body: some View {
-        if let offer = helperOffer(mac, key: store.key) {
+        if let offer = shown {
             VStack(spacing: 8) {
                 Group {
-                    if prominent {
-                        Button(offer.title) { installing = true }.buttonStyle(.borderedProminent)
+                    if updating {
+                        Button {} label: { Label { Text("Updating…") } icon: { ProgressView() } }.buttonStyle(.bordered).disabled(true)
+                    } else if prominent {
+                        Button(offer.title) { tapped(offer.update) }.buttonStyle(.borderedProminent)
                     } else {
-                        Button(offer.title) { installing = true }.buttonStyle(.bordered)
+                        Button(offer.title) { tapped(offer.update) }.buttonStyle(.bordered)
                     }
                 }
                 .accessibilityIdentifier("install-helper")
-                Text(offer.why).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !updating && !offer.why.isEmpty {
+                    Text(offer.why).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: 340)
             .frame(maxWidth: .infinity)
             .sheet(isPresented: $installing) {
                 if mac.isWindows { WindowsHelperSteps(mac: mac, title: offer.title) } else { HelperInstall(mac: mac, title: offer.title) }
             }
+            .confirmationDialog(asking.map { "Update \(mac.machine.name)'s helper to \($0)?" } ?? "",
+                                isPresented: Binding { asking != nil } set: { if !$0 { asking = nil } }, titleVisibility: .visible,
+                                presenting: asking) { version in
+                Button("Update") { update(to: version) }
+            } message: { version in
+                Text("It downloads Fleet \(version) from GitHub, checks Fleet's signature, and starts again as \(version). Its readings pause for a few seconds.")
+            }
+            .alert("The helper was not updated", isPresented: Binding { refusal != nil } set: { if !$0 { refusal = nil } },
+                   presenting: refusal) { _ in
+                Button("OK") {}
+            } message: { Text($0) }
+        }
+    }
+
+    private func tapped(_ update: String?) {
+        if let update { asking = update } else { installing = true }
+    }
+
+    private func update(to version: String) {
+        updating = true
+        Task {
+            let why = await store.updateHelper(mac, to: version)
+            refusal = why       // before updating ends, so the button stays to show it
+            updating = false
         }
     }
 }
@@ -130,7 +183,7 @@ struct HelperInstall: View {
                 switch step {
                 case .ready:
                     Section {
-                        Label("Puts the helper in /usr/local/bin and starts it with systemd, as root", systemImage: "shippingbox")
+                        Label("Puts the helper in /usr/local/lib/fleetd and starts it with systemd, as root", systemImage: "shippingbox")
                         Label("Answers only on the tailnet, at port 4791, and only reads", systemImage: "lock.shield")
                         Label("Takes Restart and the containers' buttons only with this iPhone's key", systemImage: "key")
                     } footer: {
@@ -313,7 +366,7 @@ func newKey() -> String {
 
 /// How the helper goes on a Windows PC, which this iPhone does not reach the way it reaches a Linux machine: from the PC
 /// itself, with the installer from Fleet's releases (helper/install.ps1 and the helper, as Fleet-helper-windows.zip),
-/// and this iPhone's key typed when the installer asks for it.
+/// run with this iPhone's key in its command (`-Key`), so the PC needs no pairing.
 struct WindowsHelperSteps: View {
     var mac: Mac
     var title: String
@@ -322,7 +375,11 @@ struct WindowsHelperSteps: View {
     @State private var copied: String?
 
     static let releases = URL(string: "https://github.com/chetangoel01/fleet/releases/latest")!
-    static let command = "powershell -ExecutionPolicy Bypass -File install.ps1"
+
+    /// The installer's command with this iPhone's key, in groups of four (install.ps1 leaves the spaces out).
+    static func command(key: String) -> String {
+        "powershell -ExecutionPolicy Bypass -File install.ps1 -Key \"\(grouped(key))\""
+    }
 
     private var name: String { mac.machine.name }
 
@@ -346,17 +403,16 @@ struct WindowsHelperSteps: View {
                         ShareLink(item: Self.releases) { Label("Send the Link to \(name)", systemImage: "square.and.arrow.up") }
                     }
                     Step(number: 2, title: "Run its installer as administrator",
-                         detail: "Open PowerShell as administrator in the unzipped folder, and run:") {
-                        Text(Self.command).font(.footnote.monospaced()).textSelection(.enabled)
-                        copyButton(Self.command, what: "command")
-                    }
-                    Step(number: 3, title: "Type this iPhone's key when it asks",
-                         detail: "Restart from this iPhone needs it. The spaces are only there to help; type them or not.") {
-                        Text(grouped(key)).font(.callout.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-key")
-                        copyButton(key, what: "key")
+                         detail: "Open PowerShell as administrator in the unzipped folder, and run this. It carries this iPhone's key, so \(name) takes Restart from this iPhone alone.") {
+                        let command = Self.command(key: key)
+                        Text(command).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-command")
+                        HStack(spacing: 16) {
+                            copyButton(command, what: "command")
+                            ShareLink(item: command) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
+                        }
                     }
                 } footer: {
-                    Text("The helper starts with Windows, answers only on the tailnet at port 4791, and only reads; Restart is the one thing it does, and only with this key. To take it off: install.ps1 -Remove.")
+                    Text("The helper starts with Windows and answers on the tailnet at port 4791. It reads how \(name) is doing, and does something only when this iPhone asks: restart, or update itself. To take it off: install.ps1 -Remove.")
                 }
             }
             .navigationTitle(title)
@@ -377,7 +433,7 @@ struct WindowsHelperSteps: View {
     }
 
     /// A key in groups of four, easier to type across: "3f2a 91c0 …".
-    private func grouped(_ key: String) -> String {
+    private static func grouped(_ key: String) -> String {
         stride(from: 0, to: key.count, by: 4).map { start in
             let from = key.index(key.startIndex, offsetBy: start)
             return String(key[from..<(key.index(from, offsetBy: 4, limitedBy: key.endIndex) ?? key.endIndex)])

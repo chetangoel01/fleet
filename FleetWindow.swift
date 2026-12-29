@@ -662,7 +662,7 @@ struct CutOffBanner: View {
             Image(systemName: here == .noNetwork ? "wifi.slash" : "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(here.sentence).font(.headline)
-                Text("Fleet cannot reach the other Macs or the Raspberry Pi until it is back, so they show as out of reach, not as down.")
+                Text("Fleet cannot reach your computers over Tailscale until it is back, so they show as out of reach, not as down.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)

@@ -13,6 +13,7 @@ struct Status: Decodable {
     var locked: Bool?               // its screen is locked, from 0.3.7
     var wakes: [String]?            // the Macs it can send the wake packet to, by name, from 0.3.7
     var restartStoppedBy: String?   // the app that would not quit for a restart, while the Mac waits on it; helpers after 0.4.1
+    var restartOff: Bool?           // Restart turned off on that Mac for the iPhones, in its Fleet menu; helpers after 0.4.9
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -38,6 +39,9 @@ struct Status: Decodable {
     var time: Date?                 // the helper's clock when it answered
     /// What a helper on another system says it is: "linux" or "windows" (helper/). A Mac's helper says nothing.
     var system: String?
+    /// The marks (`keyMark`) of the iPhones pairing let in, and where it answers on the home network: helpers that pair.
+    var phones: [String]?
+    var lan: Lan?
     /// The commands a helper on another system takes, as "restart" and "containers": a Mac's helper says nothing, and
     /// its version says what it takes.
     var commands: [String]?
@@ -95,6 +99,7 @@ struct Status: Decodable {
     /// What an iPhone needs to set up Terminal and Files on the Mac: the account the helper runs as, which an allowed key
     /// signs in to; the Mac's SSH identity, its host keys as "type base64"; the marks (`keyMark`) of the keys the account
     /// lets in; and the mark of the key "Allow this iPhone?" is on the Mac's screen for, while it is.
+    struct Lan: Decodable { var port: Int; var fingerprint: String }
     struct RemoteLogin: Decodable, Equatable { var user: String; var hostKeys: [String]?; var allowed: [String]?; var asking: String? }
     struct Holder: Decodable { var process: String }
     struct Thermal: Decodable { var state: String; var error: String?; var cpuC: Double?; var gpuC: Double?; var palmC: Double?; var fansRpm: [Double]? }
@@ -225,6 +230,7 @@ struct Machine {
     var sleeps = false      // a Mac that is often asleep or away: being offline is normal, so it raises no warning
     var server = false      // always on and plugged in: running on battery is worth a warning
     var system: String? = nil   // "linux" or "windows" for a machine whose helper is helper/'s; nil for a Mac
+    var key: String? = nil      // the key this iPhone made for it when they paired over the home network, which it asks everything with
 
     var isMac: Bool { system == nil }
 }
@@ -243,6 +249,9 @@ enum Action {
     case page(String)                       // the window, on the page of the Mac (or the Raspberry Pi) of that name
     case wake(String, command: String)      // sends the named Mac its wake packet, then asks after it as it wakes
     case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
+    case forgetPhone(mark: String, name: String)    // takes an iPhone paired over the home network off this Mac's list, after asking
+    case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
+    case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
     case window
     case login
     case quit
@@ -328,8 +337,12 @@ nonisolated(unsafe) var routedSession: (@Sendable (URL) async -> URLSession?)?
 
 func helperSession(for url: URL?) async -> URLSession {
     guard let url else { return directSession }
+    if let pinned = Pins.shared.session(for: url) { return pinned }   // a helper paired over the home network
     return await routedSession?(url) ?? directSession
 }
+
+/// Why a helper paired over the home network answers nothing: it has taken this iPhone off, as from Fleet on that Mac.
+let notPaired = "no longer lets this iPhone in"
 
 enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
@@ -339,10 +352,14 @@ enum Fetched {
 }
 
 func fetch(_ machine: Machine) async -> Fetched {
+    if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
+    if let key = machine.key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }   // a paired helper answers nothing without it
     do {
-        let (data, _) = try await helperSession(for: request.url).data(for: request)
+        let (data, response) = try await helperSession(for: request.url).data(for: request)
+        // A helper that pairing let this iPhone into, and that has since taken it off, says so.
+        if (response as? HTTPURLResponse)?.statusCode == 403 { return .failed(notPaired) }
         struct Marker: Decodable { var watcher: String? }
         if (try? JSONDecoder().decode(Marker.self, from: data))?.watcher != nil { return .watcher }
         let decoder = JSONDecoder()
@@ -365,14 +382,37 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
 func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [String: String] = [:], timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
+    if Samples.isSample(url) { return await Samples.shared.command(url) }
+    let answer = try? await helperSession(for: url).data(for: commandRequest(machine, url, key: key, headers: headers, timeout: timeout))
+    return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
+}
+
+/// Sends a helper a command whose refusal says why, as an update's does (`{"error": …}`): nil when the helper did it,
+/// else its reason, or what kept its answer away.
+func commandRefusal(_ machine: Machine, _ path: String, key: String? = nil, timeout: Double = 6) async -> String? {
+    guard let url = URL(string: path, relativeTo: machine.url) else { return "No address for \(machine.name)." }
+    if Samples.isSample(url) { return await Samples.shared.command(url) ? nil : "The sample computer did not take it." }
+    do {
+        let (data, response) = try await helperSession(for: url).data(for: commandRequest(machine, url, key: key, headers: [:], timeout: timeout))
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 200 { return nil }
+        struct Refusal: Decodable { var error: String }
+        if let refusal = try? JSONDecoder().decode(Refusal.self, from: data) { return refusal.error }
+        return code == 404 ? "\(machine.name)'s helper does not take it." : "\(machine.name)'s helper answered \(code)."
+    } catch {
+        return error.localizedDescription
+    }
+}
+
+private func commandRequest(_ machine: Machine, _ url: URL, key: String?, headers: [String: String], timeout: Double) -> URLRequest {
+    let key = machine.key ?? key    // a helper paired over the home network takes its own key
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.setValue("1", forHTTPHeaderField: "X-Fleet")
     if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     request.timeoutInterval = timeout
-    let answer = try? await helperSession(for: url).data(for: request)
-    return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
+    return request
 }
 
 // MARK: - Turning statuses into rows
@@ -442,7 +482,9 @@ extension Status {
     /// Whether its helper takes commands sent with `key`: it is one that holds a key (0.3.4 on), and the mark of that key
     /// in its status is this one's. Another Mac's key, or one made again since, would be refused.
     func takes(_ key: String?) -> Bool {
-        guard let key, helper(atLeast: "0.3.4"), let theirs = self.key else { return false }
+        guard let key else { return false }
+        if phones?.contains(keyMark(key)) == true { return true }       // a key this iPhone made for it when they paired
+        guard helper(atLeast: "0.3.4"), let theirs = self.key else { return false }
         return theirs == keyMark(key)
     }
 }
