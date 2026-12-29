@@ -7,17 +7,17 @@ import Foundation
 import Security
 
 /// The SHA-256 of a certificate, in hexadecimal: what pairing keeps, and what a helper's status gives as `lan.fingerprint`.
-func fingerprint(_ certificate: SecCertificate) -> String {
+nonisolated func fingerprint(_ certificate: SecCertificate) -> String {
     SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02x", $0) }.joined()
 }
 
 /// Checks the certificate a helper shows against the one kept for it; or, with none kept, takes the first it sees and
 /// keeps its fingerprint, which pairing does and which only the six digits then prove.
-final class PinCheck: NSObject, URLSessionDelegate, @unchecked Sendable {
+nonisolated final class PinCheck: NSObject, URLSessionDelegate, @unchecked Sendable {
     let pin: String?
     private let lock = NSLock()
     private var seen: String?
-    var learned: String? { lock.lock(); defer { lock.unlock() }; return seen }
+    var learned: String? { lock.withLock { seen } }
 
     init(pin: String?) { self.pin = pin }
 
@@ -30,14 +30,14 @@ final class PinCheck: NSObject, URLSessionDelegate, @unchecked Sendable {
         if let pin {
             return shown == pin ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
         }
-        lock.lock(); seen = shown; lock.unlock()
+        lock.withLock { seen = shown }
         return (.useCredential, URLCredential(trust: trust))
     }
 }
 
 /// A session that talks only to the helper whose certificate has `pin`, or, with nil, learns the first one it meets.
 /// Straight to it, with no proxy and no cache, as `directSession`.
-func pinnedSession(_ check: PinCheck) -> URLSession {
+nonisolated func pinnedSession(_ check: PinCheck) -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.connectionProxyDictionary = [:]
     configuration.urlCache = nil
@@ -46,24 +46,25 @@ func pinnedSession(_ check: PinCheck) -> URLSession {
 
 /// The helpers this iPhone paired with, by the address and port they answer at, each with its fingerprint: a request to
 /// one of them goes through a session that checks it (`helperSession`). Kept up to date by the app as its list changes.
-final class Pins: @unchecked Sendable {
+nonisolated final class Pins: @unchecked Sendable {
     static let shared = Pins()
     private let lock = NSLock()
     private var pins: [String: String] = [:]            // "192.168.1.20:4792": fingerprint
     private var sessions: [String: URLSession] = [:]    // by fingerprint
 
     func set(_ pins: [String: String]) {
-        lock.lock(); self.pins = pins; lock.unlock()
+        lock.withLock { self.pins = pins }
     }
 
     /// The session for `url` when it is a paired helper's, else nil.
     func session(for url: URL) -> URLSession? {
         guard url.scheme == "https", let host = url.host(), let port = url.port else { return nil }
-        lock.lock(); defer { lock.unlock() }
-        guard let pin = pins["\(host):\(port)"] else { return nil }
-        if let session = sessions[pin] { return session }
-        let session = pinnedSession(PinCheck(pin: pin))
-        sessions[pin] = session
-        return session
+        return lock.withLock {
+            guard let pin = pins["\(host):\(port)"] else { return nil }
+            if let session = sessions[pin] { return session }
+            let session = pinnedSession(PinCheck(pin: pin))
+            sessions[pin] = session
+            return session
+        }
     }
 }

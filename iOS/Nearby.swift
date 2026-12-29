@@ -92,7 +92,8 @@ func address(of endpoint: NWEndpoint) async -> String? {
     final class Once: @unchecked Sendable { var done = false }
     let once = Once()
     return await withCheckedContinuation { continuation in
-        let finish: (String?) -> Void = { found in
+        // Every handler runs on the main queue, so `once` is only ever touched there.
+        let finish: @Sendable (String?) -> Void = { found in
             guard !once.done else { return }
             once.done = true
             connection.cancel()
@@ -119,7 +120,7 @@ func address(of endpoint: NWEndpoint) async -> String? {
 /// Keychain alone, in no backup and on no other device, as the copied key is.
 enum PairedKeys {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var kept: [String: String] = [:]
+    private static var kept: [String: String] = [:]
     private static func item(_ pin: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.chetangoel.fleet.paired",
          kSecAttrAccount as String: pin]
