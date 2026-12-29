@@ -38,9 +38,10 @@ failed=0
 check() { if [[ $2 == $3 ]]; then print "ok    $1"; else print "FAIL  $1: expected $3, got $2"; failed=1; fi }
 url=https://127.0.0.1:$lan
 # The code a request on the home network is answered with: $1 the path, the rest curl's own arguments.
-code() { local path=$1; shift; curl -sk -m 8 -o /dev/null -w '%{http_code}' "$@" $url$path; }
-post() { local path=$1; shift; curl -sk -m 8 -X POST -H 'X-Fleet: 1' "$@" $url$path; }
-field() { print -r -- "$1" | /usr/bin/python3 -I -c "import json,sys; v=json.load(sys.stdin).get('$2'); print(' '.join(v) if isinstance(v, list) else v)"; }
+# (Not "path": zsh ties that name to PATH.)
+code() { local target=$1; shift; curl -sk -m 8 -o /dev/null -w '%{http_code}' "$@" $url$target; }
+post() { local target=$1; shift; curl -sk -m 8 -X POST -H 'X-Fleet: 1' "$@" $url$target; }
+field() { print -r -- "$1" | /usr/bin/python3 -I -c "import json,sys; v=json.load(sys.stdin).get('$2'); print(' '.join(v) if isinstance(v, list) else v)" 2>/dev/null; }
 fingerprint() { print | openssl s_client -connect 127.0.0.1:$lan 2>/dev/null | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr A-F a-f; }
 perms() { stat -f %Lp $1; }
 # What an iPhone makes for a pairing: a key and a number, and the commitment to both it begins with.
