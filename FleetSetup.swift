@@ -95,20 +95,66 @@ func restartFromPhones(_ on: Bool) {
     fleet.refresh()
 }
 
-/// The iPhones row: those let in, each with Forget, or how to pair one when there are none yet; then whether they may
-/// restart this Mac, which only someone at it can change.
-func phonesRow(_ phones: [PairedPhone], restartOff: Bool = false) -> Row {
+// MARK: - Taking pairing
+
+/// The file the helper looks for before it lets an iPhone begin pairing: it takes pairing for 10 minutes from when the
+/// file was written, so a device on the home network cannot ask the person at this Mac at any other time. The helper
+/// takes it away once an iPhone is let in.
+let pairingOpenFile = NSHomeDirectory() + "/Library/Application Support/Fleet/pairing-open"
+
+/// Until when this Mac takes pairing, or nil when it does not.
+func pairingOpenUntil() -> Date? {
+    if showsSamples { return nil }
+    guard let written = (try? FileManager.default.attributesOfItem(atPath: pairingOpenFile))?[.modificationDate] as? Date else { return nil }
+    let until = written.addingTimeInterval(600)
+    return until > Date() && written < Date().addingTimeInterval(60) ? until : nil
+}
+
+/// Opens pairing for the next 10 minutes ("Pair an iPhone…"), or closes it ("Stop Pairing").
+func takePairing(_ open: Bool) {
+    if showsSamples { return }
+    if open {
+        try? FileManager.default.createDirectory(atPath: (pairingOpenFile as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: pairingOpenFile, contents: Data("Fleet takes pairing for 10 minutes from when this was written.\n".utf8),
+                                       attributes: [.posixPermissions: 0o600])
+    } else {
+        try? FileManager.default.removeItem(atPath: pairingOpenFile)
+    }
+    fleet.refresh()
+}
+
+/// The first time Fleet opens on a Mac with no iPhone paired, it takes pairing for 10 minutes, so someone new can go
+/// straight to their iPhone; after that only "Pair an iPhone…" opens it.
+func takePairingOnFirstOpen() {
+    let asked = "pairingOpenedOnFirstOpen"
+    guard !showsSamples, !UserDefaults.standard.bool(forKey: asked) else { return }
+    UserDefaults.standard.set(true, forKey: asked)
+    if pairedPhones().isEmpty { takePairing(true) }
+}
+
+/// The iPhones row: those let in, each with Forget; Pair an iPhone…, or while pairing is open how long it stays open
+/// and what to do on the iPhone; then whether they may restart this Mac, which only someone at it can change.
+func phonesRow(_ phones: [PairedPhone], restartOff: Bool = false, pairingUntil: Date? = nil) -> Row {
     let restart = Row(title: restartOff ? "Turn On Restart from iPhones" : "Turn Off Restart from iPhones", action: .restartFromPhones(restartOff))
+    let pairing: [Row]
+    if let pairingUntil {
+        let minutes = max(1, Int((pairingUntil.timeIntervalSinceNow / 60).rounded(.up)))
+        pairing = [Row(title: "Pairing", value: "open · \(minutes) min left", symbol: "iphone.radiowaves.left.and.right"),
+                   Row(title: "Open Fleet on your iPhone"), Row(title: "on this Wi‑Fi and pick this Mac."),
+                   Row(title: "Stop Pairing", action: .pairing(false))]
+    } else {
+        pairing = [Row(title: "Pair an iPhone…", action: .pairing(true))]
+    }
+    let state = [pairingUntil == nil ? nil : "pairing open", restartOff ? "Restart off" : nil].compactMap { $0 }
     guard !phones.isEmpty else {
-        return Row(title: "iPhones", value: restartOff ? "none yet · Restart off" : "none yet", symbol: "iphone",
-                   children: [Row(title: "Open Fleet on your iPhone"), Row(title: "on this Wi‑Fi and pick this Mac."),
-                              .separator, Row(title: "Get Fleet for iPhone…", action: .open(phoneAppPage)), restart])
+        return Row(title: "iPhones", value: (["none yet"] + state).joined(separator: " · "), symbol: "iphone",
+                   children: pairing + [.separator, Row(title: "Get Fleet for iPhone…", action: .open(phoneAppPage)), restart])
     }
     let shown = ISO8601DateFormatter()
     let day = Date.FormatStyle().month(.abbreviated).day()
-    return Row(title: "iPhones", value: "\(phones.count)" + (restartOff ? " · Restart off" : ""), symbol: "iphone", children: phones.map { phone in
+    return Row(title: "iPhones", value: (["\(phones.count)"] + state).joined(separator: " · "), symbol: "iphone", children: phones.map { phone in
         let since = shown.date(from: phone.added).map { "since " + $0.formatted(day) } ?? ""
         return Row(title: phone.name, value: since, symbol: "iphone",
                    children: [Row(title: "Forget This iPhone…", action: .forgetPhone(mark: phone.mark, name: phone.name))])
-    } + [.separator, restart])
+    } + [.separator] + pairing + [restart])
 }

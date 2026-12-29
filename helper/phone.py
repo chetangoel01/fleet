@@ -52,9 +52,10 @@ def pair(address, name):
     deadline = time.time() + 120
     while True:
         code, begun, seen = ask(address, "/pair/begin", {"X-Fleet-Name": name, "X-Fleet-Commit": commit})
-        if code != 423 or time.time() > deadline:
+        if code not in (423, 429) or time.time() > deadline:
             break
-        time.sleep(1)  # nobody there yet: the phone shows what to run, and tries again
+        # Nobody there yet (the phone shows what to run), or a pairing began a moment ago: it tries again.
+        time.sleep(1 if code == 423 else 2)
     if code != 200:
         return {"state": "refused", "code": code, "answer": begun}
     if begun["fingerprint"] != seen:

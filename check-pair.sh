@@ -8,7 +8,9 @@
 # its commitment, with a key or number that do not match it, twice from one beginning, or after Don't Allow; the six
 # digits not the ones an iPhone works out; a second pairing let in while a question is up, or straight after Don't
 # Allow; the list of iPhones readable by others or holding a key; a let-in iPhone's key not taking commands, or still
-# taking them once it is taken off, by itself or by this Mac's key; the old port no longer answering as it did.
+# taking them once it is taken off, by itself or by this Mac's key; the old port no longer answering as it did; a
+# pairing begun while Fleet's menu does not have pairing open, or 10 minutes after it opened it, or pairing staying open
+# once an iPhone is let in; a pairing under way taken over by another, or two begun within 2 seconds.
 #
 #   ./check-pair.sh                  the copy from ./build.sh
 #   ./check-pair.sh /path/to/fleetd  another copy
@@ -21,9 +23,11 @@ key=$(head -c 32 /dev/urandom | xxd -p -c 64)       # made here, for the scratch
 print -n $key > $dir/key
 print '#!/bin/sh\nexit 1' > $dir/refuse; chmod +x $dir/refuse
 helpers=()
-# A scratch helper answering "Allow …?" with $1.
+# A scratch helper answering "Allow …?" with $1; with "none", nothing answers it (and pairing is open only while
+# $dir/pairing-open says so, as Fleet's menu writes it), so no pairing may get as far as asking.
 start() {
-    $bin --port $port --lan-port $lan --lan-address 127.0.0.1 --no-bonjour --key-file $dir/key --allow-answer $1 \
+    local answer=(--allow-answer $1); [[ $1 == none ]] && answer=()
+    $bin --port $port --lan-port $lan --lan-address 127.0.0.1 --no-bonjour --key-file $dir/key $answer \
         --authorized-keys $dir/authorized_keys --host-keys $dir/etc \
         --docker-socket $dir/no-docker.sock --apply-profile $dir/refuse --sleep-tool $dir/refuse --restart-tool $dir/refuse \
         --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/refuse --reconnect-window 0 \
@@ -88,6 +92,7 @@ check "the certificate's fingerprint" "${#first}" 64
 check "a pairing must begin with a commitment" "$(code /pair/begin -X POST -H 'X-Fleet: 1' -H 'X-Fleet-Name: x')" 400
 check "a pairing begun as a page would (no X-Fleet) is no pairing" "$(code /pair/begin -X POST -H 'X-Fleet-Commit: 00')" 404
 
+touch $dir/pairing-open
 pair 'Check iPhone'
 check "a pairing answered Allow lets the iPhone in" "$pstate" allowed
 check "the pairing names the certificate the connection had" "$pfinger" "$first"
@@ -105,12 +110,15 @@ check "the list holds no key" "$(grep -c $pkey $dir/phones.json)" 0
 check "the list names the iPhone" "$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["name"])' $dir/phones.json)" "Check iPhone"
 first_key=$pkey first_mark=$mark
 
+check "pairing that was open is closed once an iPhone is let in" "$( [[ -e $dir/pairing-open ]] && print open || print closed)" closed
+
 # A finish whose key or number does not match the commitment is refused, and that beginning is spent.
 made=($(phone)) other=($(phone))
 begun=$(post /pair/begin -H 'X-Fleet-Name: Wrong' -H "X-Fleet-Commit: $made[3]")
 session=$(field "$begun" session)
 check "a key the commitment was not for is refused" "$(code /pair/finish -X POST -H 'X-Fleet: 1' -H "X-Fleet-Session: $session" -H "X-Fleet-Key: $other[1]" -H "X-Fleet-Nonce: $made[2]")" 400
 check "and that beginning is spent" "$(code /pair/finish -X POST -H 'X-Fleet: 1' -H "X-Fleet-Session: $session" -H "X-Fleet-Key: $made[1]" -H "X-Fleet-Nonce: $made[2]")" 404
+sleep 2.1   # pairings begin 2 seconds apart at least
 begun=$(post /pair/begin -H 'X-Fleet-Name: Wrong' -H "X-Fleet-Commit: $made[3]")
 session=$(field "$begun" session)
 check "a number the commitment was not for is refused" "$(code /pair/finish -X POST -H 'X-Fleet: 1' -H "X-Fleet-Session: $session" -H "X-Fleet-Key: $made[1]" -H "X-Fleet-Nonce: $other[2]")" 400
@@ -137,6 +145,27 @@ check "an iPhone's key cannot take another off" "$(code /phones/forget\?mark=$se
 check "this Mac's key takes an iPhone off by its mark" "$(code /phones/forget\?mark=$second_mark -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key")" 200
 check "and its key then takes nothing" "$(code /status -H "X-Fleet-Key: $second_key")" 403
 check "a mark that is not there is a 502" "$(code /phones/forget\?mark=$second_mark -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key")" 502
+
+# Pairing only while Fleet's menu has it open ("Pair an iPhone…", and the first time Fleet opens), for 10 minutes;
+# one pairing under way at a time; and none begun within 2 seconds of the last.
+stop; start none
+made=($(phone))
+begin() { code /pair/begin -X POST -H 'X-Fleet: 1' -H "X-Fleet-Name: $1" -H "X-Fleet-Commit: $made[3]"; }
+rm -f $dir/pairing-open
+check "pairing closed: no pairing begins" "$(begin Closed)" 423
+check "and the iPhone is told where to open it" "$(field "$(post /pair/begin -H 'X-Fleet-Name: Closed' -H "X-Fleet-Commit: $made[3]")" open)" "Pair an iPhone…"
+touch -t $(date -v-11M +%Y%m%d%H%M.%S) $dir/pairing-open
+check "pairing opened 11 minutes ago is closed again" "$(begin Late)" 423
+touch $dir/pairing-open
+begun=$(post /pair/begin -H 'X-Fleet-Name: First' -H "X-Fleet-Commit: $made[3]")
+session=$(field "$begun" session)
+check "pairing open: a pairing begins" "${#session}" 32
+check "another cannot take the place of one under way" "$(begin Second)" 409
+check "the first iPhone gives up" "$(code /pair/cancel -X POST -H 'X-Fleet: 1' -H "X-Fleet-Session: $session")" 200
+check "a pairing within 2 seconds of the last is refused" "$(begin Third)" 429
+sleep 2.1
+check "and after them it begins" "$(begin Fourth)" 200
+check "none of them got as far as a question" "$(grep -cE 'let in .(Closed|Late|First|Second|Third|Fourth)' $dir/log)" 0
 
 (( failed )) && print "\nsome checks failed" || print "\nall checks passed"
 exit $failed

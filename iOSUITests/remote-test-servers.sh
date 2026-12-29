@@ -83,6 +83,18 @@ JSON
             --lan-port 4798 --lan-address 127.0.0.1 --no-bonjour --pair-delay 4 \
             > $dir/helper.log 2>&1 < /dev/null &
         print $! > $dir/helper.pid
+        # A second scratch copy, for testMacPairingClosed: nothing answers its question, and its pairing is closed (no
+        # pairing-open beside its key), so a pairing never begins and nothing appears on this Mac's screen.
+        mkdir -p $dir/closed
+        [[ -f $dir/closed/key ]] || head -c 32 /dev/urandom | xxd -p -c 64 > $dir/closed/key
+        rm -f $dir/closed/pairing-open
+        nohup ${3:A} --port 4802 --key-file $dir/closed/key --authorized-keys $dir/closed/authorized_keys --host-keys $dir/hostkeys \
+            --docker-socket $dir/no-docker.sock --apply-profile $dir/refuse --sleep-tool $dir/refuse \
+            --restart-tool $dir/refuse --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/tailscale \
+            --reconnect-window 0 --links-file $dir/closed/links.plist --wake-port 40009 --logout-notices fleet.check.closed \
+            --lan-port 4803 --lan-address 127.0.0.1 --no-bonjour \
+            > $dir/closed/helper.log 2>&1 < /dev/null &
+        print $! > $dir/closed/helper.pid
     fi
     sleep 1
     print "ssh: $(cat $dir/sshd.pid 2>/dev/null || print 'did not start, see sshd.log'), screen: $(cat $dir/rfb.pid)" \
@@ -92,6 +104,7 @@ stop)
     [[ -f $dir/sshd.pid ]] && kill $(cat $dir/sshd.pid) 2>/dev/null || true
     [[ -f $dir/rfb.pid ]] && kill $(cat $dir/rfb.pid) 2>/dev/null || true
     [[ -f $dir/helper.pid ]] && kill $(cat $dir/helper.pid) 2>/dev/null || true
-    rm -f $dir/sshd.pid $dir/rfb.pid $dir/helper.pid
+    [[ -f $dir/closed/helper.pid ]] && kill $(cat $dir/closed/helper.pid) 2>/dev/null || true
+    rm -f $dir/sshd.pid $dir/rfb.pid $dir/helper.pid $dir/closed/helper.pid
     ;;
 esac

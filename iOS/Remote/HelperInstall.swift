@@ -46,6 +46,9 @@ func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String, updat
     if mac.isWindows { return windowsOffer(mac, key: key) }
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
+        if mac.failure == keyNeeded {
+            return ("Give the Helper This iPhone's Key", "\(name)'s helper answers over Tailscale only with its key, which this iPhone doesn't have. Putting the helper on again over SSH gives it this iPhone's key.", nil)
+        }
         return mac.saved.seen == nil
             ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on over SSH, as a service that starts with \(name).", nil)
             : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Putting it on again over SSH starts it.", nil)
@@ -68,6 +71,9 @@ private func windowsOffer(_ mac: Mac, key: String?) -> (title: String, why: Stri
     let name = mac.machine.name
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
+        if mac.failure == keyNeeded {
+            return ("Give the Helper This iPhone's Key", "\(name)'s helper answers over Tailscale only with its key, which this iPhone doesn't have. Running the installer again on \(name) gives it this iPhone's key.", nil)
+        }
         return mac.saved.seen == nil
             ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on from \(name) itself, in a minute.", nil)
             : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Running its installer again on \(name) starts it.", nil)
@@ -366,7 +372,7 @@ func newKey() -> String {
 
 /// How the helper goes on a Windows PC, which this iPhone does not reach the way it reaches a Linux machine: from the PC
 /// itself, with the installer from Fleet's releases (helper/install.ps1 and the helper, as Fleet-helper-windows.zip),
-/// run with this iPhone's key in its command (`-Key`), so the PC needs no pairing.
+/// run with `-AskKey`, where this iPhone's key is typed or pasted without showing, so the PC needs no pairing.
 struct WindowsHelperSteps: View {
     var mac: Mac
     var title: String
@@ -376,10 +382,9 @@ struct WindowsHelperSteps: View {
 
     static let releases = URL(string: "https://github.com/chetangoel01/fleet/releases/latest")!
 
-    /// The installer's command with this iPhone's key, in groups of four (install.ps1 leaves the spaces out).
-    static func command(key: String) -> String {
-        "powershell -ExecutionPolicy Bypass -File install.ps1 -Key \"\(grouped(key))\""
-    }
+    /// The installer's command. It asks for the key without showing it: a key in the command itself would stay in
+    /// PowerShell's history.
+    static let command = "powershell -ExecutionPolicy Bypass -File install.ps1 -AskKey"
 
     private var name: String { mac.machine.name }
 
@@ -403,12 +408,20 @@ struct WindowsHelperSteps: View {
                         ShareLink(item: Self.releases) { Label("Send the Link to \(name)", systemImage: "square.and.arrow.up") }
                     }
                     Step(number: 2, title: "Run its installer as administrator",
-                         detail: "Open PowerShell as administrator in the unzipped folder, and run this. It carries this iPhone's key, so \(name) takes Restart from this iPhone alone.") {
-                        let command = Self.command(key: key)
-                        Text(command).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-command")
+                         detail: "Open PowerShell as administrator in the unzipped folder, and run this.") {
+                        Text(Self.command).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-command")
                         HStack(spacing: 16) {
-                            copyButton(command, what: "command")
-                            ShareLink(item: command) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
+                            copyButton(Self.command, what: "command")
+                            ShareLink(item: Self.command) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
+                        }
+                    }
+                    Step(number: 3, title: "Give it this iPhone\u{2019}s key",
+                         detail: "When it asks for Fleet\u{2019}s key, type or paste this; it doesn\u{2019}t show as you type. With it, \(name) takes Restart from this iPhone alone.") {
+                        let shown = Self.grouped(key)
+                        Text(shown).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-key")
+                        HStack(spacing: 16) {
+                            copyButton(shown, what: "key")
+                            ShareLink(item: shown) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
                         }
                     }
                 } footer: {
