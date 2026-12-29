@@ -366,7 +366,7 @@ func newKey() -> String {
 
 /// How the helper goes on a Windows PC, which this iPhone does not reach the way it reaches a Linux machine: from the PC
 /// itself, with the installer from Fleet's releases (helper/install.ps1 and the helper, as Fleet-helper-windows.zip),
-/// and this iPhone's key typed when the installer asks for it.
+/// run with this iPhone's key in its command (`-Key`), so the PC needs no pairing.
 struct WindowsHelperSteps: View {
     var mac: Mac
     var title: String
@@ -375,7 +375,11 @@ struct WindowsHelperSteps: View {
     @State private var copied: String?
 
     static let releases = URL(string: "https://github.com/chetangoel01/fleet/releases/latest")!
-    static let command = "powershell -ExecutionPolicy Bypass -File install.ps1"
+
+    /// The installer's command with this iPhone's key, in groups of four (install.ps1 leaves the spaces out).
+    static func command(key: String) -> String {
+        "powershell -ExecutionPolicy Bypass -File install.ps1 -Key \"\(grouped(key))\""
+    }
 
     private var name: String { mac.machine.name }
 
@@ -399,17 +403,16 @@ struct WindowsHelperSteps: View {
                         ShareLink(item: Self.releases) { Label("Send the Link to \(name)", systemImage: "square.and.arrow.up") }
                     }
                     Step(number: 2, title: "Run its installer as administrator",
-                         detail: "Open PowerShell as administrator in the unzipped folder, and run:") {
-                        Text(Self.command).font(.footnote.monospaced()).textSelection(.enabled)
-                        copyButton(Self.command, what: "command")
-                    }
-                    Step(number: 3, title: "Type this iPhone's key when it asks",
-                         detail: "Restart from this iPhone needs it. The spaces are only there to help; type them or not.") {
-                        Text(grouped(key)).font(.callout.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-key")
-                        copyButton(key, what: "key")
+                         detail: "Open PowerShell as administrator in the unzipped folder, and run this. It carries this iPhone's key, so \(name) takes Restart from this iPhone alone.") {
+                        let command = Self.command(key: key)
+                        Text(command).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-command")
+                        HStack(spacing: 16) {
+                            copyButton(command, what: "command")
+                            ShareLink(item: command) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
+                        }
                     }
                 } footer: {
-                    Text("The helper starts with Windows, answers only on the tailnet at port 4791, and only reads; Restart is the one thing it does, and only with this key. To take it off: install.ps1 -Remove.")
+                    Text("The helper starts with Windows and answers on the tailnet at port 4791. It reads how \(name) is doing, and does something only when this iPhone asks: restart, or update itself. To take it off: install.ps1 -Remove.")
                 }
             }
             .navigationTitle(title)
@@ -430,7 +433,7 @@ struct WindowsHelperSteps: View {
     }
 
     /// A key in groups of four, easier to type across: "3f2a 91c0 …".
-    private func grouped(_ key: String) -> String {
+    private static func grouped(_ key: String) -> String {
         stride(from: 0, to: key.count, by: 4).map { start in
             let from = key.index(key.startIndex, offsetBy: start)
             return String(key[from..<(key.index(from, offsetBy: 4, limitedBy: key.endIndex) ?? key.endIndex)])

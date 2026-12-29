@@ -1021,7 +1021,7 @@ final class FleetPhoneUITests: XCTestCase {
         keep("windows page")
         app.navigationBars.buttons.firstMatch.tap()
 
-        // A PC whose helper does not answer: the steps on the PC, and this iPhone's key to type there.
+        // A PC whose helper does not answer: the steps on the PC, and the installer's command with this iPhone's key.
         let desk = app.buttons["desk"]
         XCTAssertTrue(desk.waitForExistence(timeout: 10))
         for _ in 0..<3 where !desk.isHittable { app.swipeUp() }
@@ -1033,9 +1033,11 @@ final class FleetPhoneUITests: XCTestCase {
         install.tap()
         XCTAssertTrue(app.navigationBars["Install Fleet's Helper"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Run its installer as administrator"].exists)
-        let shown = app.staticTexts["windows-key"]
+        let shown = app.staticTexts["windows-command"]
         XCTAssertTrue(shown.exists)
-        XCTAssertEqual(shown.label.replacingOccurrences(of: " ", with: ""), key, "the key to type is this iPhone's")
+        XCTAssertTrue(shown.label.hasPrefix("powershell -ExecutionPolicy Bypass -File install.ps1 -Key \""), shown.label)
+        XCTAssertTrue(shown.label.replacingOccurrences(of: " ", with: "").contains(key), "the command carries this iPhone's key")
+        XCTAssertFalse(app.staticTexts["Type this iPhone's key when it asks"].exists)
         sleep(1)
         keep("windows steps")
         app.navigationBars["Install Fleet's Helper"].buttons["Done"].tap()

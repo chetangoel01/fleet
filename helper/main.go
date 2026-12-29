@@ -128,26 +128,52 @@ func waitForHelper() int {
 		}
 		var answered struct {
 			Host, Build, Key string
+			Phones           []string
 			Network          struct{ Tailscale string }
+			Lan              *struct{ Port int }
 		}
 		err = json.NewDecoder(response.Body).Decode(&answered)
 		response.Body.Close()
 		if err != nil || response.StatusCode != http.StatusOK {
 			continue
 		}
-		where := "not on Tailscale yet"
-		if answered.Network.Tailscale != "" {
-			where = "Fleet's apps reach it at " + answered.Network.Tailscale
-		}
-		keyed := "it has no key yet, so it takes no commands"
-		if answered.Key != "" {
-			keyed = "its key's mark is " + answered.Key
-		}
-		fmt.Printf("Fleet's helper %s answers as %s: %s; %s.\n", answered.Build, answered.Host, where, keyed)
+		fmt.Println(helperAnswered(answered.Build, answered.Host, answered.Lan != nil, answered.Network.Tailscale, len(answered.Phones), answered.Key))
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, "fleetd: the helper did not answer on 127.0.0.1:"+localPort+" within 20 s")
 	return 1
+}
+
+// helperAnswered is the installer's last line about the helper: where Fleet's apps find it, and who it takes commands
+// from. Someone new reads it before pairing their first phone, on the home network, where Tailscale is not needed.
+func helperAnswered(build, host string, home bool, tailscale string, phones int, key string) string {
+	var where []string
+	if home {
+		where = append(where, "on the home network")
+	}
+	if tailscale != "" {
+		where = append(where, "at "+tailscale+" on Tailscale")
+	}
+	found := "only on this machine"
+	if len(where) > 0 {
+		found = strings.Join(where, " and ")
+	}
+	var from []string
+	switch phones {
+	case 0:
+	case 1:
+		from = append(from, "1 phone paired")
+	default:
+		from = append(from, fmt.Sprintf("%d phones paired", phones))
+	}
+	if key != "" {
+		from = append(from, "a key whose mark is "+key)
+	}
+	takes := "no phone paired yet"
+	if len(from) > 0 {
+		takes = strings.Join(from, ", and ")
+	}
+	return fmt.Sprintf("Fleet's helper %s answers as %s %s; %s.", build, host, found, takes)
 }
 
 // serveOn answers on one address until its listener fails. With `must`, a listener that cannot be opened ends the helper.

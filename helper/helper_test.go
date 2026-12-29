@@ -222,3 +222,23 @@ func TestShortKeyIsNoKey(t *testing.T) {
 		t.Errorf("a key cut short was taken: %d", code)
 	}
 }
+
+// The installer's last line, which someone new reads before pairing: no Tailscale talk unless it is there.
+func TestHelperAnswered(t *testing.T) {
+	for _, c := range []struct {
+		home      bool
+		tailscale string
+		phones    int
+		key, want string
+	}{
+		{true, "", 0, "", "Fleet's helper 0.4.12 answers as desk on the home network; no phone paired yet."},
+		{true, "100.64.0.9", 1, "", "Fleet's helper 0.4.12 answers as desk on the home network and at 100.64.0.9 on Tailscale; 1 phone paired."},
+		{false, "100.64.0.9", 0, "4414046f", "Fleet's helper 0.4.12 answers as desk at 100.64.0.9 on Tailscale; a key whose mark is 4414046f."},
+		{true, "", 2, "4414046f", "Fleet's helper 0.4.12 answers as desk on the home network; 2 phones paired, and a key whose mark is 4414046f."},
+		{false, "", 0, "", "Fleet's helper 0.4.12 answers as desk only on this machine; no phone paired yet."},
+	} {
+		if got := helperAnswered("0.4.12", "desk", c.home, c.tailscale, c.phones, c.key); got != c.want {
+			t.Errorf("got  %q\nwant %q", got, c.want)
+		}
+	}
+}
