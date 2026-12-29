@@ -67,7 +67,7 @@ $B --dump samples/downloads-and-low-vnodes.json        # the menu a saved status
 $B --dump samples/server-on-battery.json               # on battery, a 4-day-old backup, a stopped container, a hot CPU and low memory
 $B --dump samples/kept-awake-and-tailscale-off.json    # Fleet holding the Mac awake until a set time, and Tailscale off on this Mac
 $B --dump samples/downloads-with-imports.json          # downloads stalled and paused, a 25 MB/s cap and two imports (the iPhone's Downloads panel shows all of it)
-$B --open                                              # run a second copy with its menu open, for looking at it on screen
+$B --open                                              # run a second copy with its menu open, for looking at it on screen (near the top right, on its own: a second copy's item is often hidden behind the camera)
 $B --open --dark                                       # the same, drawn dark whatever the Mac's setting (macOS 27 ignores -AppleInterfaceStyle Dark)
 $B --open --samples --light                            # the iPhone app's four made-up computers (studio, den, nas, gaming-pc) in place of any real one, drawn light: no Pi, no Tailscale of this Mac's, one made-up iPhone paired (for the site's pictures)
 $B --dump --pi saved-watcher.json                      # the menu with a saved answer of the Pi's watcher in place of the live one
