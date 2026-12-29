@@ -984,7 +984,8 @@ final class FleetPhoneUITests: XCTestCase {
         let power = app.buttons["power nas"]
         XCTAssertTrue(power.waitForExistence(timeout: 5), "a sample takes every command")
         power.tap()
-        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND identifier != 'power nas'")).firstMatch
+        // gaming-pc's power button reads Restart too: the dialog's button is the one that is no power button.
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND NOT (identifier BEGINSWITH 'power ')")).firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 5))
         restart.tap()
         let restarting = app.buttons["nas"].staticTexts["Restarting…"]
