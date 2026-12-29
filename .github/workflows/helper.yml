@@ -134,21 +134,28 @@ jobs:
           test "$(readlink /usr/local/bin/fleetd)" = /usr/local/lib/fleetd/fleetd
           key=$(cat ../build/key)
           status() { curl -sf http://127.0.0.1:4790/status | python3 -c "import json,sys; s=json.load(sys.stdin); print(s['build'], *s['commands'])"; }
-          post() { curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$1"; }
+          # Each ask's answer is printed, and a wrong one stops the step (a test before && would not, under bash -e).
+          expect() {  # CODE VERSION TEXT
+            local code; code=$(curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$2")
+            echo "update/$2: $code $(cat answer.json)"
+            test "$code" = "$1" || exit 1
+            grep -q "$3" answer.json || exit 1
+          }
+          trap 'sudo journalctl -u fleetd --no-pager | tail -8' EXIT
           status | tee before.txt
           grep -q '^0.0.1 .*update' before.txt
           pid=$(systemctl show -p MainPID --value fleetd)
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/update/0.0.2)" = 404
-          test "$(post 0.0.3)" = 502 && cat answer.json && grep -q '404' answer.json
-          test "$(post 0.0.2)" = 200 && cat answer.json
+          expect 502 0.0.3 'SHA256SUMS: 404'
+          expect 200 0.0.2 '"build":"0.0.2"'
           for _ in $(seq 1 20); do sleep 1; status > after.txt 2> /dev/null && grep -q '^0.0.2 ' after.txt && break; done
           cat after.txt
           grep -q '^0.0.2 .*update' after.txt
           test "$(systemctl show -p MainPID --value fleetd)" = "$pid"
-          test "$(/usr/local/lib/fleetd/fleetd --version)" = 0.0.2 && test "$(fleetd --version)" = 0.0.2
+          test "$(/usr/local/lib/fleetd/fleetd --version)" = 0.0.2
+          test "$(fleetd --version)" = 0.0.2
           test ! -e /usr/local/lib/fleetd/fleetd.new
-          test "$(post 0.0.2)" = 502 && cat answer.json && grep -q 'not newer' answer.json
-          sudo journalctl -u fleetd --no-pager | tail -8
+          expect 502 0.0.2 'not newer'
       - name: Remove
         run: |
           sudo sh build/helper/install.sh --remove
@@ -263,8 +270,8 @@ jobs:
           MSYS_NO_PATHCONV: "1"     # paths are given as D:/a/..., which Git's bash and Windows programs both read
         run: |
           # As on Linux: 0.0.1 put in by install.ps1, and 0.0.2 in a release signed with the checks' own key, served
-          # here. After POST /update/0.0.2 the startup task runs again, now 0.0.2 from the same fleetd.exe, which the
-          # firewall rules name.
+          # here. After POST /update/0.0.2 the startup task's queued run starts, now 0.0.2 from the same fleetd.exe,
+          # which the firewall rules name.
           tmp=$(cygpath -m "$RUNNER_TEMP")
           public=$(go run ./releasesign throwaway "$tmp/release-key")
           flags() { echo "-s -w -X main.version=$1 -X main.releaseKey=$public -X main.releaseSource=http://127.0.0.1:8765/"; }
@@ -281,19 +288,33 @@ jobs:
           powershell -ExecutionPolicy Bypass -File "$(cygpath -w "$old/install.ps1")" < /dev/null
           key=$(cat ../build/key)
           status() { curl -sf http://127.0.0.1:4790/status | python -c "import json,sys; s=json.load(sys.stdin); print(s['build'], *s['commands'])"; }
-          post() { curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$1"; }
+          expect() {  # CODE VERSION TEXT, as on Linux
+            local code; code=$(curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$2")
+            echo "update/$2: $code $(cat answer.json)"
+            test "$code" = "$1" || exit 1
+            grep -q "$3" answer.json || exit 1
+          }
+          # How the task and the helper stand, whatever the outcome.
+          cat > "$tmp/standing.ps1" <<'PS'
+          Get-ScheduledTask -TaskName 'Fleet helper' | Format-List TaskName, State
+          (Get-ScheduledTask -TaskName 'Fleet helper').Settings | Format-List MultipleInstances, RestartCount, RestartInterval
+          Get-ScheduledTaskInfo -TaskName 'Fleet helper' | Format-List LastRunTime, LastTaskResult
+          Get-Process fleetd* -ErrorAction SilentlyContinue | Format-List Id, Path, StartTime
+          Get-ChildItem "$env:ProgramFiles\Fleet" | Format-Table Name, Length, LastWriteTime
+          PS
+          trap 'powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$tmp/standing.ps1")"' EXIT
           for _ in $(seq 1 20); do status > before.txt 2> /dev/null && break; sleep 1; done
           cat before.txt
           grep -q '^0.0.1 .*update' before.txt
-          test "$(post 0.0.3)" = 502 && cat answer.json && grep -q '404' answer.json
-          test "$(post 0.0.2)" = 200 && cat answer.json
+          expect 502 0.0.3 'SHA256SUMS: 404'
+          expect 200 0.0.2 '"build":"0.0.2"'
           for _ in $(seq 1 30); do sleep 1; status > after.txt 2> /dev/null && grep -q '^0.0.2 ' after.txt && break; done
           cat after.txt
           grep -q '^0.0.2 .*update' after.txt
           test "$(powershell -NoProfile -Command "(Get-ScheduledTask -TaskName 'Fleet helper').State")" = Running
           test "$("/c/Program Files/Fleet/fleetd.exe" --version)" = 0.0.2
           test ! -e "/c/Program Files/Fleet/fleetd.new.exe"
-          test "$(post 0.0.2)" = 502 && cat answer.json && grep -q 'not newer' answer.json
+          expect 502 0.0.2 'not newer'
       - name: Remove
         shell: pwsh
         run: |

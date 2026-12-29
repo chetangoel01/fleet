@@ -76,11 +76,12 @@ if ($Key) {
     [IO.File]::WriteAllText((Join-Path $state 'key'), "$Key`n")
 }
 
-# Started with Windows, as the system account, again a minute after it stops, and never stopped for running long.
+# Started with Windows, as the system account, again a minute after it stops, and never stopped for running long. A run
+# asked for while it runs waits for it to end: an update asks for one, then leaves, and the run starts the new helper.
 $action = New-ScheduledTaskAction -Execute $binary
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances Queue
 $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
 Register-ScheduledTask -TaskName $task -Description "Fleet's helper: tells Fleet on your iPhone and Macs how this PC is doing." `
     -Action $action -Trigger $trigger -Settings $settings -Principal $account -Force | Out-Null

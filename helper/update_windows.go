@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // installedHelperFile is the running helper's file where it is the one install.ps1 put in Fleet's folder in Program
@@ -42,25 +41,17 @@ func swapIn(fresh, target string) error {
 	return nil
 }
 
-// startAgain leaves, once a PowerShell of its own is on its way to start the helper's startup task again, two seconds
-// later, when this helper has let its ports go: the task runs fleetd.exe, which is now the new helper.
+// startAgain asks Task Scheduler for another run of the helper's startup task, then leaves. install.ps1 has the task
+// queue a run asked for while one is under way (MultipleInstances Queue), so the run starts once this helper has gone
+// and let its ports go, and runs fleetd.exe, which is now the new helper. Nothing this helper starts has to outlive
+// it: on 2026-12-29, with a detached PowerShell left to start the task two seconds later, the helper did not come back
+// (CI on Windows Server 2025), as a task's processes may end with it. Should the ask fail, the helper leaves with a
+// failure, and the task's restart on failure starts it again a minute later.
 func startAgain(string) {
-	const (
-		detached         = 0x00000008 // DETACHED_PROCESS
-		newProcessGroup  = 0x00000200 // CREATE_NEW_PROCESS_GROUP
-		breakawayFromJob = 0x01000000 // CREATE_BREAKAWAY_FROM_JOB: not ended with the task that started this helper
-	)
-	start := func(flags uint32) error {
-		command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"Start-Sleep -Seconds 2; Start-ScheduledTask -TaskName 'Fleet helper'")
-		command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags, HideWindow: true}
-		return command.Start()
-	}
-	// A job that does not let its processes break away refuses the flag: then without it.
-	if err := start(detached | newProcessGroup | breakawayFromJob); err != nil {
-		if err := start(detached | newProcessGroup); err != nil {
-			log.Printf("could not have the startup task start the new helper: %v", err)
-		}
+	schtasks := filepath.Join(cmp.Or(os.Getenv("SystemRoot"), `C:\Windows`), "System32", "schtasks.exe")
+	if output, err := exec.Command(schtasks, "/Run", "/TN", "Fleet helper").CombinedOutput(); err != nil {
+		log.Printf("could not ask for the startup task again: %v: %s", err, output)
+		os.Exit(1)
 	}
 	os.Exit(0)
 }
