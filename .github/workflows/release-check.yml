@@ -1,6 +1,7 @@
 # A release as someone new to Fleet gets it: the public downloads, on clean machines of each kind GitHub has (Linux on
-# Intel and ARM, Windows Server 2025 and 2022 and Windows 11 on ARM, and Macs that never had Homebrew), installed as the
-# steps say, paired as a phone on the Wi‑Fi pairs, asked as a phone asks, updated and taken off again. Nothing is built
+# Intel and ARM; Windows Server 2025 and 2022 and Windows 11 on ARM; Macs on macOS 27, 26 and 15 that never had
+# Homebrew's Fleet, and an Intel Mac), installed as the steps say, paired as a phone on the Wi‑Fi pairs, asked as a
+# phone asks, updated and taken off again. Nothing is built
 # here: the helper and the app are the release's own. Nothing restarts the machine.
 name: Release check
 
@@ -202,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15, macos-26-intel]
+        runner: [xcode-27, macos-26, macos-15, macos-26-intel]
     runs-on: ${{ matrix.runner }}
     steps:
       - name: The release

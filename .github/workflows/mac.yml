@@ -1,0 +1,81 @@
+# Fleet for Mac, built from this branch and opened for the first time on clean Macs (macOS 27, 26 and 15; no Homebrew
+# cask, never had Fleet), as someone who downloaded it opens it: the app must start its own helper, which then answers
+# and keeps going once the app is quit. Signed for the machine alone (ad hoc), since what is checked is what the app
+# asks of macOS, not Fleet's Developer ID; release-check.yml does the same with the signed release.
+name: Mac
+
+on:
+  pull_request:
+    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "project.yml", ".github/workflows/mac.yml"]
+  push:
+    branches: [main]
+    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "project.yml", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build Fleet.app
+        run: |
+          brew install xcodegen
+          FLEET_SKIP_TAILSCALEKIT=1 xcodegen generate --quiet      # the Mac app alone, as build.sh makes it
+          xcodebuild -project Fleet.xcodeproj -scheme Fleet -configuration Release \
+            -derivedDataPath build/derived CONFIGURATION_BUILD_DIR="$PWD/build" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= -quiet build
+          codesign --verify --deep --strict build/Fleet.app
+          ls build/Fleet.app/Contents/Library/LaunchAgents build/Fleet.app/Contents/Helpers
+          ditto -c -k --keepParent build/Fleet.app Fleet.zip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Fleet.app
+          path: Fleet.zip
+          retention-days: 3
+
+  first-open:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: Fleet.app
+      - name: A new Mac
+        run: |
+          sw_vers
+          test ! -e ~/Library/LaunchAgents/com.chetangoel.fleetd.plist && test ! -e /Applications/Fleet.app
+          ditto -x -k Fleet.zip /Applications
+      - name: First open
+        run: |
+          started=$(date '+%Y-%m-%d %H:%M:%S')
+          open --stdout "$PWD/fleet.out" --stderr "$PWD/fleet.err" /Applications/Fleet.app
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:4790/status > status.json 2> /dev/null && break
+            sleep 2
+          done
+          if [ ! -s status.json ]; then
+            echo "::error::The helper did not answer on 127.0.0.1:4790 within 2 minutes of Fleet's first open."
+            echo "--- Fleet's own output"; cat fleet.out fleet.err
+            echo "--- launchd"; launchctl print "gui/$(id -u)" | grep -i fleet || echo "no Fleet job in gui/$(id -u)"
+            echo "--- smd and Background Task Management since Fleet opened"
+            log show --start "$started" --style compact \
+              --predicate 'process == "smd" OR subsystem == "com.apple.backgroundtaskmanagement" OR process == "Fleet"' \
+              2>/dev/null | grep -v -i "spotlight\|FrontBoard\|launchservices" | tail -40
+            exit 1
+          fi
+          launchctl print "gui/$(id -u)/com.chetangoel.fleetd" | grep -E "state|program|path" | head -5
+          python3 -c "import json; s = json.load(open('status.json')); print({k: s.get(k) for k in ('host', 'build', 'commands', 'lan')})"
+      - name: The helper keeps going once Fleet is quit
+        run: |
+          osascript -e 'quit app "Fleet"'
+          sleep 5
+          ! pgrep -x Fleet
+          curl -sf http://127.0.0.1:4790/status > /dev/null
+          echo "the helper still answers"
