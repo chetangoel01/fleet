@@ -15,7 +15,9 @@ let helperJob = SMAppService.agent(plistName: "com.chetangoel.fleetd.plist")
 /// Applications folder does: one run from its build folder or from the disk image would point launchd at itself there,
 /// and the job would break when that copy went. macOS says once, in a notification, that Fleet added a background item.
 func startHelper() {
-    guard !FileManager.default.fileExists(atPath: caskJob), helperJob.status == .notRegistered else { return }
+    // A job never registered on this Mac is .notFound rather than .notRegistered (macOS 15 and 26, seen on clean Macs):
+    // either way it is not there yet. One the person turned off in Login Items is .requiresApproval, and stays off.
+    guard !FileManager.default.fileExists(atPath: caskJob), [.notRegistered, .notFound].contains(helperJob.status) else { return }
     let bundle = Bundle.main.bundlePath
     guard bundle.hasPrefix("/Applications/") || bundle.hasPrefix(NSHomeDirectory() + "/Applications/") else { return }
     do { try helperJob.register() } catch {

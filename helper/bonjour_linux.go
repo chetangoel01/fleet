@@ -22,6 +22,8 @@ func advertise(port int, print string) {
 	if _, err := os.Stat("/run/avahi-daemon/socket"); err == nil {
 		if err := writeAvahiService(s); err == nil {
 			log.Printf("avahi tells the home network where to find this machine")
+			// Taken away as the helper stops, so avahi says it is gone; written again at the next start.
+			onStop(func() { os.Remove(filepath.Join(avahiServices, "fleet.service")) })
 			return
 		} else {
 			log.Printf("cannot give avahi Fleet's service: %v", err)

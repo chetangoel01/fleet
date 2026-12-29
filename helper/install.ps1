@@ -11,7 +11,9 @@
 # shows are asked about here (fleetd --pair).
 #
 # A key for the helper's commands, as Macs set up before pairing share, comes from -Key or a file named "key" beside
-# this script (deleted once copied). Without one, a key the PC already has stays; a phone paired needs none.
+# this script (deleted once copied): Fleet on an iPhone that reaches the PC over Tailscale shows the command with its
+# key, and with one given the installer does not wait for a phone. Without one, a key the PC already has stays; a phone
+# paired needs none.
 param([switch]$Remove, [string]$Key)
 $ErrorActionPreference = 'Stop'
 
@@ -97,8 +99,10 @@ New-NetFirewallRule -DisplayName "$task (home network)" -Direction Inbound -Acti
 Start-ScheduledTask -TaskName $task
 & $binary --wait
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-# Someone at the PC, with no phone yet: it waits for the first one.
-if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not (Test-Path (Join-Path $state 'phones.json'))) {
+# Someone at the PC, with no phone yet and no key just given (the phone that showed it needs no pairing): it waits for
+# the first one.
+if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not $Key -and
+    -not (Test-Path (Join-Path $state 'phones.json'))) {
     Write-Host ''
     & $binary --pair
     if ($LASTEXITCODE -ne 0) { Write-Host "To pair a phone later, run in PowerShell as administrator: & '$binary' --pair" }

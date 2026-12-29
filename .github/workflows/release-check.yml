@@ -1,0 +1,271 @@
+# A release as someone new to Fleet gets it: the public downloads, on clean machines of each kind GitHub has (Linux on
+# Intel and ARM; Windows Server 2025 and 2022 and Windows 11 on ARM; Macs on macOS 27, 26 and 15 that never had
+# Homebrew's Fleet, and an Intel Mac), installed as the steps say, paired as a phone on the Wi‑Fi pairs, asked as a
+# phone asks, updated and taken off again. Nothing is built
+# here: the helper and the app are the release's own. Nothing restarts the machine.
+name: Release check
+
+# A check of what is published, not of a change: it runs when a release is, and by hand (Actions > Release check > Run
+# workflow) for any tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release to check (vX.Y.Z), or latest"
+        default: latest
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag || 'latest' }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-24.04-arm, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6     # for helper/phone.py and the signature check; the helper is the release's
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: helper/go.mod
+          cache: false
+      - name: The release
+        run: |
+          tag=$TAG; [ "$tag" = latest ] && tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "NEXT=$(echo "${tag#v}" | awk -F. '{ print $1 "." $2 "." $3 + 1 }')" >> "$GITHUB_ENV"
+      - name: Download, as the steps say
+        run: |
+          mkdir -p ~/Downloads && cd ~/Downloads
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          curl -fsSLO "$base/Fleet-helper-linux.tar.gz"
+          curl -fsSLO "$base/SHA256SUMS"
+          curl -fsSLO "$base/SHA256SUMS.sig"
+          sha256sum --ignore-missing -c SHA256SUMS
+          key=$(sed -n 's/^[[:space:]]*releaseKey[[:space:]]*= "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/helper/update.go")
+          (cd "$GITHUB_WORKSPACE/helper" && go run ./releasesign verify ~/Downloads/SHA256SUMS "$key")
+          tar -xzf Fleet-helper-linux.tar.gz
+          ls -la helper
+      - name: Install
+        run: |
+          cd ~/Downloads
+          sudo sh helper/install.sh < /dev/null
+          test "$(fleetd --version)" = "$VERSION"
+          systemctl is-active fleetd
+          curl -sf http://127.0.0.1:4790/status | python3 -c "
+          import json, sys
+          s = json.load(sys.stdin)
+          print({k: s.get(k) for k in ('host', 'system', 'build', 'hardware', 'commands', 'lan')})
+          assert s['system'] == 'linux' and s['build'] == '$VERSION', s['build']
+          assert 'update' in s['commands'] and 'restart' in s['commands'], s['commands']
+          assert s['lan']['port'] == 4792"
+          sudo journalctl -u fleetd --no-pager | tail -5
+      - name: Pair a phone, as on the Wi‑Fi
+        run: |
+          (sleep 3; echo y) | sudo fleetd --pair > pair.log 2>&1 &
+          python3 -I helper/phone.py pair 127.0.0.1:4792 'A new phone' > phone.json
+          wait
+          cat pair.log
+          python3 -c "import json; p = json.load(open('phone.json')); assert p['state'] == 'allowed', p; print(p['digits'])" > digits
+          grep -q "    $(cat digits)" pair.log
+          sudo fleetd --phones | grep -q 'A new phone'
+      - name: What the phone may ask
+        run: |
+          key=$(python3 -c "import json; print(json.load(open('phone.json'))['key'])")
+          ask() {  # PATH CODE [TEXT]: asks as the paired phone, prints the answer, and stops at a wrong one
+            python3 -I helper/phone.py ask 127.0.0.1:4792 "$1" "$key" > answer.json
+            python3 -c "import json; a = json.load(open('answer.json')); print('$1', a['code'], json.dumps(a['answer'])[:200])"
+            python3 -c "import json, sys; sys.exit(json.load(open('answer.json'))['code'] != $2)" || exit 1
+            [ -z "${3:-}" ] || grep -q "$3" answer.json || exit 1
+          }
+          ask /status 200 "\"build\": \"$VERSION\""
+          sudo fleetd --restart off
+          ask /power/restart 404
+          sudo fleetd --restart on
+          if command -v docker > /dev/null; then
+            docker create --name fleet-check alpine:3 sleep 600 > /dev/null
+            ask /containers/fleet-check/start 200
+            test "$(docker inspect -f '{{.State.Running}}' fleet-check)" = true
+            docker rm -f fleet-check > /dev/null
+          fi
+          ask "/update/$VERSION" 502 'not newer'
+          ask "/update/$NEXT" 502 'SHA256SUMS: 404'
+          ask /pair/forget 200
+      - name: Take it off
+        run: |
+          cd ~/Downloads
+          sudo sh helper/install.sh --remove
+          ! systemctl is-active fleetd
+          test ! -e /usr/local/bin/fleetd && test ! -e /usr/local/lib/fleetd && sudo test ! -e /var/lib/fleetd
+          ! curl -s -m 3 http://127.0.0.1:4790/status
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      MSYS_NO_PATHCONV: "1"     # Git's bash would hand Python "/status" as C:/Program Files/Git/status
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: helper/go.mod
+          cache: false
+      - name: The release
+        run: |
+          tag=$TAG; [ "$tag" = latest ] && tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "NEXT=$(echo "${tag#v}" | awk -F. '{ print $1 "." $2 "." $3 + 1 }')" >> "$GITHUB_ENV"
+      - name: Download and unzip, as a browser and Explorer do
+        shell: pwsh
+        run: |
+          $downloads = Join-Path $env:USERPROFILE 'Downloads'
+          New-Item -ItemType Directory -Force $downloads | Out-Null
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG"
+          $zip = Join-Path $downloads 'Fleet-helper-windows.zip'
+          Invoke-WebRequest "$base/Fleet-helper-windows.zip" -OutFile $zip
+          Invoke-WebRequest "$base/SHA256SUMS" -OutFile (Join-Path $downloads 'SHA256SUMS')
+          $want = (Get-Content (Join-Path $downloads 'SHA256SUMS') | Where-Object { $_ -match 'Fleet-helper-windows.zip$' }) -split '\s+' | Select-Object -First 1
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { throw 'the zip is not the one SHA256SUMS lists' }
+          # A browser marks a download as from the internet, and Explorer's Extract All marks each file it takes out.
+          $mark = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$base/Fleet-helper-windows.zip"
+          Set-Content -Path $zip -Stream Zone.Identifier -Value $mark
+          Expand-Archive $zip (Join-Path $downloads 'Fleet-helper-windows')
+          Get-ChildItem (Join-Path $downloads 'Fleet-helper-windows') -File | ForEach-Object { Set-Content -Path $_.FullName -Stream Zone.Identifier -Value $mark }
+          Get-ChildItem (Join-Path $downloads 'Fleet-helper-windows') -File | Format-Table Name, Length
+      - name: Install, as the command on the phone says
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:USERPROFILE 'Downloads\Fleet-helper-windows')
+          $null | powershell -ExecutionPolicy Bypass -File install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 ended with $LASTEXITCODE" }
+          $fleetd = Join-Path $env:ProgramFiles 'Fleet\fleetd.exe'
+          if ((& $fleetd --version) -ne $env:VERSION) { throw "installed $(& $fleetd --version)" }
+          if (Get-Item $fleetd -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'the installed helper still carries the internet mark' }
+          foreach ($i in 1..30) { try { $status = Invoke-RestMethod http://127.0.0.1:4790/status; break } catch { Start-Sleep 1 } }
+          $status | Select-Object host, system, build, commands | Format-List
+          $status.hardware | Format-List
+          if ($status.system -ne 'windows' -or $status.build -ne $env:VERSION) { throw 'status' }
+          if ($status.commands -notcontains 'update' -or $status.commands -notcontains 'restart') { throw "commands $($status.commands)" }
+          if ($status.hardware.arch -and $env:RUNNER_ARCH -eq 'ARM64' -and $status.hardware.arch -ne 'arm64') { throw "arch $($status.hardware.arch)" }
+      - name: Pair a phone, as on the Wi‑Fi
+        run: |
+          fleetd="/c/Program Files/Fleet/fleetd.exe"
+          (sleep 3; echo y) | "$fleetd" --pair > pair.log 2>&1 &
+          python -I helper/phone.py pair 127.0.0.1:4792 'A new phone' > phone.json
+          wait
+          cat pair.log
+          python -c "import json; p = json.load(open('phone.json')); assert p['state'] == 'allowed', p; print(p['digits'])" > digits
+          grep -q "    $(tr -d '\r' < digits)" pair.log
+          "$fleetd" --phones | grep -q 'A new phone'
+      - name: What the phone may ask
+        run: |
+          fleetd="/c/Program Files/Fleet/fleetd.exe"
+          key=$(python -c "import json; print(json.load(open('phone.json'))['key'])")
+          ask() {  # PATH CODE [TEXT], as on Linux
+            python -I helper/phone.py ask 127.0.0.1:4792 "$1" "$key" > answer.json
+            python -c "import json; a = json.load(open('answer.json')); print('$1', a['code'], json.dumps(a['answer'])[:200])"
+            python -c "import json, sys; sys.exit(json.load(open('answer.json'))['code'] != $2)" || exit 1
+            [ -z "${3:-}" ] || grep -q "$3" answer.json || exit 1
+          }
+          ask /status 200 "\"build\": \"$VERSION\""
+          "$fleetd" --restart off
+          ask /power/restart 404
+          "$fleetd" --restart on
+          ask "/update/$VERSION" 502 'not newer'
+          ask "/update/$NEXT" 502 'SHA256SUMS: 404'
+          ask /pair/forget 200
+      - name: Take it off
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:USERPROFILE 'Downloads\Fleet-helper-windows')
+          powershell -ExecutionPolicy Bypass -File install.ps1 -Remove
+          if (Get-ScheduledTask -TaskName 'Fleet helper' -ErrorAction SilentlyContinue) { throw 'task still there' }
+          if (Get-NetFirewallRule -DisplayName 'Fleet helper*' -ErrorAction SilentlyContinue) { throw 'rule still there' }
+          if (Test-Path "$env:ProgramFiles\Fleet") { throw 'program still there' }
+          if (Test-Path "$env:ProgramData\Fleet") { throw 'state still there' }
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26, macos-15, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: The release
+        run: |
+          tag=$TAG; [ "$tag" = latest ] && tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=${tag#v}" >> "$GITHUB_ENV"
+          sw_vers; uname -m
+          # A new Mac: no Fleet and no helper of Homebrew's cask. The runner's own Homebrew stays; Fleet never uses it.
+          test ! -e ~/Library/LaunchAgents/com.chetangoel.fleetd.plist && test ! -e /Applications/Fleet.app
+      - name: Download, as a browser does
+        run: |
+          cd ~/Downloads
+          curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Fleet-$VERSION.dmg"
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "Fleet-$VERSION.dmg"
+          spctl -a -vvv -t open --context context:primary-signature "Fleet-$VERSION.dmg" 2>&1 || true
+          hdiutil attach -nobrowse -mountpoint /tmp/fleet-dmg "Fleet-$VERSION.dmg"
+          ls -la /tmp/fleet-dmg
+      - name: Drag Fleet to Applications, and Gatekeeper's verdict
+        run: |
+          ditto /tmp/fleet-dmg/Fleet.app /Applications/Fleet.app       # ditto keeps the quarantine, as the Finder's copy does
+          xattr -p com.apple.quarantine /Applications/Fleet.app
+          lipo -archs /Applications/Fleet.app/Contents/MacOS/Fleet
+          codesign --verify --deep --strict /Applications/Fleet.app
+          spctl -a -vvv -t execute /Applications/Fleet.app
+          xcrun stapler validate /Applications/Fleet.app
+          hdiutil detach /tmp/fleet-dmg
+      - name: First open
+        run: |
+          # Opening it once and clicking Open in Gatekeeper's question leaves the app as this does.
+          xattr -dr com.apple.quarantine /Applications/Fleet.app
+          if [ "$(uname -m)" != arm64 ] && ! lipo -archs /Applications/Fleet.app/Contents/MacOS/Fleet | grep -q x86_64; then
+            echo "::warning::Fleet $VERSION has no build for this Mac's processor ($(uname -m)): it will not open here."
+            exit 0
+          fi
+          started=$(date '+%Y-%m-%d %H:%M:%S')
+          open --stdout "$PWD/fleet.out" --stderr "$PWD/fleet.err" /Applications/Fleet.app
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:4790/status > status.json 2> /dev/null && break
+            sleep 2
+          done
+          if [ ! -s status.json ]; then
+            echo "::error::The helper did not answer on 127.0.0.1:4790 within 2 minutes of Fleet's first open."
+            echo "--- Fleet's own output"; cat fleet.out fleet.err
+            echo "--- launchd"; launchctl print "gui/$(id -u)" | grep -i fleet || echo "no Fleet job in gui/$(id -u)"
+            echo "--- Login Items"; sudo sfltool dumpbtm 2>&1 | grep -i -B3 -A12 fleet | head -60
+            echo "--- smd and Background Task Management since Fleet opened"
+            log show --start "$started" --style compact \
+              --predicate 'process == "smd" OR process == "backgroundtaskmanagementd" OR process == "BackgroundTaskManagementAgent" OR subsystem == "com.apple.backgroundtaskmanagement" OR (process == "Fleet")' \
+              2>/dev/null | tail -60
+            exit 1
+          fi
+          launchctl print "gui/$(id -u)/com.chetangoel.fleetd" | head -20 || true
+          python3 - <<'PY'
+          import json, os
+          s = json.load(open("status.json"))
+          print({k: s.get(k) for k in ("host", "build", "commands", "lan")})
+          assert s["build"].startswith(os.environ["VERSION"]), s["build"]
+          PY
+          pgrep -lx Fleet
+          # The helper keeps going after the app is quit: it is macOS's job now, not the app's.
+          osascript -e 'quit app "Fleet"'
+          sleep 5
+          ! pgrep -x Fleet
+          curl -sf http://127.0.0.1:4790/status > /dev/null

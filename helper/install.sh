@@ -92,8 +92,8 @@ systemctl enable fleetd > /dev/null 2>&1
 systemctl restart fleetd
 firewall "" || say "Fleet: ufw did not take the rules for port 4792; a phone on the Wi‑Fi may not reach this machine."
 "$binary" --wait || exit 1
-# Someone at a terminal, on a machine with no phone yet: it waits for the first one.
-if [ -t 0 ] && [ -t 1 ] && [ ! -f "$state/phones.json" ]; then
+# Someone at a terminal, on a machine with no phone yet and no key just given: it waits for the first one.
+if [ -t 0 ] && [ -t 1 ] && [ -z "${key:-}" ] && [ ! -f "$state/phones.json" ]; then
     say ""
     "$binary" --pair || say "To pair a phone later, run: sudo fleetd --pair"
 fi

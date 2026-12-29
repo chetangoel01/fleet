@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"maps"
 	"net"
 	"slices"
 	"testing"
@@ -77,5 +78,43 @@ func TestBonjourAnswers(t *testing.T) {
 	binary.BigEndian.PutUint16(loop[4:], 1)
 	if s.answer(loop, home) != nil {
 		t.Fatal("answered a question whose name never ends")
+	}
+}
+
+// lifetimes reads how long a reply lets each record be kept, by its (name, type) as records gives them.
+func lifetimes(t *testing.T, reply []byte) map[string]uint32 {
+	t.Helper()
+	count := int(binary.BigEndian.Uint16(reply[6:])) + int(binary.BigEndian.Uint16(reply[10:]))
+	kept := map[string]uint32{}
+	at := 12
+	for range count {
+		name, end, ok := readName(reply, at)
+		if !ok {
+			t.Fatalf("an unreadable record at %d", at)
+		}
+		kind, length := binary.BigEndian.Uint16(reply[end:]), int(binary.BigEndian.Uint16(reply[end+8:]))
+		kept[joinName(name)+" "+map[uint16]string{typeA: "A", typePTR: "PTR", typeTXT: "TXT", typeSRV: "SRV"}[kind]] = binary.BigEndian.Uint32(reply[end+4:])
+		at = end + 10 + length
+	}
+	return kept
+}
+
+// As the helper stops it says every record it announced again, with no time left, so a phone drops this machine at
+// once; seen on 2026-12-29, a Linux machine whose helper was taken off stayed listed on the home network for an hour.
+func TestBonjourFarewell(t *testing.T) {
+	s := fleetService{instance: "vps", port: 4792, txt: []string{"v=1", "kind=linux"}}
+	home := []net.IP{net.IPv4(192, 168, 1, 20)}
+	hello, bye := lifetimes(t, s.announcement(home)), lifetimes(t, s.farewell(home))
+	want := map[string]uint32{"_fleet._tcp.local. PTR": 4500, "vps._fleet._tcp.local. SRV": 120, "vps._fleet._tcp.local. TXT": 4500, "vps.local. A": 120}
+	if !maps.Equal(hello, want) {
+		t.Fatalf("announced: %v", hello)
+	}
+	for record := range want {
+		if ttl, ok := bye[record]; !ok || ttl != 0 {
+			t.Fatalf("farewell: %v", bye)
+		}
+	}
+	if kept := lifetimes(t, s.answer(query(typePTR, "_fleet", "_tcp", "local"), home)); kept["_fleet._tcp.local. PTR"] != 4500 {
+		t.Fatalf("an answer after a farewell was made must keep its time: %v", kept)
 	}
 }
