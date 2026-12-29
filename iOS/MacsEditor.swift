@@ -7,6 +7,7 @@ struct MacsEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var key = ""
+    @State private var picked: Nearby?          // the computer on this Wi‑Fi being paired with
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -42,7 +43,7 @@ struct MacsEditor: View {
                         Text("A Mac that is always on gets a warning when it stops answering or runs on battery.")
                     }
                 }
-                NearbySection()
+                NearbySection(picked: $picked)
                 Section {
                     let tailnet = onTailnet
                     ForEach(tailnet.devices, id: \.address) { device in
@@ -109,6 +110,7 @@ struct MacsEditor: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear { if store.saved.isEmpty { typing = true } }
+            .pairingNearby($picked)
         }
     }
 

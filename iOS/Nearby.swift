@@ -321,9 +321,12 @@ struct NearbyRow: View {
 
 /// The computers on this Wi‑Fi not yet added, for a list's section: each opens its pairing. While Bonjour has found none,
 /// what it is doing; when iOS was told No, how to say Yes.
+/// The computers on this Wi‑Fi, each opening its pairing in `picked`. The screen holding the list presents the pairing,
+/// with `pairingNearby`: a sheet on a section of a list goes on each of its rows, and went away with the row it was on
+/// as the list changed (2026-12-29, in testWiFiPairing).
 struct NearbySection: View {
     @Environment(Store.self) private var store
-    @State private var pairing: Nearby?
+    @Binding var picked: Nearby?
     private var browser: NearbyBrowser { .shared }
 
     var body: some View {
@@ -345,21 +348,28 @@ struct NearbySection: View {
                 .accessibilityIdentifier("nearby-looking")
             }
             ForEach(list) { nearby in
-                Button { pairing = nearby } label: { NearbyRow(nearby: nearby) }
+                Button { picked = nearby } label: { NearbyRow(nearby: nearby) }
             }
         } header: {
             Text("On this Wi‑Fi")
         } footer: {
             Text("A computer shows up here once Fleet is on it. [Get Fleet for a Mac, Windows PC or Linux machine](\(downloadPage.absoluteString))")
         }
-        .onAppear { browser.start() }
-        .onDisappear { browser.stop() }
-        .sheet(item: $pairing) { PairSheet(nearby: $0) }
+    }
+}
+
+extension View {
+    /// Looks for computers on this Wi‑Fi while this shows, and pairs with the one put in `picked`.
+    func pairingNearby(_ picked: Binding<Nearby?>, looking: Bool = true) -> some View {
+        self.onAppear { if looking { NearbyBrowser.shared.start() } }
+            .onDisappear { if looking { NearbyBrowser.shared.stop() } }
+            .sheet(item: picked) { PairSheet(nearby: $0) }
     }
 }
 
 /// The first screen until a computer is added: what Fleet is for, and the computers on this Wi‑Fi to add.
 struct FirstRun: View {
+    @Binding var picked: Nearby?
     var addByAddress: () -> Void
 
     var body: some View {
@@ -376,13 +386,15 @@ struct FirstRun: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
             }
-            NearbySection()
+            NearbySection(picked: $picked)
             Section {
                 Button("Add by Tailscale Address", action: addByAddress)
             } footer: {
                 Text("Fleet works on this Wi‑Fi without an account. To reach a computer from away, both it and this iPhone need Tailscale.")
             }
         }
+        .onAppear { NearbyBrowser.shared.start() }
+        .onDisappear { NearbyBrowser.shared.stop() }
     }
 }
 
