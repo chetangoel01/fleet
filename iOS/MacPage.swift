@@ -176,7 +176,7 @@ private struct Readings: View {
         // The Mac's own problems; its stopped containers are red at the top of Services. While it does not answer, those of
         // its last answer as of then, faded with it, as the Pi's page keeps its own: they were dropped (2026-12-24).
         let own = (silent ? problems(status, on: mac.machine, now: mac.heard?.at ?? now) : mac.found).filter { $0.subject == mac.machine.name }
-        let containers = (status.containers.items ?? []).sorted { ($0.state == "running" ? 1 : 0) < ($1.state == "running" ? 1 : 0) }
+        let containers = (status.containers.items ?? []).sorted { serviceOrder($0) < serviceOrder($1) }
         let jobs = jobRows(status, on: mac.machine, now: now)
 
         // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime. While it does not
@@ -272,7 +272,7 @@ private struct Readings: View {
                 ? "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
                 : "\(mac.machine.name), one of my \(mac.isWindows ? "Windows PCs" : "Linux machines") (\(status.hardware?.os ?? (mac.isWindows ? "Windows" : "Linux"))). Connect to one of my Macs and work over ssh (ssh \(mac.machine.name))"
             Panel(title: "Ask Claude") {
-                ForEach(containers.filter { $0.state != "running" }, id: \.name) {
+                ForEach(containers.filter(\.down), id: \.name) {
                     Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
                 }
                 Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place, system: mac.status?.system ?? mac.saved.system))
@@ -281,6 +281,9 @@ private struct Readings: View {
         }
     }
 }
+
+/// Where a container goes in a Mac's Services: a down one first, where it is seen, then the running ones, then the finished.
+private func serviceOrder(_ item: Status.Container) -> Int { item.down ? 0 : item.running ? 1 : 2 }
 
 /// A container with no page of its own, such as immich_postgres, shows the icon of the one that has a page and
 /// shares its first word (immich_server).
@@ -522,13 +525,13 @@ struct ContainerLine: View {
     var icon: URL?                 // the page whose icon it shows: its own, or a sibling's
 
     var body: some View {
-        let up = item.state == "running"
+        let up = item.running
         let url = link(item, on: mac)
         let line = HStack(spacing: 12) {
             ServiceIcon(name: item.name, url: icon ?? url, size: 28).opacity(up ? 1 : 0.5)
             Text(item.name).lineLimit(1)
             Spacer(minLength: 12)
-            if !up { Text(item.state).foregroundStyle(.red) }
+            if item.finished { Text("finished").foregroundStyle(.secondary) } else if !up { Text(item.state).foregroundStyle(.red) }
             if url != nil { Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

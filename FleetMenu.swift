@@ -517,7 +517,7 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
         groups.actions.append(Row(title: status.cooling?.state == "none" ? "Install Fan Control…" : "Update Fan Control…", symbol: "fan",
                                   action: .terminal(command: machine.ssh.map { "print 'On \(machine.name), over ssh from this Mac'\nssh -t \($0) \(quoted(command))" } ?? command)))
     }
-    for stopped in status.containers.items ?? [] where stopped.state != "running" {
+    for stopped in status.containers.items ?? [] where !stopped.running {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))
     }
     groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine), system: machine.system))))
@@ -679,7 +679,7 @@ struct Contents {
 /// One Mac's containers. A running one with a port opens in the browser.
 func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
     items.map { item in
-        let up = item.state == "running"
+        let up = item.running
         // Only for another Mac: here it would be a raw localhost address. 6881 is the torrent
         // port, which no browser can open.
         let port = up ? machine.address.flatMap { _ in item.ports?.first { $0 != 6881 } } : nil
@@ -687,7 +687,9 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
         // The port alone, which is what tells one service from another: the Mac's address is the same on every row
         // (and is a long tailnet address), so it goes in the tooltip, and the row opens it.
         let note = [address, item.status].compactMap { $0 }.joined(separator: " · ")
-        return Row(title: item.name, value: port.map { ":\($0)" } ?? (up ? "" : item.state), level: up ? nil : .bad, dot: up ? .ok : .bad,
+        // One that finished its work, or was stopped by hand and shut down cleanly, is grey and says so, not red.
+        return Row(title: item.name, value: port.map { ":\($0)" } ?? (up ? "" : item.finished ? "finished" : item.state),
+                   level: item.down ? .bad : nil, dot: up ? .ok : item.finished ? .off : .bad,
                    note: note.isEmpty ? nil : note,
                    extras: [Row(title: up ? "Restart" : "Start", action: .run("\(up ? "Restart" : "Start") \(item.name)", command: quietly(machine, "docker \(up ? "restart" : "start") \(item.name)"))),
                             Row(title: "Show Logs", action: .terminal(command: onMac(machine, "docker logs --tail 200 -f \(item.name)")))],
@@ -757,12 +759,12 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
 
         if let items = status.containers.items, !items.isEmpty {
             let rows = (dockerHosts > 1 ? [.header(machine.name)] : []) + containerRows(items, on: machine)
-            stopped += mine(items.filter { $0.state != "running" }.map {
+            stopped += mine(items.filter(\.down).map {
                 Row(title: "Find Out Why \($0.name) Stopped…", action: .claude(prompt: stoppedPrompt($0.name, place(machine))))
             })
             services += mine(rows)
-            containers += items.count
-            running += items.filter { $0.state == "running" }.count
+            containers += items.filter { !$0.finished }.count     // a finished one is not counted as down
+            running += items.filter(\.running).count
         } else if status.containers.state == "unknown" {
             services += mine([unread("Containers on \(machine.name)", status.containers.error)])
         }
