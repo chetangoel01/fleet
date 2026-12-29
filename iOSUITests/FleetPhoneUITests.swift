@@ -962,6 +962,62 @@ final class FleetPhoneUITests: XCTestCase {
         app.navigationBars["Install Fleet's Helper"].buttons["Done"].tap()
     }
 
+    /// The sample computers, from the first screen: three made-up ones that answer from the app itself, a command acted
+    /// out on one, nowhere to sign in to, and the way back to setting up one's own. Needs nothing on the network.
+    func testSampleComputers() throws {
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO"]
+        app.launch()
+        let show = app.buttons["samples-show"]
+        for _ in 0..<4 where !show.waitForExistence(timeout: 1) { app.swipeUp() }
+        keep("first run with samples")
+        show.tap()
+        for name in ["studio", "den", "nas", "gaming-pc"] { XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10), "\(name) must answer") }
+        XCTAssertTrue(app.otherElements["samples-note"].exists)
+        XCTAssertTrue(app.staticTexts["Ubuntu 24.04.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Windows 11 Pro 24H2"].exists)
+        XCTAssertTrue(app.staticTexts["2 updates waiting"].exists)
+        sleep(1)
+        keep("samples")
+
+        // A restart goes down and comes back, as a real one would, and touches nothing.
+        let power = app.buttons["power nas"]
+        XCTAssertTrue(power.waitForExistence(timeout: 5), "a sample takes every command")
+        power.tap()
+        // gaming-pc's power button reads Restart too: the dialog's button is the one that is no power button.
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND NOT (identifier BEGINSWITH 'power ')")).firstMatch
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        restart.tap()
+        let restarting = app.buttons["nas"].staticTexts["Restarting…"]
+        XCTAssertTrue(restarting.waitForExistence(timeout: 8))
+        keep("sample restarting")
+        XCTAssertTrue(restarting.waitForNonExistence(timeout: 40), "a sample comes back from a restart")
+
+        // Kept awake from its card, and let go.
+        let cup = app.buttons["awake studio"]
+        XCTAssertTrue(cup.waitForExistence(timeout: 5))
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Kept awake", timeout: 10))
+        XCTAssertTrue(cup.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        cup.tap()
+        XCTAssertTrue(cup.wait(for: \.label, toEqual: "Keep awake", timeout: 10))
+
+        // Its page has its readings and nothing to sign in to.
+        app.buttons["studio"].tap()
+        XCTAssertTrue(app.staticTexts["Battery"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Terminal"].exists)
+        sleep(1)
+        keep("sample page")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Set Up Your Own takes them off, back to the first screen.
+        let leave = app.buttons["samples-leave"]
+        for _ in 0..<3 where !leave.isHittable { app.swipeDown() }
+        leave.tap()
+        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["studio"].exists)
+    }
+
     private func add(_ name: String) {
         // By its identifier: its placeholder changes once a Mac added lists the tailnet.
         let field = app.textFields["address"]

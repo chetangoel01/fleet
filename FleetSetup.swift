@@ -74,18 +74,38 @@ func forgetPhone(mark: String, name: String) {
 /// Where someone new gets Fleet for their iPhone.
 let phoneAppPage = URL(string: "https://github.com/chetangoel01/fleet#iphone")!
 
-/// The iPhones row: those let in, each with Forget, or how to pair one when there are none yet.
-func phonesRow(_ phones: [PairedPhone]) -> Row {
+/// Where the helper looks to see whether Restart is turned off for the iPhones: a file beside its key while it is.
+let noRestartFile = NSHomeDirectory() + "/Library/Application Support/Fleet/no-restart"
+
+/// Whether the iPhones may not restart this Mac.
+func restartTurnedOffHere() -> Bool { FileManager.default.fileExists(atPath: noRestartFile) }
+
+/// Turns Restart from the iPhones on or off for this Mac. The helper reads the file on each command, so it holds at once.
+func restartFromPhones(_ on: Bool) {
+    if on {
+        try? FileManager.default.removeItem(atPath: noRestartFile)
+    } else {
+        try? FileManager.default.createDirectory(atPath: (noRestartFile as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: noRestartFile, contents: Data("Restart from the iPhones is turned off in Fleet's menu.\n".utf8),
+                                       attributes: [.posixPermissions: 0o600])
+    }
+    fleet.refresh()
+}
+
+/// The iPhones row: those let in, each with Forget, or how to pair one when there are none yet; then whether they may
+/// restart this Mac, which only someone at it can change.
+func phonesRow(_ phones: [PairedPhone], restartOff: Bool = false) -> Row {
+    let restart = Row(title: restartOff ? "Turn On Restart from iPhones" : "Turn Off Restart from iPhones", action: .restartFromPhones(restartOff))
     guard !phones.isEmpty else {
-        return Row(title: "iPhones", value: "none yet", symbol: "iphone",
+        return Row(title: "iPhones", value: restartOff ? "none yet · Restart off" : "none yet", symbol: "iphone",
                    children: [Row(title: "Open Fleet on your iPhone"), Row(title: "on this Wi‑Fi and pick this Mac."),
-                              .separator, Row(title: "Get Fleet for iPhone…", action: .open(phoneAppPage))])
+                              .separator, Row(title: "Get Fleet for iPhone…", action: .open(phoneAppPage)), restart])
     }
     let shown = ISO8601DateFormatter()
     let day = Date.FormatStyle().month(.abbreviated).day()
-    return Row(title: "iPhones", value: "\(phones.count)", symbol: "iphone", children: phones.map { phone in
+    return Row(title: "iPhones", value: "\(phones.count)" + (restartOff ? " · Restart off" : ""), symbol: "iphone", children: phones.map { phone in
         let since = shown.date(from: phone.added).map { "since " + $0.formatted(day) } ?? ""
         return Row(title: phone.name, value: since, symbol: "iphone",
                    children: [Row(title: "Forget This iPhone…", action: .forgetPhone(mark: phone.mark, name: phone.name))])
-    })
+    } + [.separator, restart])
 }

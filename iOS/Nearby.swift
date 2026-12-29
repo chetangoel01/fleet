@@ -382,6 +382,7 @@ extension View {
 
 /// The first screen until a computer is added: what Fleet is for, and the computers on this Wi‑Fi to add.
 struct FirstRun: View {
+    @Environment(Store.self) private var store
     @Binding var picked: Nearby?
     var addByAddress: () -> Void
 
@@ -404,6 +405,12 @@ struct FirstRun: View {
                 Button("Add by Tailscale Address", action: addByAddress)
             } footer: {
                 Text("Fleet works on this Wi‑Fi without an account. To reach a computer from away, both it and this iPhone need Tailscale.")
+            }
+            Section {
+                Button("Look Around with Sample Computers") { withAnimation(.smooth(duration: 0.25)) { store.showSamples(true) } }
+                    .accessibilityIdentifier("samples-show")
+            } footer: {
+                Text("Four made-up computers, two Macs, a Linux server and a Windows PC, to see what Fleet shows before you set up your own.")
             }
         }
         .onAppear { NearbyBrowser.shared.start() }

@@ -937,8 +937,14 @@ func afterAnswer(_ target: String) -> (() -> Void)? {
 /// the Apple menu's Restart asks: apps are told to quit, and one with unsaved changes can stop it. macOS asks on this
 /// Mac's screen, once, whether the helper may control System Events; until that is allowed the work fails.
 func restartCommand(_ target: String) -> (() -> Bool)? {
-    guard target == "/power/restart" else { return nil }
+    guard target == "/power/restart", !restartTurnedOff() else { return nil }
     return { (try? run(restartTool[0], Array(restartTool.dropFirst()), mustSucceed: true, timeout: 15)) != nil }
+}
+
+/// Whether Restart is turned off for the iPhones on this Mac, in the Fleet menu's iPhones: a file beside the key while it
+/// is. Read on each command, so it takes effect at once, and a restart is then refused as any unknown command is.
+func restartTurnedOff() -> Bool {
+    FileManager.default.fileExists(atPath: ((keyFile as NSString).deletingLastPathComponent as NSString).appendingPathComponent("no-restart"))
 }
 
 /// Whether this Mac's screen is locked, as its login session says.
@@ -1749,6 +1755,7 @@ func status() -> [String: Any] {
     if let lanFingerprint { result["lan"] = ["port": Int(lanPort), "fingerprint": lanFingerprint] }
     result["remote_login"] = remoteLogin()
     if screenLocked() { result["locked"] = true }
+    if restartTurnedOff() { result["restart_off"] = true }
     if let app = stoppedBy.value { result["restart_stopped_by"] = app }
     let wakes = wakeable().keys.sorted()
     if !wakes.isEmpty { result["wakes"] = wakes }

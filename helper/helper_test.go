@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +182,37 @@ func TestCommands(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Error("restart's tool was not run a second after the answer")
+}
+
+// Restart turned off on the machine: the status stops offering it, the command is refused and nothing runs, and
+// turned on again it is offered and taken.
+func TestRestartSwitch(t *testing.T) {
+	address, key, restarted := startScratch(t)
+	host := "127.0.0.1:4790"
+	good := map[string]string{"X-Fleet": "1", "X-Fleet-Key": key}
+	offered := func() bool { return slices.Contains(commandsTaken(), "restart") }
+	if !offered() {
+		t.Fatal("restart is not offered to begin with")
+	}
+	if switchRestart("sideways") != 2 || switchRestart("off") != 0 {
+		t.Fatal("--restart off failed")
+	}
+	if offered() {
+		t.Error("restart is still offered once turned off")
+	}
+	if code, _ := ask(t, "POST", address, "/power/restart", host, good); code != 404 {
+		t.Errorf("restart turned off answered %d", code)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(restarted); err == nil {
+		t.Fatal("restart's tool ran while Restart was off")
+	}
+	if switchRestart("on") != 0 || !offered() {
+		t.Fatal("--restart on did not offer it again")
+	}
+	if code, _ := ask(t, "POST", address, "/power/restart", host, good); code != 200 {
+		t.Errorf("restart turned on again answered %d", code)
+	}
 }
 
 func TestShortKeyIsNoKey(t *testing.T) {

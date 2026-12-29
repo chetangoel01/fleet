@@ -43,6 +43,7 @@ var (
 	pairPhone     = flag.Bool("pair", false, "wait for a phone on the home network, ask here whether to let it in, and leave once one is (as root or an administrator)")
 	listPhones    = flag.Bool("phones", false, "list the paired phones by their marks, and leave")
 	forgetMark    = flag.String("forget", "", "let the paired phone with this mark go, and leave")
+	restartSwitch = flag.String("restart", "", "off: no phone can restart this machine; on: paired phones can again (as root or an administrator), and leave")
 )
 
 // The helper's own port on every system, which Tailscale forwards 4791 to on a Mac. Here 4791 is answered on the
@@ -98,6 +99,9 @@ func main() {
 	}
 	if *forgetMark != "" {
 		os.Exit(forgetFromCommandLine(*forgetMark))
+	}
+	if *restartSwitch != "" {
+		os.Exit(switchRestart(*restartSwitch))
 	}
 	startSampler()
 	startSlowReadings()
@@ -439,6 +443,9 @@ func lookPath(tool string) bool {
 // canRestart says whether Restart can work here: the tool is there and, for systemd's own, the system lets the helper
 // use it (on Linux, the helper runs as root). A stand-in tool given with --restart-tool counts on any system.
 func canRestart() bool {
+	if restartTurnedOff() {
+		return false
+	}
 	tool := splitTool(*restartTool)
 	if len(tool) == 0 || !lookPath(tool[0]) {
 		return false
@@ -447,3 +454,35 @@ func canRestart() bool {
 }
 
 var errNoSuchTool = errors.New("no such tool")
+
+// restartTurnedOff says whether Restart is turned off on this machine (`fleetd --restart off`): a file beside the key
+// while it is. Read on each command and each status, so the service needs no restart for it, and the status then
+// leaves "restart" out of its commands, which is how a phone knows not to offer it.
+func restartTurnedOff() bool {
+	_, err := os.Stat(stateFile("no-restart"))
+	return err == nil
+}
+
+// switchRestart turns Restart off or on for the phones, from the command line.
+func switchRestart(to string) int {
+	switch strings.ToLower(to) {
+	case "off":
+		if err := os.WriteFile(stateFile("no-restart"), []byte("Restart is turned off for the phones: fleetd --restart on turns it on.\n"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "fleetd: Restart could not be turned off:", err)
+			return 1
+		}
+		forgetSnapshot()
+		fmt.Println("Restart is off: no phone can restart this machine. fleetd --restart on turns it on again.")
+	case "on":
+		if err := os.Remove(stateFile("no-restart")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "fleetd: Restart could not be turned on:", err)
+			return 1
+		}
+		forgetSnapshot()
+		fmt.Println("Restart is on: a paired phone can restart this machine.")
+	default:
+		fmt.Fprintln(os.Stderr, "fleetd: --restart takes on or off")
+		return 2
+	}
+	return 0
+}

@@ -91,6 +91,8 @@ struct Saved: Codable, Hashable, Identifiable {
     /// and where it answers there, "192.168.1.20:4792", as Bonjour last found it. Asked with the key made for it.
     var pin: String?
     var lan: String?
+    /// For one of the sample computers (`Samples`): the name it answers with. Its answers come from the app itself.
+    var sample: String?
     var id: String { name }
     /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
     var lanHost: String? { lan.map { String($0.prefix { $0 != ":" }) } }
@@ -100,6 +102,10 @@ struct Saved: Codable, Hashable, Identifiable {
     /// so there the address (100.x, as the Tailscale app shows it) is the one that works. Shown by its name.
     var machine: Machine {
         let shown = title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." }))
+        if let sample {
+            return Machine(name: sample, url: URL(string: "\(Samples.scheme)://\(sample)/status")!, sleeps: !alwaysOn, server: alwaysOn,
+                           key: Samples.key)
+        }
         if let pin, let lan, let url = URL(string: "https://\(lan)/status") {
             return Machine(name: shown, url: url, sleeps: !alwaysOn, server: alwaysOn, key: PairedKeys.key(for: pin))
         }
@@ -187,6 +193,8 @@ struct Mac: Identifiable {
 final class Store {
     var saved: [Saved] {
         didSet {
+            // The sample computers go once a computer of one's own is added: they were for looking around until then.
+            if saved.contains(where: { $0.sample == nil }) && saved.contains(where: { $0.sample != nil }) { saved.removeAll { $0.sample != nil } }
             UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "macs")
             // The Pi taken off the list takes its card with it, and what the Pi watches follows the list at once: until
             // 2026-12-23 the card stayed until the app was opened again, and the Pi watched the old list until the app
@@ -218,6 +226,19 @@ final class Store {
     /// Tells the helpers' sessions which addresses are paired computers, and the certificate each must show.
     private static func pinAddresses(_ saved: [Saved]) {
         Pins.shared.set(Dictionary(saved.compactMap { mac in mac.pin.flatMap { pin in mac.lan.map { ($0, pin) } } }) { first, _ in first })
+    }
+
+    /// Whether the list is the sample computers, to look around Fleet with.
+    var showingSamples: Bool { saved.contains { $0.sample != nil } }
+
+    /// Puts the sample computers on the list, or takes them off.
+    func showSamples(_ show: Bool) {
+        if show {
+            saved = Samples.computers.map { Saved(name: $0.name, alwaysOn: $0.alwaysOn, system: $0.system, sample: $0.name) }
+            Task { await refresh() }
+        } else {
+            saved.removeAll { $0.sample != nil }
+        }
     }
 
     /// Adds a computer this iPhone has just paired with over the home network, or puts one paired before at its new address.
@@ -295,7 +316,7 @@ final class Store {
 
     /// The Macs the watcher is to watch for this iPhone's notifications: those marked always on, as "name@address".
     private static func watchList(_ saved: [Saved]) -> [String] {
-        saved.filter { $0.alwaysOn && $0.watcher != true }.map { "\($0.machine.name)@\($0.name)" }.sorted()
+        saved.filter { $0.alwaysOn && $0.watcher != true && $0.sample == nil }.map { "\($0.machine.name)@\($0.name)" }.sorted()
     }
 
     /// The Time Machine drive on the Pi, as the watcher last told it. Kept while the Pi is out of reach: its time

@@ -78,6 +78,10 @@ struct Overview: View {
                 } else if store.cutOff {
                     OutOfReach().transition(.opacity)
                 }
+                // `-hideSamplesNote YES` leaves the card out, for the site's screenshots of the samples.
+                if store.showingSamples, !UserDefaults.standard.bool(forKey: "hideSamplesNote") {
+                    SamplesNote().transition(.opacity)
+                }
                 if tailnet.joinedAt != nil, case .running(let name, _) = tailnet.state {
                     TailnetJoined(name: name, answering: macs.filter { $0.status != nil }.count).transition(.opacity)
                 }
@@ -108,7 +112,9 @@ struct Overview: View {
                         }
                         .buttonStyle(Pressable(scale: 0.98))
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
-                        .contextMenu { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id } }
+                        .contextMenu {
+                            if mac.saved.sample == nil { Button("Copy Address", systemImage: "doc.on.doc") { UIPasteboard.general.string = mac.id } }
+                        }
                         .accessibilityIdentifier(mac.machine.name)
                         // Beside the card's link, not in it, so a tap on a button does not open the page.
                         .overlay(alignment: .topTrailing) { HStack(spacing: -10) { WakeButton(mac: mac); PowerButton(mac: mac); AwakeButton(mac: mac) } }
@@ -190,6 +196,40 @@ private struct OutOfReach: View {
         case .starting: "Fleet's Tailscale connection is still coming up."
         default: "Is Tailscale on on this iPhone?"
         }
+    }
+}
+
+/// At the top while the list is the sample computers: they are made up, and the way to one's own.
+private struct SamplesNote: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "eye")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Sample computers").font(.headline)
+                    Text("Made up, to look around with. What you do here reaches no real computer, and they go once you add one of your own.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button { withAnimation(.smooth(duration: 0.25)) { store.showSamples(false) } } label: {
+                Text("Set Up Your Own").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("samples-leave")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: cardRadius, style: .continuous).strokeBorder(Color.accentColor.opacity(0.3)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("samples-note")
     }
 }
 
@@ -510,7 +550,8 @@ struct PowerButton: View {
         // A Linux machine's helper says what it takes: Restart, where it can, and no Sleep or Lock.
         let isMac = mac.status?.isMac != false
         let sleeps = isMac && mac.status?.awake.sleepDisabled != true
-        let restarts = isMac ? mac.status?.helper(atLeast: "0.3.5") == true : mac.status?.offers("restart") == true
+        // Restart can be turned off on the computer itself: a Mac says so, and another system's helper stops offering it.
+        let restarts = isMac ? mac.status?.helper(atLeast: "0.3.5") == true && mac.status?.restartOff != true : mac.status?.offers("restart") == true
         let locks = isMac && mac.status?.helper(atLeast: "0.3.7") == true && mac.status?.locked != true
         let choices = [locks ? "Lock Screen" : nil, sleeps ? "Sleep" : nil, restarts ? "Restart" : nil].compactMap { $0 }
         if store.commands(mac), !choices.isEmpty {
@@ -629,8 +670,9 @@ func tailnetRole(_ offers: [String]) -> String {
     return words.prefix(1).uppercased() + words.dropFirst() + " for the tailnet"
 }
 
-/// A running container that opens in a browser, or `nil`: 6881 is the torrent port, which no browser can open.
-func link(_ item: Status.Container, on host: String) -> URL? {
-    guard item.state == "running", let port = item.ports?.first(where: { $0 != 6881 }) else { return nil }
-    return URL(string: "http://\(host):\(port)")
+/// A running container that opens in a browser, or `nil`: 6881 is the torrent port, which no browser can open, and a sample
+/// computer's containers are nowhere.
+func link(_ item: Status.Container, on mac: Mac) -> URL? {
+    guard item.state == "running", mac.saved.sample == nil, let port = item.ports?.first(where: { $0 != 6881 }) else { return nil }
+    return URL(string: "http://\(mac.id):\(port)")
 }

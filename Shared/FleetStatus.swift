@@ -13,6 +13,7 @@ struct Status: Decodable {
     var locked: Bool?               // its screen is locked, from 0.3.7
     var wakes: [String]?            // the Macs it can send the wake packet to, by name, from 0.3.7
     var restartStoppedBy: String?   // the app that would not quit for a restart, while the Mac waits on it; helpers after 0.4.1
+    var restartOff: Bool?           // Restart turned off on that Mac for the iPhones, in its Fleet menu; helpers after 0.4.9
     var uptimeS: Double?
     var disks: Disks
     var memory: Memory
@@ -250,6 +251,7 @@ enum Action {
     case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
     case forgetPhone(mark: String, name: String)    // takes an iPhone paired over the home network off this Mac's list, after asking
     case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
+    case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
     case window
     case login
     case quit
@@ -350,6 +352,7 @@ enum Fetched {
 }
 
 func fetch(_ machine: Machine) async -> Fetched {
+    if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     if let key = machine.key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }   // a paired helper answers nothing without it
@@ -379,6 +382,7 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
 func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [String: String] = [:], timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
+    if Samples.isSample(url) { return await Samples.shared.command(url) }
     let key = machine.key ?? key    // a helper paired over the home network takes its own key
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
