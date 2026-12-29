@@ -66,6 +66,12 @@ EOF
  "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]},
  "e": {"HostName": "desk", "DNSName": "desk.tail-check.ts.net.", "OS": "windows", "Online": true, "TailscaleIPs": ["100.64.0.15"]}}}
 JSON
+        # A connection still closing on the port (TIME_WAIT, up to 30 s on macOS), such as one to the scratch Linux
+        # helper a test before had there, keeps the helper from listening on it: wait for those to end.
+        for _ in {1..60}; do
+            /usr/sbin/netstat -an -p tcp | awk '$4 == "127.0.0.1.4796" { found = 1 } END { exit !found }' || break
+            sleep 1
+        done
         # Started from this script, which outlives its first second: a helper whose parent is launchd at start takes
         # itself for the installed one and writes to its log.
         nohup ${3:A} --port 4796 --key-file $dir/helper-key --authorized-keys $dir/authorized_keys --host-keys $dir/hostkeys \
