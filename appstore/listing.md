@@ -29,12 +29,12 @@ Sign in to Tailscale inside Fleet, with a free personal account, and reach your 
 ON EACH COMPUTER'S PAGE
 • CPU, memory and network over the last three hours
 • Drives and free space, battery and power
-• Containers, with Start for one that stopped
+• Containers, each started or restarted on its own
 • Updates waiting, and what keeps a Mac awake
 • Restart, and on a Mac also Sleep, Lock and Keep Awake
 
 TERMINAL, FILES AND SCREEN
-Open a terminal on any computer, browse and preview its files with code in colour, or see and control a Mac's screen. Face ID guards all three.
+Open a terminal on a Mac or Linux machine, browse and preview its files with code in colour, or see and control a Mac's screen. Face ID guards all three.
 
 YOUR COMPUTERS STAY YOURS
 Fleet has no servers and collects nothing. Your iPhone talks straight to your own computers, over your home network or your own Tailscale network. Fleet is open source under the MIT license.
@@ -45,7 +45,16 @@ WHAT YOU NEED
 
 ## Screenshots
 
-From the sample computers, in the site's own simulator, with `-hideSamplesNote YES` and the status bar at 9:41: the list, a Mac's page, the Linux server's page, the restart question and the pairing digits. App Store Connect requires at least one screenshot for an iPhone with Dynamic Island, medium display, and takes 1206 × 2622 for it (checked 2026-12-29), which is what the site's iPhone 17 Pro simulator gives, so the same shots can go up.
+Six, in this order, each 1206 × 2622 (the size App Store Connect takes for an iPhone with Dynamic Island, medium display, checked 2026-12-29; Fleet is iPhone-only, so no iPad set). Each is a real screenshot of the sample computers, from the site's own simulator with `-hideSamplesNote YES` and the status bar at 9:41, set in a plain dark frame under one line of Inter Display on Fleet's light grey:
+
+1. The list: "All your computers, at a glance." / "Macs, Linux machines and Windows PCs, on one screen."
+2. Restarting nas: "Restart one with a tap." / "Fleet asks first, then shows it coming back."
+3. studio's page: "See how each one is doing." / "CPU, memory and network over the last three hours."
+4. The pairing digits: "Six digits. No account." / "Pair each computer on your home Wi‑Fi."
+5. nas's containers: "Your server's apps, too." / "Restart one container without touching the rest."
+6. gaming-pc's page: "Windows PCs, too." / "Every computer gets its own page."
+
+The files are kept outside the repository, with the uncaptioned originals.
 
 ## Keywords (100)
 
