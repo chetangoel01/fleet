@@ -34,6 +34,7 @@ jobs:
         run: helper/build.sh
       - name: avahi, as a Raspberry Pi or a Linux desktop has it
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq avahi-daemon avahi-utils > /dev/null
           sudo systemctl start avahi-daemon
       - name: Install with systemd
@@ -173,6 +174,8 @@ jobs:
           if ($code -ne '404') { throw "a command without the key got $code" }
       - name: Pair a phone on the home network
         shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1"     # Git's bash would hand Python "/status" as C:/Program Files/Git/status
         run: |
           # Someone at the PC who answers yes, as `fleetd --pair` asks; the phone tries until they are there.
           fleetd="/c/Program Files/Fleet/fleetd.exe"
