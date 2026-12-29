@@ -69,6 +69,7 @@ $B --dump samples/kept-awake-and-tailscale-off.json    # Fleet holding the Mac a
 $B --dump samples/downloads-with-imports.json          # downloads stalled and paused, a 25 MB/s cap and two imports (the iPhone's Downloads panel shows all of it)
 $B --open                                              # run a second copy with its menu open, for looking at it on screen
 $B --open --dark                                       # the same, drawn dark whatever the Mac's setting (macOS 27 ignores -AppleInterfaceStyle Dark)
+$B --open --samples --light                            # the iPhone app's four made-up computers (studio, den, nas, gaming-pc) in place of any real one, drawn light: no Pi, no Tailscale of this Mac's, one made-up iPhone paired (for the site's pictures)
 $B --dump --pi saved-watcher.json                      # the menu with a saved answer of the Pi's watcher in place of the live one
 $B --dump --pi samples/pi-alerts-stalled.json          # the Pi's alerts stalled and failing (a Mac it does not watch, signed up off the tailnet, goes unsaid while they are stalled)
 $B --dump --tailnet samples/tailscale-stopped.json     # Tailscale off on this Mac: Connect Tailscale first, every other machine out of reach
@@ -120,6 +121,7 @@ screencapture -x -o -l "$(head -1 /tmp/n)" overview.png; kill %1
 $B --status samples/server-on-battery.json --window "saved status"    # the window drawn from a saved status in place of the three Macs
 $B --window pi --dark > /tmp/n &                   # the Pi's page, dark; --pi FILE draws a saved watcher answer in place of the live one
 $B --window m1-server --height 1100 > /tmp/n &     # a window that tall, to capture a long page whole; its size is not remembered
+$B --samples --light --window overview > /tmp/n &  # the made-up computers' overview, light, as the site shows it
 ```
 
 `--window` prints the window's number, which `screencapture -l` uses to capture that window alone. The two captures in `screenshots/` are the page and the overview a saved status with warnings gives (`samples/server-on-battery.json`, whose history has a 35-minute gap and whose backup drive is nearly full, to show the broken line and that the drive raises no warning). The samples are real statuses with the private names replaced. The time and value shown under the pointer have not been seen on screen: the one attempt, with the window behind others, showed nothing, and the check cannot bring the window to the front without taking over the Mac. A window narrowed to 640 points was checked too, with the graphs in it: the tiles go two across, the buttons wrap and the graphs stack one to a row with their scales intact. Opening, closing and reopening was checked three times in a row with `open build/Fleet.app` and the window's close button.

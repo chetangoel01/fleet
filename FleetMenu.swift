@@ -30,6 +30,13 @@ import SystemConfiguration
 /// Addresses, not names: a Mac whose Tailscale DNS is off (mini, 2026-12-03) cannot look the names up.
 /// A Mac asked by name is given its address when Tailscale lists it (`readdress`).
 var machines: [Machine] = {
+    // "--samples": the made-up computers the iPhone app shows newcomers, the first of them as this Mac (see `showsSamples`).
+    if showsSamples {
+        return Samples.computers.enumerated().map { index, sample in
+            Machine(name: sample.name, url: URL(string: "\(Samples.scheme)://\(sample.name)/status")!, ssh: index == 0 ? nil : sample.name,
+                    sleeps: !sample.alwaysOn, server: sample.alwaysOn, system: sample.system, key: Samples.key)
+        }
+    }
     // "--status FILE" shows one saved status in place of the three Macs, as a server, for states that are rare live.
     if let flag = CommandLine.arguments.firstIndex(of: "--status"), let file = CommandLine.arguments.dropFirst(flag + 1).first {
         return [Machine(name: "saved status", url: URL(fileURLWithPath: file), server: true)]
@@ -56,9 +63,15 @@ var machines: [Machine] = {
 /// any other Mac lists none of them.
 let ownFleet = ["m1-server", "mini", "m5-macbook"]
 let isOwnFleet: Bool = {
+    if showsSamples { return false }
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
     return ownFleet.contains { here.contains($0) }
 }()
+
+/// `--samples`: the four made-up computers of Shared/Samples.swift (iOS/Samples) in place of any real one, answering
+/// from the app itself, with no Pi, nothing read from this Mac's Tailscale and one made-up iPhone paired, for pictures of
+/// Fleet that show nobody's own computers (the site's). What is sent to them is acted out in the app and goes nowhere.
+let showsSamples = CommandLine.arguments.contains("--samples")
 
 /// Where the names of the Linux machines and Windows PCs with Fleet's helper are kept, once one has answered this Mac.
 let linuxKey = "linuxMachines"
@@ -166,6 +179,7 @@ let savedTailnet: String? = CommandLine.arguments.firstIndex(of: "--tailnet").fl
 /// `--dump FILE`), whose own `tailnet` then says whether Tailscale is off, unless `--tailnet` gives a saved answer too.
 let readsTailnet: Bool = {
     let arguments = CommandLine.arguments
+    if showsSamples { return false }
     if savedTailnet != nil { return true }
     if arguments.contains("--status") { return false }
     if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return false }
@@ -1524,6 +1538,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if arguments.contains("--dark") {
             NSApp.appearance = NSAppearance(named: .darkAqua)
             menu.appearance = NSAppearance(named: .darkAqua)
+        }
+        // "--light" draws them light on a Mac set to Dark Mode, for pictures in the light look.
+        if arguments.contains("--light") {
+            NSApp.appearance = NSAppearance(named: .aqua)
+            menu.appearance = NSAppearance(named: .aqua)
         }
         // "--open" opens the menu once at launch, and "--window PAGE" the window, for checking them on screen.
         if arguments.contains("--open") { item.button?.perform(#selector(NSButton.performClick(_:)), with: nil, afterDelay: 0.1) }

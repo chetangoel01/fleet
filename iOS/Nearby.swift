@@ -40,13 +40,15 @@ final class NearbyBrowser {
     /// `-nearbyKind linux`, a Linux machine's.
     @ObservationIgnored private let standIn = UserDefaults.standard.string(forKey: "nearbyHelper")
     @ObservationIgnored private let standInKind = UserDefaults.standard.string(forKey: "nearbyKind") ?? "mac"
+    /// The name it goes by, `-nearbyName studio`, for pictures; scratch-mac or scratch-linux without it.
+    @ObservationIgnored private let standInName = UserDefaults.standard.string(forKey: "nearbyName")
 
     func start() {
         users += 1
         guard browser == nil else { return }
         looking = true
         if let standIn, let colon = standIn.lastIndex(of: ":"), let port = NWEndpoint.Port(String(standIn[standIn.index(after: colon)...])) {
-            found = [Nearby(name: "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
+            found = [Nearby(name: standInName ?? "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
                             id: "scratch", endpoint: .hostPort(host: NWEndpoint.Host(String(standIn[..<colon])), port: port))]
             return
         }
