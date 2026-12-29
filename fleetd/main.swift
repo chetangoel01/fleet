@@ -42,6 +42,8 @@ var hostKeyFolder = "/etc/ssh"
 /// The answer to "Allow this iPhone?" that `--allow-answer yes` or `no` gives in place of the person at this Mac, for
 /// the check. Nil, as launchd starts the helper, asks on this Mac's screen.
 var allowAnswer: Bool?
+/// How long `--allow-answer` takes to answer a pairing, so a UI test sees the six digits first: `--pair-delay` seconds.
+var pairDelay = 0.0
 /// The port the helper also answers on over the networks this Mac is on, its home Wi‑Fi first: 4792, encrypted with
 /// this helper's own certificate, and found by Bonjour as `_fleet._tcp`. There an iPhone pairs with this Mac (below) and
 /// then asks it everything with its own key; nothing is answered without one but the pairing itself and this Mac's
@@ -76,6 +78,7 @@ while let argument = arguments.next() {
     case "--authorized-keys": authorizedKeysFile = arguments.next() ?? authorizedKeysFile
     case "--host-keys": hostKeyFolder = arguments.next() ?? hostKeyFolder
     case "--allow-answer": allowAnswer = arguments.next() == "yes"
+    case "--pair-delay": pairDelay = Double(arguments.next() ?? "") ?? 0
     case "--lan-port": lanPort = UInt16(arguments.next() ?? "") ?? lanPort
     case "--lan-address": lanAddress = arguments.next()
     case "--no-bonjour": bonjour = false
@@ -849,7 +852,7 @@ func keyed(_ lines: [String]) -> Bool {
     guard let value = header(lines, "X-Fleet-Key") else { return false }
     if let key = commandKey() {
         let given = Array(value.utf8), wanted = Array(key.utf8)
-        if given.count == wanted.count && zip(given, wanted).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0 { return true }
+        if given.count == wanted.count && zip(given, wanted).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 { return true }
     }
     return phoneKeyed(value)
 }
@@ -1948,7 +1951,10 @@ func pairingKey(_ given: String?) -> String? {
 func askToPair(_ name: String, _ digits: String, session: String) {
     let answered: (Bool?) -> Void = { allowed in work.async { finishPairing(session, allowed: allowed) } }
     FileHandle.standardError.write(Data("fleetd: asking whether to let in \u{201C}\(name)\u{201D} (\(digits))\n".utf8))
-    if let allowAnswer { answered(allowAnswer); return }
+    if let allowAnswer {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + pairDelay) { answered(allowAnswer) }
+        return
+    }
     var details: [CFString: Any] = [
         kCFUserNotificationAlertHeaderKey: "Allow \u{201C}\(name)\u{201D}?",
         kCFUserNotificationAlertMessageKey: "It asks to watch this Mac with Fleet, and to restart it, keep it awake or put it to sleep when you "

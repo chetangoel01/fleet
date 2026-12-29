@@ -42,6 +42,7 @@ struct MacsEditor: View {
                         Text("A Mac that is always on gets a warning when it stops answering or runs on battery.")
                     }
                 }
+                NearbySection()
                 Section {
                     let tailnet = onTailnet
                     ForEach(tailnet.devices, id: \.address) { device in
@@ -58,7 +59,7 @@ struct MacsEditor: View {
                         Button("Add") { add(entered) }.disabled(!addable)
                     }
                 } header: {
-                    Text("Add a Mac")
+                    Text("Add by Tailscale")
                 } footer: {
                     let from = onTailnet.from
                     if from.isEmpty {

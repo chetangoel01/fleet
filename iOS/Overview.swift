@@ -13,12 +13,8 @@ struct Overview: View {
         NavigationStack {
             Group {
                 if store.saved.isEmpty {
-                    // The sheet's footer says what a Mac needs, where it can be acted on.
-                    ContentUnavailableView {
-                        Label("No Macs", systemImage: "macbook.and.iphone")
-                    } actions: {
-                        Button("Add a Mac") { editing = true }.buttonStyle(.borderedProminent)
-                    }
+                    // The computers on this Wi‑Fi to pair with; one on the tailnet is added in the sheet.
+                    FirstRun { editing = true }
                 } else {
                     content
                 }

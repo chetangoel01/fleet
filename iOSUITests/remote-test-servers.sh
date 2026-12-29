@@ -14,9 +14,11 @@
 # DIR/authorized_keys (which the test fills with the simulator's key), lets in only you, and starts the files in
 # DIR/home. Nothing of the Mac's own sshd, Remote Login or ~/.ssh is used or changed. The screen is rfb-stand-in.py.
 #
-# The helper, for testRemoteSetup, has a key of its own (DIR/helper-key, for TEST_RUNNER_FLEET_HELPER_KEY), names the
+# The helper, for testRemoteSetup and testWiFiPairing, has a key of its own (DIR/helper-key, for TEST_RUNNER_FLEET_HELPER_KEY), names the
 # stand-in sshd's host key as this Mac's identity and DIR/authorized_keys as the account's, and answers "Allow this
-# iPhone?" itself, so nothing appears on this Mac's screen. Its commands run stand-ins that refuse, and its Tailscale is a
+# iPhone?" itself, so nothing appears on this Mac's screen. It also answers on 127.0.0.1:4798 as on the home network,
+# not advertised by Bonjour (the test passes the app the address as `-nearbyHelper`), and says Allow to a pairing after
+# 4 seconds, its certificate and the iPhones it lets in kept in DIR. Its commands run stand-ins that refuse, and its Tailscale is a
 # stand-in listing a made-up tailnet (testTailnetList), at addresses no machine has. It is on 4796, which the test passes the app as `-helperPort`: on m5-macbook on 2026-12-27 the helper's
 # listener could not have 127.0.0.1:4791 (EADDRINUSE) while Tailscale listened on 4791 at the tailnet address, though a
 # plain socket could.
@@ -78,6 +80,7 @@ JSON
             --allow-answer yes --docker-socket $dir/no-docker.sock --apply-profile $dir/refuse --sleep-tool $dir/refuse \
             --restart-tool $dir/refuse --lock-tool $dir/refuse --backup-tool $dir/refuse --tailscale $dir/tailscale \
             --reconnect-window 0 --links-file $dir/links.plist --wake-port 40007 --logout-notices fleet.check.remote \
+            --lan-port 4798 --lan-address 127.0.0.1 --no-bonjour --pair-delay 4 \
             > $dir/helper.log 2>&1 < /dev/null &
         print $! > $dir/helper.pid
     fi
