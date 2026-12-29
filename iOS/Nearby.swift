@@ -12,6 +12,10 @@ let downloadPage = URL(string: "https://github.com/chetangoel01/fleet/releases/l
 
 /// A computer Bonjour found on this Wi‑Fi, as its helper describes itself: its name, what it is, its model, and the start
 /// of its certificate's fingerprint, which tells it apart from any other and finds it again at a new address.
+/// What this iPhone calls itself when it pairs: its own name, or `-phoneName iPhone` for pictures from a simulator,
+/// whose name is the simulator's ("Fleet iPhone 17").
+let phoneName = UserDefaults.standard.string(forKey: "phoneName") ?? UIDevice.current.name
+
 struct Nearby: Identifiable, Hashable {
     var name: String
     var kind: String            // "mac", "linux" or "windows"
@@ -228,7 +232,7 @@ final class Pairing {
         var begun: (code: Int, body: [String: Any])?
         let giveUp = Date().addingTimeInterval(600)
         while true {
-            begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": UIDevice.current.name, "X-Fleet-Commit": commitment]))
+            begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": phoneName, "X-Fleet-Commit": commitment]))
             guard let waiting = begun, waiting.code == 423, Date() < giveUp, !Task.isCancelled else { break }
             step = .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair")
             try? await Task.sleep(for: .seconds(2))
