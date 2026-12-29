@@ -350,6 +350,7 @@ enum Fetched {
 }
 
 func fetch(_ machine: Machine) async -> Fetched {
+    if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     if let key = machine.key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }   // a paired helper answers nothing without it
@@ -379,6 +380,7 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
 func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [String: String] = [:], timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
+    if Samples.isSample(url) { return await Samples.shared.command(url) }
     let key = machine.key ?? key    // a helper paired over the home network takes its own key
     var request = URLRequest(url: url)
     request.httpMethod = "POST"

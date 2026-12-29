@@ -32,7 +32,7 @@ enum CarriedHelper {
 /// one whose helper lacks this iPhone's key or is older than the one this app carries gets it updated. Nil for a Mac,
 /// whose helper comes with Fleet on it, and for a Linux machine whose helper is as it should be.
 func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
-    guard !mac.isMac, mac.changing == nil else { return nil }
+    guard !mac.isMac, mac.changing == nil, mac.saved.sample == nil else { return nil }
     let name = mac.machine.name
     if mac.isWindows { return windowsOffer(mac, key: key) }
     guard let status = mac.status else {

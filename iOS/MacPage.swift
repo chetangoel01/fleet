@@ -35,8 +35,10 @@ struct MacPage: View {
                     // A Linux machine whose helper does not answer may have none yet: it can go on from here.
                     HelperButton(mac: mac, prominent: true).padding(.top, 16)
                     // A Mac whose helper is silent may still take SSH and Screen Sharing: the helper may be what stopped.
-                    RemoteActions(host: mac.remote(key: store.key), route: remote, faded: true, refreshed: refreshed)
-                        .padding(.top, 20)
+                    if mac.saved.sample == nil {
+                        RemoteActions(host: mac.remote(key: store.key), route: remote, faded: true, refreshed: refreshed)
+                            .padding(.top, 20)
+                    }
                 }
             } else {
                 ProgressView()
@@ -212,7 +214,10 @@ private struct Readings: View {
 
         // Its terminal, files and screen, straight to the Mac, and whether they can work: open while its helper is
         // silent too, which may be why.
-        RemoteActions(host: mac.remote(key: store.key), route: remote, faded: silent, refreshed: refreshed)
+        // A sample computer is nowhere to sign in to.
+        if mac.saved.sample == nil {
+            RemoteActions(host: mac.remote(key: store.key), route: remote, faded: silent, refreshed: refreshed)
+        }
         // A Linux machine's helper, where it wants putting on again, this iPhone's key or a newer version.
         HelperButton(mac: mac)
 
@@ -260,7 +265,8 @@ private struct Readings: View {
         }
         .opacity(silent ? 0.45 : 1)
         .disabled(silent)
-        if !silent {
+        // A sample computer is nowhere Claude could reach.
+        if !silent && mac.saved.sample == nil {
             // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
             let place = mac.isMac
                 ? "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
@@ -280,9 +286,9 @@ private struct Readings: View {
 /// shares its first word (immich_server).
 private extension Readings {
     func icon(for item: Status.Container, among all: [Status.Container]) -> URL? {
-        if let own = link(item, on: mac.id) { return own }
+        if let own = link(item, on: mac) { return own }
         let word = { (name: String) in name.split(whereSeparator: { "_-".contains($0) }).first.map(String.init) ?? name }
-        return all.lazy.filter { word($0.name) == word(item.name) }.compactMap { link($0, on: mac.id) }.first
+        return all.lazy.filter { word($0.name) == word(item.name) }.compactMap { link($0, on: mac) }.first
     }
 }
 
@@ -517,7 +523,7 @@ struct ContainerLine: View {
 
     var body: some View {
         let up = item.state == "running"
-        let url = link(item, on: mac.id)
+        let url = link(item, on: mac)
         let line = HStack(spacing: 12) {
             ServiceIcon(name: item.name, url: icon ?? url, size: 28).opacity(up ? 1 : 0.5)
             Text(item.name).lineLimit(1)
