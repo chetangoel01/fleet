@@ -5,7 +5,8 @@ options:
     macOS: "15.0"
     iOS: "26.0"
   # Tailscale's kit for the iPhone app (iOS/Tailnet), built from Tailscale's source the first time, then at once.
-  preGenCommand: iOS/Tailnet/build-tailscalekit.sh --if-possible
+  # Then Fleet's helper for Linux, which the iPhone app carries (helper/build.sh): a few seconds, with Go.
+  preGenCommand: iOS/Tailnet/build-tailscalekit.sh --if-possible && helper/build.sh --if-possible
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
@@ -50,6 +51,8 @@ targets:
       # The Raspberry Pi's picture: the iPhone app's own, drawn from iOS/icon/raspberry-pi.svg.
       - path: iOS/Assets.xcassets/RaspberryPi.imageset/raspberry-pi@3x.png
         buildPhase: resources
+      - path: iOS/Assets.xcassets/Server.imageset/server@3x.png
+        buildPhase: resources
       # What install.sh puts in place for the fan controller, as Contents/Resources/Cooler.
       - path: cooler/Cooler
         type: folder
@@ -84,6 +87,11 @@ targets:
       - path: iOS
         excludes: ["Info.plist", "Fleet.entitlements", "icon/**", "Tailnet/*.sh"]   # icon/ holds the app icon's source SVGs
       - path: Shared
+      # Fleet's helper for Linux (helper/build.sh, which preGenCommand runs), which a Linux machine's page puts on it over SSH.
+      - path: build/helper
+        type: folder
+        buildPhase: resources
+        optional: true
     info:
       path: iOS/Info.plist
       properties:

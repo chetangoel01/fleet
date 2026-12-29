@@ -36,6 +36,17 @@ struct Status: Decodable {
     var history: History?
     var remoteLogin: RemoteLogin?   // for setting up Terminal and Files, from 0.4.9
     var time: Date?                 // the helper's clock when it answered
+    /// What a helper on another system says it is: "linux" (helper/, from 0.5.0). A Mac's helper says nothing.
+    var system: String?
+    /// The commands a helper on another system takes, as "restart" and "containers": a Mac's helper says nothing, and
+    /// its version says what it takes.
+    var commands: [String]?
+    var updates: Updates?           // the packages a Linux machine's package manager would upgrade
+
+    /// Whether it is a Mac, whose helper is fleetd. A machine whose helper is helper/'s says which system it runs.
+    var isMac: Bool { system == nil }
+    /// Whether a helper on another system takes this command (`commands`).
+    func offers(_ command: String) -> Bool { commands?.contains(command) == true }
 
     /// Drives short of space. Time Machine's are left out: a backup drive fills up by design.
     var lowDisks: [Disk] { (disks.items ?? []).filter { $0.low && timeMachine.destinations?.contains($0.name) != true } }
@@ -44,7 +55,10 @@ struct Status: Decodable {
     struct Disk: Decodable {
         var name: String; var freeGb: Double; var totalGb: Double
         var path: String? = nil     // where it is mounted: "/" for the startup disk
-        var low: Bool { freeGb < 25 || freeGb < totalGb * 0.1 }       // worth a warning
+        /// Worth a warning: under a tenth free, or under 25 GB on a drive where that is also under a fifth. A drive of 125 GB
+        /// or more, every Mac's, is low under 25 GB as before; a small one (a VPS's 40 GB, a Pi's SD card) only under its
+        /// tenth, since under 25 GB is where it always is (2026-12-29).
+        var low: Bool { freeGb < totalGb * 0.1 || (freeGb < 25 && freeGb < totalGb * 0.2) }
         /// The share of it free, rounded down as the warning's figure is: "3%". Beside a low drive's free space, it says why
         /// one drive is orange and another with as much free is not: 34 GB of m5-macbook's 994 GB is 3%, while 33 GB of
         /// mini's 245 GB is 13% (2026-12-23).
@@ -106,7 +120,19 @@ struct Status: Decodable {
     struct Import: Decodable { var app: String; var title: String; var state: String; var reason: String? }
     struct Schedules: Decodable { var state: String; var error: String?; var items: [Schedule]? }
     struct Schedule: Decodable { var app: String; var name: String; var schedule: String?; var lastRun: Date?; var nextRun: Date? }
-    struct Hardware: Decodable { var model: String?; var color: Int?; var os: String? }
+    /// A Mac's model code and case colour; a Linux machine's model in words ("Virtual machine", "Raspberry Pi 4 Model B
+    /// Rev 1.5"), its cores and memory, and whether it is a virtual machine. `os` is macOS's version, or a distribution's
+    /// own name for itself ("Ubuntu 24.04.1 LTS").
+    struct Hardware: Decodable {
+        var model: String?; var color: Int?; var os: String?
+        var cores: Int?; var memoryGb: Double?; var virtual: Bool?
+    }
+    /// What a Linux machine's package manager would upgrade, from the lists as the machine last refreshed them: how many,
+    /// how many are security fixes, the first names, and whether an update installed already waits for a restart.
+    struct Updates: Decodable {
+        var state: String; var error: String?
+        var count: Int?; var security: Int?; var names: [String]?; var rebootRequired: Bool?; var manager: String?
+    }
     struct CPU: Decodable { var state: String; var error: String?; var usagePct: Int?; var coresPct: [Int]? }
     struct Network: Decodable {
         var state: String; var error: String?
@@ -125,7 +151,10 @@ struct Status: Decodable {
         var install: String?        // the installer in that Mac's Fleet.app, when the controller is missing or another version
     }
     struct Curves: Decodable { var baselineRpm: Double; var curve: [[Double]]; var palmCurve: [[Double]] }
-    struct Tailnet: Decodable { var state: String; var error: String?; var running: Bool?; var peers: [Peer]?; var devices: [TailnetDevice]? }
+    /// `offers` is what a Linux machine does for the tailnet, as its Tailscale settings say: "exit node", "subnet routes", "relay".
+    struct Tailnet: Decodable {
+        var state: String; var error: String?; var running: Bool?; var peers: [Peer]?; var devices: [TailnetDevice]?; var offers: [String]?
+    }
     /// A Mac or Linux machine on the tailnet, online or not, as the helper's Tailscale lists it, from 0.4.9: what the
     /// iPhone offers to add, by its address.
     struct TailnetDevice: Decodable, Hashable { var name: String; var address: String; var os: String; var online: Bool; var dns: String? }
@@ -195,6 +224,9 @@ struct Machine {
     var lan: String?        // an ssh name that reaches it over its own network, for when its Tailscale is off
     var sleeps = false      // a Mac that is often asleep or away: being offline is normal, so it raises no warning
     var server = false      // always on and plugged in: running on battery is worth a warning
+    var system: String? = nil   // "linux" for a machine whose helper is helper/'s (the Mac app's Linux machines); nil for a Mac
+
+    var isMac: Bool { system == nil }
 }
 
 // MARK: - Actions
@@ -241,11 +273,13 @@ func fanProfile(_ cooling: Status.Cooling) -> String {
 
 /// What each app hands the Claude app as a new Code session's prompt, typed in and not sent. `place` says
 /// which Mac and how the session reaches it, which differs between a Mac and the iPhone.
-func cleanUpPrompt(_ place: String) -> String {
-    """
+func cleanUpPrompt(_ place: String, linux: Bool = false) -> String {
+    let items = linux ? "the package manager's cache, old kernels, the journal's logs, Docker images and build cache, /tmp and home folders' caches"
+        : "caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash"
+    return """
     Free up disk space on \(place).
 
-    Step 1, read-only: report free space per drive and the 15 largest reclaimable items with sizes (caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash).
+    Step 1, read-only: report free space per drive and the 15 largest reclaimable items with sizes (\(items)).
 
     Step 2: wait for me to pick. Delete nothing before I answer.
 
@@ -560,6 +594,16 @@ func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
         found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
     }
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
+    // A Linux machine's updates: security fixes waiting, and an update installed that waits for a restart.
+    if let updates = status.updates, updates.state == "ok" {
+        if let security = updates.security, security > 0 {
+            found.append(Problem(subject: machine.name, detail: security == 1 ? "1 security update" : "\(security) security updates", level: .warn,
+                                 note: updates.names?.joined(separator: ", ")))
+        }
+        if updates.rebootRequired == true {
+            found.append(Problem(subject: machine.name, detail: "restart to finish updates", level: .warn))
+        }
+    }
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
         // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
         found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup))
@@ -706,6 +750,17 @@ func readings(_ status: Status, on machine: Machine, now: Date) -> Details {
         groups.more.append(Row(title: "Sleeps when idle", value: minutes == 0 ? "never" : "after \(minutes) min"))
     }
     if let up = status.uptimeS { groups.more.append(Row(title: "Up", value: span(up))) }
+    if let updates = status.updates, updates.state == "ok", let count = updates.count {
+        let waiting = count == 0 ? "none waiting" : count == 1 ? "1 waiting" : "\(count) waiting"
+        groups.more.append(Row(title: "Updates", value: waiting + (updates.rebootRequired == true ? " · restart needed" : ""),
+                               level: (updates.security ?? 0) > 0 || updates.rebootRequired == true ? .warn : nil,
+                               note: updates.names.flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }))
+    } else if status.updates?.state == "unknown" {
+        groups.more.append(unread("Updates", status.updates?.error))
+    }
+    if let offers = status.tailnet?.offers, !offers.isEmpty {
+        groups.more.append(Row(title: "For the tailnet", value: offers.joined(separator: ", ")))
+    }
 
     if status.disks.state == "unknown" { groups.storage.append(unread("Drives", status.disks.error)) }
     for disk in status.disks.items ?? [] {

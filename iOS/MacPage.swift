@@ -32,6 +32,8 @@ struct MacPage: View {
                     Text(silence(mac))
                 } actions: {
                     SilentActions(mac: mac)
+                    // A Linux machine whose helper does not answer may have none yet: it can go on from here.
+                    HelperButton(mac: mac, prominent: true).padding(.top, 16)
                     // A Mac whose helper is silent may still take SSH and Screen Sharing: the helper may be what stopped.
                     RemoteActions(host: mac.remote(key: store.key), route: remote, faded: true, refreshed: refreshed)
                         .padding(.top, 20)
@@ -176,13 +178,19 @@ private struct Readings: View {
         let jobs = jobRows(status, on: mac.machine, now: now)
 
         // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime. While it does not
-        // answer, its picture grey, no uptime (an old one read as now), and why in red for an always-on Mac.
+        // answer, its picture grey, no uptime (an old one read as now), and why in red for an always-on Mac. A Linux
+        // machine: its model in words, its distribution, uptime, and its cores and memory.
         VStack(spacing: 3) {
             Picture(mac: mac, width: 230, off: silent)
-            Text(modelName(mac.model) ?? "Mac").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-            Text([status.hardware?.os.map { "macOS \($0)" }, silent ? nil : status.uptimeS.map { "up \(span($0))" }]
+            Text(mac.isMac ? modelName(mac.model) ?? "Mac" : mac.model ?? "Linux").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+            Text([status.hardware?.os.map { mac.isMac ? "macOS \($0)" : $0 }, silent ? nil : status.uptimeS.map { "up \(span($0))" }]
                 .compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
+            if !mac.isMac, let hardware = status.hardware {
+                Text([hardware.cores.map { $0 == 1 ? "1 core" : "\($0) cores" }, hardware.memoryGb.map { "\(gigabytes($0)) memory" }]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
             if silent {
                 VStack(spacing: 4) {
                     Text(mac.changing ?? (mac.cutOff ? "Out of reach" : "Not answering")).font(.headline)
@@ -205,6 +213,8 @@ private struct Readings: View {
         // Its terminal, files and screen, straight to the Mac, and whether they can work: open while its helper is
         // silent too, which may be why.
         RemoteActions(host: mac.remote(key: store.key), route: remote, faded: silent, refreshed: refreshed)
+        // A Linux machine's helper, where it wants putting on again, this iPhone's key or a newer version.
+        HelperButton(mac: mac)
 
         // Its last answer, faded while it does not answer, and not to be acted on: its helper would not hear.
         Group {
@@ -252,12 +262,14 @@ private struct Readings: View {
         .disabled(silent)
         if !silent {
             // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
-            let place = "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
+            let place = mac.isMac
+                ? "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
+                : "\(mac.machine.name), one of my Linux machines (\(status.hardware?.os ?? "Linux")). Connect to one of my Macs and work over ssh (ssh \(mac.machine.name))"
             Panel(title: "Ask Claude") {
                 ForEach(containers.filter { $0.state != "running" }, id: \.name) {
                     Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
                 }
-                Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place))
+                Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place, linux: !mac.isMac))
                 Ask(title: "Free Up Memory…", prompt: memoryPrompt(place))
             }
         }

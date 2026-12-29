@@ -75,6 +75,9 @@ struct Saved: Codable, Hashable, Identifiable {
     var change: Change?         // a restart or sleep sent from this iPhone, until the Mac shows how it went
     var watcher: Bool?          // the Raspberry Pi's watcher, added like a Mac: shown as its panel, not as a card
     var subnet: String?         // the network it was on in that answer, the only one a wake packet for it can reach
+    /// "linux" for a machine whose helper is helper/'s, from its answers or, before its first, from the tailnet's list it was
+    /// added from; nil for a Mac. So one that has stopped keeps its picture and what can be done to it.
+    var system: String?
     var id: String { name }
 
     /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
@@ -127,8 +130,15 @@ struct Mac: Identifiable {
     var failure: String? { if case .failed(let reason) = fetched { reason } else { nil } }
     /// Where its helper sends its picture from (0.3.3 on): the one macOS draws for that model and case colour.
     var picture: URL? { URL(string: "picture", relativeTo: machine.url) }
-    /// The model code, from this answer or the last one.
+    /// The model code, from this answer or the last one; a Linux machine's model in words.
     var model: String? { status?.hardware?.model ?? saved.model }
+    /// Whether it is a Mac, by its answer or the last one: a Linux machine's helper says so, and one added from the
+    /// tailnet's list was one there.
+    var isMac: Bool { status.map(\.isMac) ?? (saved.system == nil) }
+    /// A Linux machine that is a Raspberry Pi, by its model, which has the Pi's picture.
+    var isPi: Bool { !isMac && model?.hasPrefix("Raspberry Pi") == true }
+    /// "the Mac", or a Linux machine by its name, where words say what a command does to it.
+    var noun: String { isMac ? "the Mac" : machine.name }
     var found: [Problem] { status.map { problems($0, on: machine, now: Date()) } ?? [] }
     /// A battery down to 20% without its adapter is worth a look on any Mac, not only one that is always on.
     var level: Level {
@@ -367,6 +377,7 @@ final class Store {
                         saved[index].title = status.host
                         saved[index].seen = status.time ?? Date()
                         saved[index].model = status.hardware?.model
+                        saved[index].system = status.system
                         if let subnet = status.network?.subnet { saved[index].subnet = subnet }
                     }
                 } else if case .watcher = answer, let index = saved.firstIndex(where: { $0.name == name }) {

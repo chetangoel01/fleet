@@ -28,16 +28,17 @@ enum RemoteKind: String, Identifiable, CaseIterable {
     }
 }
 
-/// A machine the buttons reach: a Mac, or the Raspberry Pi, which has no screen to share.
+/// A machine the buttons reach: a Mac, or a Linux machine (the Raspberry Pi, the VPS), which has no screen to share.
 struct RemoteHost: Equatable {
     var address: String     // as this iPhone reaches it, and the key its login is kept under
     var name: String
     var isMac = true
     var door: HelperDoor? = nil
+    var called: String? = nil   // what the sign-in's notes call it, where not "the Mac" or "the Pi": a Linux machine's name
 
     var kinds: [RemoteKind] { isMac ? RemoteKind.allCases : [.terminal, .files] }
-    /// "the Mac" or "the Pi", in the sign-in's notes.
-    var noun: String { isMac ? "the Mac" : "the Pi" }
+    /// "the Mac", "the Pi" or a Linux machine's name, in the sign-in's notes.
+    var noun: String { called ?? (isMac ? "the Mac" : "the Pi") }
 }
 
 /// Fleet's helper on a Mac, as far as setting up Terminal and Files goes: what it says of the Mac's Remote Login, and the
@@ -60,7 +61,7 @@ extension Mac {
         let door = status.flatMap { status in
             status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true) }
         }
-        return RemoteHost(address: id, name: machine.name, door: door)
+        return RemoteHost(address: id, name: machine.name, isMac: isMac, door: door, called: isMac ? nil : machine.name)
     }
 }
 
@@ -156,7 +157,7 @@ private struct ReachLine: View {
             let who = user.map { "signed in as \($0)" } ?? (host.door != nil ? "not set up yet" : "not signed in yet")
             return (.ok, ["\(service) on", who, screen == false ? "Screen Sharing off" : nil].compactMap { $0 }.joined(separator: " · "))
         case .off:
-            return (.warn, host.isMac ? "Remote Login is off: turn it on in the Mac's Sharing settings" : "SSH is off on the Pi")
+            return (.warn, host.isMac ? "Remote Login is off: turn it on in the Mac's Sharing settings" : "SSH is off on \(host.noun)")
         case .silent:
             return (.off, "Out of reach right now")
         }
