@@ -157,15 +157,15 @@ check "and the iPhone is told where to open it" "$(field "$(post /pair/begin -H 
 touch -t $(date -v-11M +%Y%m%d%H%M.%S) $dir/pairing-open
 check "pairing opened 11 minutes ago is closed again" "$(begin Late)" 423
 touch $dir/pairing-open
-begun=$(post /pair/begin -H 'X-Fleet-Name: First' -H "X-Fleet-Commit: $made[3]")
+begun=$(post /pair/begin -H 'X-Fleet-Name: Opened' -H "X-Fleet-Commit: $made[3]")
 session=$(field "$begun" session)
 check "pairing open: a pairing begins" "${#session}" 32
-check "another cannot take the place of one under way" "$(begin Second)" 409
+check "another cannot take the place of one under way" "$(begin Takeover)" 409
 check "the first iPhone gives up" "$(code /pair/cancel -X POST -H 'X-Fleet: 1' -H "X-Fleet-Session: $session")" 200
-check "a pairing within 2 seconds of the last is refused" "$(begin Third)" 429
+check "a pairing within 2 seconds of the last is refused" "$(begin Soon)" 429
 sleep 2.1
-check "and after them it begins" "$(begin Fourth)" 200
-check "none of them got as far as a question" "$(grep -cE 'let in .(Closed|Late|First|Second|Third|Fourth)' $dir/log)" 0
+check "and after them it begins" "$(begin After)" 200
+check "none of them got as far as a question" "$(grep -cE 'let in .(Closed|Late|Opened|Takeover|Soon|After)' $dir/log)" 0
 
 (( failed )) && print "\nsome checks failed" || print "\nall checks passed"
 exit $failed
