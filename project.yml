@@ -58,6 +58,9 @@ targets:
       # The Raspberry Pi's picture: the iPhone app's own, drawn from iOS/icon/raspberry-pi.svg.
       - path: iOS/Assets.xcassets/RaspberryPi.imageset/raspberry-pi@3x.png
         buildPhase: resources
+      # The sample computers' answers, for `--samples` (Shared/Samples.swift).
+      - path: iOS/Samples
+        buildPhase: resources
       - path: iOS/Assets.xcassets/Server.imageset/server@3x.png
         buildPhase: resources
       - path: iOS/Assets.xcassets/Desktop.imageset/desktop@3x.png

@@ -12,6 +12,10 @@ let downloadPage = URL(string: "https://github.com/chetangoel01/fleet/releases/l
 
 /// A computer Bonjour found on this Wi‑Fi, as its helper describes itself: its name, what it is, its model, and the start
 /// of its certificate's fingerprint, which tells it apart from any other and finds it again at a new address.
+/// What this iPhone calls itself when it pairs: its own name, or `-phoneName iPhone` for pictures from a simulator,
+/// whose name is the simulator's ("Fleet iPhone 17").
+let phoneName = UserDefaults.standard.string(forKey: "phoneName") ?? UIDevice.current.name
+
 struct Nearby: Identifiable, Hashable {
     var name: String
     var kind: String            // "mac", "linux" or "windows"
@@ -40,13 +44,15 @@ final class NearbyBrowser {
     /// `-nearbyKind linux`, a Linux machine's.
     @ObservationIgnored private let standIn = UserDefaults.standard.string(forKey: "nearbyHelper")
     @ObservationIgnored private let standInKind = UserDefaults.standard.string(forKey: "nearbyKind") ?? "mac"
+    /// The name it goes by, `-nearbyName studio`, for pictures; scratch-mac or scratch-linux without it.
+    @ObservationIgnored private let standInName = UserDefaults.standard.string(forKey: "nearbyName")
 
     func start() {
         users += 1
         guard browser == nil else { return }
         looking = true
         if let standIn, let colon = standIn.lastIndex(of: ":"), let port = NWEndpoint.Port(String(standIn[standIn.index(after: colon)...])) {
-            found = [Nearby(name: "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
+            found = [Nearby(name: standInName ?? "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
                             id: "scratch", endpoint: .hostPort(host: NWEndpoint.Host(String(standIn[..<colon])), port: port))]
             return
         }
@@ -226,7 +232,7 @@ final class Pairing {
         var begun: (code: Int, body: [String: Any])?
         let giveUp = Date().addingTimeInterval(600)
         while true {
-            begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": UIDevice.current.name, "X-Fleet-Commit": commitment]))
+            begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": phoneName, "X-Fleet-Commit": commitment]))
             guard let waiting = begun, waiting.code == 423, Date() < giveUp, !Task.isCancelled else { break }
             step = .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair")
             try? await Task.sleep(for: .seconds(2))
