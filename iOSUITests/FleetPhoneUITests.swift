@@ -32,6 +32,7 @@ final class FleetPhoneUITests: XCTestCase {
         for name in [server, "fleet-test-nowhere"] {
             // A tap on the row's name does nothing; the switch is at its right end.
             let always = app.switches[name]
+            for _ in 0..<4 where !always.isHittable { app.swipeDown() }
             always.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             XCTAssertEqual(always.value as? String, "1")
         }
@@ -970,7 +971,11 @@ final class FleetPhoneUITests: XCTestCase {
         field.tap()
         field.typeText(name)
         app.buttons["Add"].tap()
-        XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5))
+        // Its row is at the top, which the list draws only once scrolled back to. Until the row is drawn the list is
+        // not at its top, so a swipe down scrolls it and does not close the sheet.
+        let added = app.switches[name]
+        for _ in 0..<6 where !added.waitForExistence(timeout: 1) { app.swipeDown() }
+        XCTAssertTrue(added.exists, "\(name) must be added")
     }
 
     private func keep(_ name: String, screen: Bool = false) {
