@@ -25,7 +25,7 @@ func thermal() reading               { return unknown(notYet) }
 func busiest() reading               { return unknown(notYet) }
 func jobs() reading                  { return none() }
 func updates() reading               { return none() }
-func canRestart() bool               { return false }
+func systemRestarts() bool           { return false }
 func hardware() reading              { return reading{"cores": runtime.NumCPU(), "arch": runtime.GOARCH} }
 
 type processTimes struct {

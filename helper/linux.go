@@ -559,19 +559,5 @@ func updates() reading {
 	return result
 }
 
-func lookPath(tool string) bool {
-	_, err := exec.LookPath(tool)
-	return err == nil
-}
-
-const defaultRestartTool = "systemctl reboot"
-
-// canRestart says whether Restart can work here: systemd's tool is there and the helper runs as root, as systemd
-// starts it. A check's stand-in tool counts as it is.
-func canRestart() bool {
-	tool := splitTool(*restartTool)
-	if len(tool) == 0 || !lookPath(tool[0]) {
-		return false
-	}
-	return *restartTool != defaultRestartTool || os.Geteuid() == 0
-}
+// systemRestarts says whether systemd's own Restart can work: the helper runs as root, as systemd starts it.
+func systemRestarts() bool { return os.Geteuid() == 0 }

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,7 +33,7 @@ var (
 	listenAt      = flag.String("listen", "", "answer only on this address (host:port) in place of the Tailscale address and 127.0.0.1:4790")
 	tailscaleTool = flag.String("tailscale", "tailscale", "Tailscale's command-line tool")
 	dockerSocket  = flag.String("docker-socket", "", "the container engine's socket (default: Docker's or Podman's, where one answers)")
-	restartTool   = flag.String("restart-tool", "systemctl reboot", "what Restart runs, a second after its answer is out")
+	restartTool   = flag.String("restart-tool", defaultRestartTool, "what Restart runs, a second after its answer is out")
 	statusFile    = flag.String("status-file", "", "answer this saved status in place of the readings, as now, for the apps' tests (samples/linux-vps.json)")
 	once          = flag.Bool("once", false, "print the status and leave")
 	waitForIt     = flag.Bool("wait", false, "wait up to 20 s for the helper on 127.0.0.1:4790 to answer, say what it answered, and leave")
@@ -373,5 +374,22 @@ func commandFor(target string) (job func() bool, after func()) {
 }
 
 func splitTool(command string) []string { return strings.Fields(command) }
+
+func lookPath(tool string) bool {
+	_, err := exec.LookPath(tool)
+	return err == nil
+}
+
+const defaultRestartTool = "systemctl reboot"
+
+// canRestart says whether Restart can work here: the tool is there and, for systemd's own, the system lets the helper
+// use it (on Linux, the helper runs as root). A stand-in tool given with --restart-tool counts on any system.
+func canRestart() bool {
+	tool := splitTool(*restartTool)
+	if len(tool) == 0 || !lookPath(tool[0]) {
+		return false
+	}
+	return *restartTool != defaultRestartTool || systemRestarts()
+}
 
 var errNoSuchTool = errors.New("no such tool")
