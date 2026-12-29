@@ -8,8 +8,12 @@ import (
 	"encoding/binary"
 	"log"
 	"net"
+	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -18,6 +22,7 @@ type fleetService struct {
 	instance string   // its name in the list: the machine's name
 	port     int      // 4792
 	txt      []string // v=1, kind, id, model
+	leaving  bool     // said as the helper stops: every record with no time left (farewell)
 }
 
 func newFleetService(port int, print string) fleetService {
@@ -46,6 +51,15 @@ var (
 	serviceType = []string{"_fleet", "_tcp", "local"}
 	allServices = []string{"_services", "_dns-sd", "_udp", "local"}
 )
+
+// lasting is how long a cache may keep a record: its usual time (RFC 6762's 75 minutes for the list and the record of
+// who it is, 2 for where it is), or none once the helper is going.
+func (s fleetService) lasting(ttl uint32) uint32 {
+	if s.leaving {
+		return 0
+	}
+	return ttl
+}
 
 func (s fleetService) instanceName() []string { return append([]string{s.instance}, serviceType...) }
 func (s fleetService) hostLabels() []string   { return []string{s.instance, "local"} }
@@ -147,7 +161,7 @@ func (s fleetService) answer(query []byte, addresses []net.IP) []byte {
 			}
 		case sameName(name, s.hostLabels()) && (kind == typeA || kind == typeANY):
 			for _, ip := range addresses {
-				answers = append(answers, appendRecord(nil, s.hostLabels(), typeA, classIN|flush, 120, ip.To4()))
+				answers = append(answers, s.address(ip))
 			}
 		}
 	}
@@ -157,7 +171,7 @@ func (s fleetService) answer(query []byte, addresses []net.IP) []byte {
 	}
 	if wantsHost {
 		for _, ip := range addresses {
-			extras = append(extras, appendRecord(nil, s.hostLabels(), typeA, classIN|flush, 120, ip.To4()))
+			extras = append(extras, s.address(ip))
 		}
 	}
 	if len(answers) == 0 {
@@ -167,14 +181,18 @@ func (s fleetService) answer(query []byte, addresses []net.IP) []byte {
 }
 
 func (s fleetService) pointer() []byte {
-	return appendRecord(nil, serviceType, typePTR, classIN, 4500, appendName(nil, s.instanceName()))
+	return appendRecord(nil, serviceType, typePTR, classIN, s.lasting(4500), appendName(nil, s.instanceName()))
+}
+
+func (s fleetService) address(ip net.IP) []byte {
+	return appendRecord(nil, s.hostLabels(), typeA, classIN|flush, s.lasting(120), ip.To4())
 }
 
 func (s fleetService) where() []byte {
 	data := binary.BigEndian.AppendUint16(nil, 0) // priority
 	data = binary.BigEndian.AppendUint16(data, 0) // weight
 	data = binary.BigEndian.AppendUint16(data, uint16(s.port))
-	return appendRecord(nil, s.instanceName(), typeSRV, classIN|flush, 120, appendName(data, s.hostLabels()))
+	return appendRecord(nil, s.instanceName(), typeSRV, classIN|flush, s.lasting(120), appendName(data, s.hostLabels()))
 }
 
 func (s fleetService) about() []byte {
@@ -185,7 +203,7 @@ func (s fleetService) about() []byte {
 		}
 		data = append(append(data, byte(len(entry))), entry...)
 	}
-	return appendRecord(nil, s.instanceName(), typeTXT, classIN|flush, 4500, data)
+	return appendRecord(nil, s.instanceName(), typeTXT, classIN|flush, s.lasting(4500), data)
 }
 
 func (s fleetService) message(answers, extras [][]byte) []byte {
@@ -203,9 +221,42 @@ func (s fleetService) message(answers, extras [][]byte) []byte {
 func (s fleetService) announcement(addresses []net.IP) []byte {
 	answers := [][]byte{s.pointer(), s.where(), s.about()}
 	for _, ip := range addresses {
-		answers = append(answers, appendRecord(nil, s.hostLabels(), typeA, classIN|flush, 120, ip.To4()))
+		answers = append(answers, s.address(ip))
 	}
 	return s.message(answers, nil)
+}
+
+// farewell is what is said unasked as the helper stops: the same records with no time left, so a phone takes this
+// machine off its list at once, where it would otherwise keep it for up to 75 minutes after the helper was gone.
+func (s fleetService) farewell(addresses []net.IP) []byte {
+	s.leaving = true
+	return s.announcement(addresses)
+}
+
+var (
+	farewellsLock sync.Mutex
+	farewells     []func()
+	stopsWatched  sync.Once
+)
+
+// onStop has say run as the helper is stopped (systemd's stop, a shutdown, Control-C), before it leaves. Nothing
+// else is done then: the helper leaves as it did before it said farewells.
+func onStop(say func()) {
+	farewellsLock.Lock()
+	farewells = append(farewells, say)
+	farewellsLock.Unlock()
+	stopsWatched.Do(func() {
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+		go func() {
+			<-stop
+			farewellsLock.Lock()
+			for _, say := range farewells {
+				say()
+			}
+			os.Exit(0)
+		}()
+	})
 }
 
 // homeInterface is the interface the home network is on, and its IPv4 addresses: the first that is up, takes
@@ -238,6 +289,18 @@ func homeInterface() (*net.Interface, []net.IP) {
 // starts and when its address changes.
 func respond(s fleetService) {
 	group := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+	var said struct {
+		sync.Mutex
+		conn      *net.UDPConn
+		addresses []net.IP
+	}
+	onStop(func() {
+		said.Lock()
+		defer said.Unlock()
+		if said.conn != nil {
+			said.conn.WriteToUDP(s.farewell(said.addresses), group)
+		}
+	})
 	for {
 		home, addresses := homeInterface()
 		if home == nil {
@@ -251,6 +314,9 @@ func respond(s fleetService) {
 			continue
 		}
 		log.Printf("telling the home network on %s where to find this machine", home.Name)
+		said.Lock()
+		said.conn, said.addresses = conn, addresses
+		said.Unlock()
 		for _, wait := range []time.Duration{0, time.Second, 2 * time.Second} {
 			time.Sleep(wait)
 			conn.WriteToUDP(s.announcement(addresses), group)
@@ -276,6 +342,9 @@ func respond(s fleetService) {
 				}
 			}
 		}
+		said.Lock()
+		said.conn = nil
+		said.Unlock()
 		conn.Close()
 	}
 }
