@@ -29,7 +29,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 function Stop-Helper {
     Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-    Get-Process fleetd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary } | Stop-Process -Force
+    # The helper, and one an update has just renamed (fleetd.old.exe) should it still be leaving.
+    Get-Process fleetd* -ErrorAction SilentlyContinue | Where-Object { $_.Path -like (Join-Path $program 'fleetd*.exe') } | Stop-Process -Force
     Start-Sleep -Milliseconds 500
 }
 
@@ -56,6 +57,8 @@ if ($LASTEXITCODE -ne 0) { Fail "the helper does not run on this PC ($architectu
 Stop-Helper
 New-Item -ItemType Directory -Force -Path $program, $state | Out-Null
 Copy-Item $source $binary -Force
+# What an update leaves (the helper it replaced) or, stopped halfway, may leave (the one it was putting in).
+Remove-Item (Join-Path $program 'fleetd.old.exe'), (Join-Path $program 'fleetd.new.exe') -Force -ErrorAction SilentlyContinue
 # The key's folder: the system and administrators only (by their SIDs, which every language of Windows shares).
 icacls $state /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail "could not keep $state to administrators." }

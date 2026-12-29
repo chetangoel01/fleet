@@ -555,6 +555,20 @@ final class Store {
         }
     }
 
+    /// Has a Linux machine's or Windows PC's helper update itself to `version` (helper/update.go), then asks it again until
+    /// it answers as that version. Nil once it does; else why not, in the helper's words where it gave them. The helper
+    /// fetches and checks the release before it answers, so the ask may take a minute on a slow line.
+    func updateHelper(_ mac: Mac, to version: String) async -> String? {
+        if let refused = await commandRefusal(mac.machine, "update/\(version)", key: key, timeout: 150) { return refused }
+        // It starts again a second after answering: in the same process on Linux, from its task on Windows.
+        for _ in 0..<15 {
+            try? await Task.sleep(for: .seconds(2))
+            await refresh(named: mac.id)
+            if macs.first(where: { $0.id == mac.id })?.status?.build == version { return nil }
+        }
+        return "\(mac.machine.name)'s helper took the update but has not answered as \(version) in half a minute."
+    }
+
     /// Locks a Mac's screen and sleeps its display, then asks it again.
     func lock(_ mac: Mac) async -> Bool {
         let worked = await command(mac.machine, "power/lock", key: key, timeout: 12)

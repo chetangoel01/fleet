@@ -14,7 +14,11 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-binary=/usr/local/bin/fleetd
+# The helper in a folder of its own, which its service may write to, so an update from a phone can put a new one in its
+# place (from 0.4.11); /usr/local/bin/fleetd leads there.
+program=/usr/local/lib/fleetd
+binary=$program/fleetd
+link=/usr/local/bin/fleetd
 unit=/etc/systemd/system/fleetd.service
 state=/var/lib/fleetd
 
@@ -35,8 +39,8 @@ firewall() {
 
 if [ "${1:-}" = --remove ]; then
     systemctl disable --now fleetd 2> /dev/null || true
-    rm -f "$unit" "$binary" /etc/avahi/services/fleet.service
-    rm -rf "$state"
+    rm -f "$unit" "$link" /etc/avahi/services/fleet.service
+    rm -rf "$state" "$program"
     firewall delete || true
     systemctl daemon-reload
     say "Fleet's helper is off this machine."
@@ -66,7 +70,11 @@ else
 fi
 chmod 0755 "$here/fleetd.new"
 "$here/fleetd.new" --version > /dev/null 2>&1 || { rm -f "$here/fleetd.new"; fail "the helper does not run on this machine ($(uname -m))"; }
+mkdir -p "$program"
+chmod 0755 "$program"
+rm -f "$binary.new"                                  # what an update that stopped halfway may have left
 mv -f "$here/fleetd.new" "$binary"
+ln -sfn "$binary" "$link"                            # in place of the helper itself, as installers before 0.4.11 put it
 
 mkdir -p "$state"
 chmod 0700 "$state"

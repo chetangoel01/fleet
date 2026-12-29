@@ -466,6 +466,10 @@ private struct Doing: View {
             if let offers = status.tailnet?.offers, !offers.isEmpty {
                 Fact(symbol: "point.3.connected.trianglepath.dotted", text: tailnetRole(offers), label: "Tailscale")
             }
+            // A helper that can update itself to this app's version, which its page does at a tap.
+            if let update = helperUpdate(status), let build = status.build {
+                Fact(symbol: "arrow.triangle.2.circlepath", text: "Helper \(build) · update to \(update)", label: "Fleet's helper")
+            }
         }
         .padding(.leading, 4)
     }

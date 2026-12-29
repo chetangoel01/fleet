@@ -110,11 +110,50 @@ jobs:
             sleep 5
           done
           curl -sf http://127.0.0.1:4790/status | python3 -c 'import json,sys; u=json.load(sys.stdin)["updates"]; assert u["state"] == "ok" and u["manager"] == "apt", u'
+      - name: Update from a phone, from a release of the checks' own
+        working-directory: helper
+        run: |
+          # Two helpers built with a key of the checks' own and a release server on this machine: 0.0.1 installed as a
+          # person would, and 0.0.2 in a release signed with that key. POST /update/0.0.2 with the helper's key puts
+          # 0.0.2 in place, under the service's read-only view of the disk, and the service goes on as it, the same
+          # process (exec). Nothing older, nothing unsigned and no release that is not there is taken.
+          public=$(go run ./releasesign throwaway "$RUNNER_TEMP/release-key")
+          flags() { echo "-s -w -X main.version=$1 -X main.releaseKey=$public -X main.releaseSource=http://127.0.0.1:8765/"; }
+          old=$RUNNER_TEMP/old/helper new=$RUNNER_TEMP/new/helper release=$RUNNER_TEMP/release/v0.0.2
+          mkdir -p "$old" "$new" "$release"
+          CGO_ENABLED=0 go build -trimpath -ldflags "$(flags 0.0.1)" -o "$old/fleetd" .
+          CGO_ENABLED=0 go build -trimpath -ldflags "$(flags 0.0.2)" -o "$new/fleetd-linux-amd64" .
+          gzip -9n "$new/fleetd-linux-amd64"
+          tar -czf "$release/Fleet-helper-linux.tar.gz" -C "$RUNNER_TEMP/new" helper
+          (cd "$release" && sha256sum Fleet-helper-linux.tar.gz > SHA256SUMS)
+          go run ./releasesign sign "$release/SHA256SUMS" < "$RUNNER_TEMP/release-key"
+          go run ./releasesign verify "$release/SHA256SUMS" "$public"
+          (cd "$RUNNER_TEMP/release" && python3 -m http.server 8765 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          cp install.sh fleetd.service "$old/"
+          sudo sh "$old/install.sh"
+          test "$(readlink /usr/local/bin/fleetd)" = /usr/local/lib/fleetd/fleetd
+          key=$(cat ../build/key)
+          status() { curl -sf http://127.0.0.1:4790/status | python3 -c "import json,sys; s=json.load(sys.stdin); print(s['build'], *s['commands'])"; }
+          post() { curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$1"; }
+          status | tee before.txt
+          grep -q '^0.0.1 .*update' before.txt
+          pid=$(systemctl show -p MainPID --value fleetd)
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/update/0.0.2)" = 404
+          test "$(post 0.0.3)" = 502 && cat answer.json && grep -q '404' answer.json
+          test "$(post 0.0.2)" = 200 && cat answer.json
+          for _ in $(seq 1 20); do sleep 1; status > after.txt 2> /dev/null && grep -q '^0.0.2 ' after.txt && break; done
+          cat after.txt
+          grep -q '^0.0.2 .*update' after.txt
+          test "$(systemctl show -p MainPID --value fleetd)" = "$pid"
+          test "$(/usr/local/lib/fleetd/fleetd --version)" = 0.0.2 && test "$(fleetd --version)" = 0.0.2
+          test ! -e /usr/local/lib/fleetd/fleetd.new
+          test "$(post 0.0.2)" = 502 && cat answer.json && grep -q 'not newer' answer.json
+          sudo journalctl -u fleetd --no-pager | tail -8
       - name: Remove
         run: |
           sudo sh build/helper/install.sh --remove
           ! systemctl is-active fleetd
-          test ! -e /usr/local/bin/fleetd && test ! -e /etc/systemd/system/fleetd.service && sudo test ! -e /var/lib/fleetd
+          test ! -e /usr/local/bin/fleetd && test ! -e /usr/local/lib/fleetd && test ! -e /etc/systemd/system/fleetd.service && sudo test ! -e /var/lib/fleetd
           test ! -e /etc/avahi/services/fleet.service
 
   windows:
@@ -217,6 +256,44 @@ jobs:
           }
           $updates | ConvertTo-Json
           if ($updates.state -ne 'ok' -or $updates.manager -ne 'Windows Update') { throw 'Windows Update was not read' }
+      - name: Update from a phone, from a release of the checks' own
+        shell: bash
+        working-directory: helper
+        env:
+          MSYS_NO_PATHCONV: "1"     # paths are given as D:/a/..., which Git's bash and Windows programs both read
+        run: |
+          # As on Linux: 0.0.1 put in by install.ps1, and 0.0.2 in a release signed with the checks' own key, served
+          # here. After POST /update/0.0.2 the startup task runs again, now 0.0.2 from the same fleetd.exe, which the
+          # firewall rules name.
+          tmp=$(cygpath -m "$RUNNER_TEMP")
+          public=$(go run ./releasesign throwaway "$tmp/release-key")
+          flags() { echo "-s -w -X main.version=$1 -X main.releaseKey=$public -X main.releaseSource=http://127.0.0.1:8765/"; }
+          old=$tmp/old new=$tmp/new release=$tmp/release/v0.0.2
+          mkdir -p "$old" "$new" "$release"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(flags 0.0.1)" -o "$old/fleetd-windows-amd64.exe" .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(flags 0.0.2)" -o "$new/fleetd-windows-amd64.exe" .
+          python -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); z.write(sys.argv[2], 'fleetd-windows-amd64.exe'); z.close()" \
+              "$release/Fleet-helper-windows.zip" "$new/fleetd-windows-amd64.exe"
+          (cd "$release" && sha256sum Fleet-helper-windows.zip > SHA256SUMS)
+          go run ./releasesign sign "$release/SHA256SUMS" < "$tmp/release-key"
+          (cd "$tmp/release" && python -m http.server 8765 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          cp install.ps1 "$old/"
+          powershell -ExecutionPolicy Bypass -File "$(cygpath -w "$old/install.ps1")" < /dev/null
+          key=$(cat ../build/key)
+          status() { curl -sf http://127.0.0.1:4790/status | python -c "import json,sys; s=json.load(sys.stdin); print(s['build'], *s['commands'])"; }
+          post() { curl -s -o answer.json -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" "http://127.0.0.1:4790/update/$1"; }
+          for _ in $(seq 1 20); do status > before.txt 2> /dev/null && break; sleep 1; done
+          cat before.txt
+          grep -q '^0.0.1 .*update' before.txt
+          test "$(post 0.0.3)" = 502 && cat answer.json && grep -q '404' answer.json
+          test "$(post 0.0.2)" = 200 && cat answer.json
+          for _ in $(seq 1 30); do sleep 1; status > after.txt 2> /dev/null && grep -q '^0.0.2 ' after.txt && break; done
+          cat after.txt
+          grep -q '^0.0.2 .*update' after.txt
+          test "$(powershell -NoProfile -Command "(Get-ScheduledTask -TaskName 'Fleet helper').State")" = Running
+          test "$("/c/Program Files/Fleet/fleetd.exe" --version)" = 0.0.2
+          test ! -e "/c/Program Files/Fleet/fleetd.new.exe"
+          test "$(post 0.0.2)" = 502 && cat answer.json && grep -q 'not newer' answer.json
       - name: Remove
         shell: pwsh
         run: |

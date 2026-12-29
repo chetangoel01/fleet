@@ -892,6 +892,85 @@ final class FleetPhoneUITests: XCTestCase {
         app.navigationBars["Install Fleet's Helper"].buttons["Cancel"].tap()
     }
 
+    /// Updating a helper from its page (helper/update.go): the real helper built as 0.4.0, which trusts a throwaway key and
+    /// takes releases from 127.0.0.1:4793 (iOSUITests/linux-helper.sh start DIR update, then TEST_RUNNER_FLEET_UPDATE=DIR).
+    /// Its card says an update is ready; its page's button asks first; a release without its signature is refused with the
+    /// helper's reason and nothing changes; with the signature back the helper starts again as this app's version, and
+    /// neither the card's line nor the button is offered any more.
+    func testHelperUpdate() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_UPDATE"] else { throw XCTSkip("FLEET_UPDATE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let key = try String(contentsOf: dir.appendingPathComponent("key"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let version = try String(contentsOf: dir.appendingPathComponent("version"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let signature = dir.appendingPathComponent("release/v\(version)/SHA256SUMS.sig")
+        let aside = dir.appendingPathComponent("SHA256SUMS.sig.aside")
+        try? FileManager.default.removeItem(at: aside)
+        try FileManager.default.moveItem(at: signature, to: aside)
+        defer { if !FileManager.default.fileExists(atPath: signature.path) { try? FileManager.default.moveItem(at: aside, to: signature) } }
+        // What the helper wrote: each update it refused, and the one it took.
+        let said = { (try? String(contentsOf: dir.appendingPathComponent("fleetd.log"), encoding: .utf8)) ?? "" }
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": true]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
+        app.launch()
+
+        // The scratch helper's key, in place of any kept from an earlier run.
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(key)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        let card = app.buttons["vps"]
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796")
+        let ready = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Helper 0.4.0 · update to \(version)")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 5), "the card must say an update is ready")
+        sleep(1)
+        keep("update on the card")
+
+        card.tap()
+        let update = app.buttons["install-helper"]
+        XCTAssertTrue(update.waitForExistence(timeout: 5))
+        XCTAssertEqual(update.label, "Update Fleet's Helper")
+        sleep(1)
+        keep("update on the page")
+
+        // Refused: the release has no signature. The helper's reason is shown, and it is still 0.4.0.
+        update.tap()
+        let yes = app.buttons["Update"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 5), "the update must be asked about first")
+        XCTAssertTrue(app.staticTexts["Update vps's helper to \(version)?"].exists)
+        keep("update asked")
+        yes.tap()
+        let refused = app.alerts["The helper was not updated"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 30))
+        XCTAssertTrue(refused.staticTexts.matching(NSPredicate(format: "label CONTAINS 'SHA256SUMS.sig'")).firstMatch.exists, "the helper's reason must be shown")
+        keep("update refused")
+        refused.buttons["OK"].tap()
+        XCTAssertTrue(said().contains("no update to \(version)"))
+        XCTAssertFalse(said().contains("updated from"))
+
+        // With its signature, the helper takes it and starts again as this app's version.
+        try FileManager.default.moveItem(at: aside, to: signature)
+        XCTAssertTrue(update.waitForExistence(timeout: 5))
+        update.tap()
+        XCTAssertTrue(yes.waitForExistence(timeout: 5))
+        yes.tap()
+        XCTAssertTrue(update.waitForNonExistence(timeout: 40), "the offer must go once the helper answers as \(version)")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "no refusal")
+        XCTAssertTrue(said().contains("updated from 0.4.0 to \(version)"))
+        sleep(1)
+        keep("updated")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertFalse(ready.exists, "the card's line must go")
+    }
+
     /// A Windows PC with helper/'s Windows build: its card and page from a scratch helper answering samples/windows-pc.json
     /// (iOSUITests/linux-helper.sh start DIR windows, then TEST_RUNNER_FLEET_WINDOWS=DIR), Restart alone, and for a PC that
     /// does not answer, the steps that put the helper on from the PC itself, with this iPhone's key to type.

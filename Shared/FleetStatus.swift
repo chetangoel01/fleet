@@ -383,6 +383,28 @@ func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
 func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [String: String] = [:], timeout: Double = 6) async -> Bool {
     guard let url = URL(string: path, relativeTo: machine.url) else { return false }
     if Samples.isSample(url) { return await Samples.shared.command(url) }
+    let answer = try? await helperSession(for: url).data(for: commandRequest(machine, url, key: key, headers: headers, timeout: timeout))
+    return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
+}
+
+/// Sends a helper a command whose refusal says why, as an update's does (`{"error": …}`): nil when the helper did it,
+/// else its reason, or what kept its answer away.
+func commandRefusal(_ machine: Machine, _ path: String, key: String? = nil, timeout: Double = 6) async -> String? {
+    guard let url = URL(string: path, relativeTo: machine.url) else { return "No address for \(machine.name)." }
+    if Samples.isSample(url) { return await Samples.shared.command(url) ? nil : "The sample computer did not take it." }
+    do {
+        let (data, response) = try await helperSession(for: url).data(for: commandRequest(machine, url, key: key, headers: [:], timeout: timeout))
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 200 { return nil }
+        struct Refusal: Decodable { var error: String }
+        if let refusal = try? JSONDecoder().decode(Refusal.self, from: data) { return refusal.error }
+        return code == 404 ? "\(machine.name)'s helper does not take it." : "\(machine.name)'s helper answered \(code)."
+    } catch {
+        return error.localizedDescription
+    }
+}
+
+private func commandRequest(_ machine: Machine, _ url: URL, key: String?, headers: [String: String], timeout: Double) -> URLRequest {
     let key = machine.key ?? key    // a helper paired over the home network takes its own key
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
@@ -390,8 +412,7 @@ func command(_ machine: Machine, _ path: String, key: String? = nil, headers: [S
     if let key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }     // every command but keep-awake needs it
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     request.timeoutInterval = timeout
-    let answer = try? await helperSession(for: url).data(for: request)
-    return (answer?.1 as? HTTPURLResponse)?.statusCode == 200
+    return request
 }
 
 // MARK: - Turning statuses into rows
