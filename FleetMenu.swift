@@ -343,11 +343,13 @@ struct Reach {
     /// Set while this Mac is off the tailnet: then a machine that does not answer is no sign of anything wrong with it.
     private(set) var cutOff: Tailnet.Here?
 
-    /// `answered`: whether another machine answered; `failed`: whether one did not.
+    /// `answered`: whether another machine answered; `failed`: whether one did not. With nothing failing there is nothing
+    /// to be cut off from: a new Mac with no Tailscale, alone or with computers found on its Wi‑Fi, was told in red to
+    /// install Tailscale, which Fleet on the home network does not need (seen on clean Macs, 2026-12-29).
     init(tailnet: Tailnet?, answered: Bool, failed: Bool) {
         self.tailnet = tailnet
-        guard let here = tailnet?.here else { return }
-        if here.off || (here.maybeOff && failed && !answered) { cutOff = here }
+        guard let here = tailnet?.here, failed else { return }
+        if here.off || (here.maybeOff && !answered) { cutOff = here }
     }
 
     init(tailnet: Tailnet?, fetched: [(Machine, Fetched)], pi: PiState?) {
