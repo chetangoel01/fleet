@@ -726,6 +726,92 @@ final class FleetPhoneUITests: XCTestCase {
         return false
     }
 
+    // MARK: A Linux machine (helper/)
+
+    /// A Linux machine's card, power button and page, from the real helper answering a saved VPS's status
+    /// (iOSUITests/linux-helper.sh start DIR, then TEST_RUNNER_FLEET_LINUX=DIR), and the offer to put the helper on a Linux
+    /// machine that does not answer. Restart goes to the scratch helper, whose restart only leaves DIR/restarted.
+    func testLinuxMachine() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX"] else { throw XCTSkip("FLEET_LINUX is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let key = try String(contentsOf: dir.appendingPathComponent("key"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let restarted = dir.appendingPathComponent("restarted")
+        try? FileManager.default.removeItem(at: restarted)
+        continueAfterFailure = false
+        // The scratch helper, and a Linux machine added from the tailnet's list that has no helper (nothing answers there).
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": true],
+                                                               ["name": "127.0.0.3", "alwaysOn": false, "title": "box", "system": "linux"]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
+        app.launch()
+
+        // The scratch helper's key, in place of any kept from an earlier run.
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(key)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        // Its card: the distribution where a Mac has its battery, and what it does for the tailnet.
+        let card = app.buttons["vps"]
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796")
+        XCTAssertTrue(app.staticTexts["Ubuntu 24.04.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Exit node and relay for the tailnet"].exists)
+        XCTAssertTrue(app.staticTexts["3 updates waiting · restart needed"].exists)
+        sleep(1)
+        keep("linux card")
+
+        // Restart alone: no Sleep, no Lock Screen.
+        let power = app.buttons["power vps"]
+        XCTAssertTrue(power.waitForExistence(timeout: 5), "the power button needs the key the helper holds")
+        power.tap()
+        // The power button itself reads "Restart" when that is all it does, so the dialog's button is the other one.
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND identifier != 'power vps'")).firstMatch
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Sleep"].exists)
+        XCTAssertFalse(app.buttons["Lock Screen"].exists)
+        keep("linux power")
+        restart.tap()
+        let until = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: restarted.path) && Date() < until { usleep(250_000) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: restarted.path), "the helper ran its restart a second after answering")
+        XCTAssertTrue(app.staticTexts["Restarting…"].waitForExistence(timeout: 5))
+        keep("linux restarting")
+
+        // Its page: what it is, its readings, and no offer of the helper, which has this iPhone's key and is this app's version.
+        card.tap()
+        XCTAssertTrue(app.staticTexts["Virtual machine"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 cores · 4 GB memory"].exists)
+        XCTAssertFalse(app.buttons["install-helper"].exists)
+        sleep(1)
+        keep("linux page")
+        let updates = app.staticTexts["Updates"]
+        for _ in 0..<4 where !updates.isHittable { app.swipeUp() }
+        XCTAssertTrue(updates.exists)
+        XCTAssertTrue(app.staticTexts["For the tailnet"].exists)
+        keep("linux page rows")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // A Linux machine whose helper does not answer is offered it.
+        let box = app.buttons["box"]
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !box.isHittable { app.swipeUp() }
+        box.tap()
+        let install = app.buttons["install-helper"]
+        XCTAssertTrue(install.waitForExistence(timeout: 15))
+        sleep(1)
+        keep("linux not answering")
+        install.tap()
+        XCTAssertTrue(app.navigationBars["Install Fleet's Helper"].waitForExistence(timeout: 5))
+        sleep(1)
+        keep("install sheet")
+        app.navigationBars["Install Fleet's Helper"].buttons["Cancel"].tap()
+    }
+
     private func add(_ name: String) {
         let field = app.textFields["Tailscale address or name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))

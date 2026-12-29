@@ -141,7 +141,8 @@ struct MacsEditor: View {
     }
 
     private func add(_ device: Status.TailnetDevice) {
-        withAnimation { store.saved.append(Saved(name: device.address, title: device.name)) }
+        // A Linux machine is one from the start: its card has the right picture, and its page offers to put the helper on it.
+        withAnimation { store.saved.append(Saved(name: device.address, title: device.name, system: device.os == "linux" ? "linux" : nil)) }
         Task { await store.refresh() }
     }
 
@@ -160,7 +161,7 @@ private struct TailnetRow: View {
     var body: some View {
         Button(action: add) {
             HStack(spacing: 12) {
-                Image(systemName: device.os == "macOS" ? "laptopcomputer" : "cpu")
+                Image(systemName: device.os == "macOS" ? "laptopcomputer" : "server.rack")
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .frame(width: 30)

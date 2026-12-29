@@ -300,9 +300,10 @@ struct Card: View {
                         // macOS waits for someone at the Mac to answer, whoever asked for the restart.
                         Text("Restart stopped by \(app)").font(.footnote).foregroundStyle(.orange)
                     } else if mac.status != nil, mac.saved.change?.stopped == true {
-                        Text("Restart stopped on the Mac").font(.footnote).foregroundStyle(.orange)
+                        Text("Restart stopped on \(mac.noun)").font(.footnote).foregroundStyle(.orange)
                     } else if let status = mac.status {
-                        PowerCaption(status: status)
+                        // A Linux machine with no battery says what it runs in the battery's place.
+                        if status.isMac || !summary(status).isEmpty { PowerCaption(status: status) } else { SystemCaption(status: status) }
                     }
                     if let status = mac.status {
                         // Not the drive under Free, whose figure is already orange with its share: it was said twice,
@@ -416,6 +417,15 @@ private struct Doing: View {
                 let speed = status.downloads?.paused == true ? "paused" : rate(downloads.reduce(0) { $0 + $1.bytesPerS })
                 Fact(symbol: "arrow.down.circle", text: "\(downloads.count) \(downloads.count == 1 ? "download" : "downloads") · \(speed)")
             }
+            // A Linux machine's updates while any wait, and what it does for the tailnet (the VPS: exit node and relay).
+            if let updates = status.updates, updates.state == "ok", let count = updates.count, count > 0 || updates.rebootRequired == true {
+                let waiting = count == 0 ? nil : count == 1 ? "1 update waiting" : "\(count) updates waiting"
+                Fact(symbol: "shippingbox", text: [waiting, updates.rebootRequired == true ? "restart needed" : nil].compactMap { $0 }.joined(separator: " · "),
+                     label: "Updates")
+            }
+            if let offers = status.tailnet?.offers, !offers.isEmpty {
+                Fact(symbol: "point.3.connected.trianglepath.dotted", text: tailnetRole(offers), label: "Tailscale")
+            }
         }
         .padding(.leading, 4)
     }
@@ -497,8 +507,11 @@ struct PowerButton: View {
     var body: some View {
         // Sleep unless the Mac is set never to sleep, which refuses it; Restart and Lock from a helper that can,
         // and Lock while the screen is not locked already.
-        let sleeps = mac.status?.awake.sleepDisabled != true, restarts = mac.status?.helper(atLeast: "0.3.5") == true
-        let locks = mac.status?.helper(atLeast: "0.3.7") == true && mac.status?.locked != true
+        // A Linux machine's helper says what it takes: Restart, where it can, and no Sleep or Lock.
+        let isMac = mac.status?.isMac != false
+        let sleeps = isMac && mac.status?.awake.sleepDisabled != true
+        let restarts = isMac ? mac.status?.helper(atLeast: "0.3.5") == true : mac.status?.offers("restart") == true
+        let locks = isMac && mac.status?.helper(atLeast: "0.3.7") == true && mac.status?.locked != true
         let choices = [locks ? "Lock Screen" : nil, sleeps ? "Sleep" : nil, restarts ? "Restart" : nil].compactMap { $0 }
         if store.commands(mac), !choices.isEmpty {
             Button { asking = true } label: {
@@ -517,6 +530,7 @@ struct PowerButton: View {
                 if restarts { Button("Restart") { run { await store.power(mac, restart: true) } } }
             } message: {
                 if sleeps { Text("Asleep, it stops answering until it is woken, which this iPhone cannot do.") }
+                if !isMac { Text("It stops answering while it starts again, usually for a minute or two.") }
             }
             .sensoryFeedback(trigger: outcome) { _, worked in worked.map { $0 ? .success : .error } }
             .accessibilityLabel(choices.joined(separator: ", "))
@@ -584,6 +598,35 @@ struct PowerCaption: View {
             .monospacedDigit()
         }
     }
+}
+
+/// What a Linux machine runs, where a Mac's card has its battery: "Ubuntu 24.04.1", a symbol of a server before it.
+struct SystemCaption: View {
+    var status: Status
+
+    var body: some View {
+        if let os = status.hardware?.os {
+            Label(shortSystem(os), systemImage: "server.rack")
+                .labelStyle(.titleAndIcon)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// A distribution's name short enough for a card: "Ubuntu 24.04.1 LTS" as "Ubuntu 24.04.1", "Debian GNU/Linux 12
+/// (bookworm)" as "Debian 12".
+func shortSystem(_ name: String) -> String {
+    var short = name.replacing(/\s\(.*\)$/, with: "").replacing(" GNU/Linux", with: "")
+    if short.hasSuffix(" LTS") { short.removeLast(4) }
+    return short
+}
+
+/// What a machine does for the rest of the tailnet, in words: "Exit node and relay for the tailnet".
+func tailnetRole(_ offers: [String]) -> String {
+    let words = offers.count > 1 ? offers.dropLast().joined(separator: ", ") + " and " + offers.last! : offers.first ?? ""
+    return words.prefix(1).uppercased() + words.dropFirst() + " for the tailnet"
 }
 
 /// A running container that opens in a browser, or `nil`: 6881 is the torrent port, which no browser can open.

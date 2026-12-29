@@ -168,11 +168,11 @@ nonisolated final class SSHConnection: @unchecked Sendable {
 
 extension SSHConnection {
     /// Runs `command` on the Mac, as `ssh mac command` does, and returns what it printed; what it printed as errors is left
-    /// out. Given up on after five seconds.
-    func run(_ command: String) async throws -> String {
+    /// out. Given up on after five seconds, or `seconds`.
+    func run(_ command: String, within seconds: Int64 = 5) async throws -> String {
         let printed = Printed()
         let channel = try await session { RunHandler(printed: printed) }
-        _ = channel.eventLoop.scheduleTask(in: .seconds(5)) { channel.close(promise: nil) }
+        _ = channel.eventLoop.scheduleTask(in: .seconds(seconds)) { channel.close(promise: nil) }
         try await channel.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
         try? await channel.closeFuture.get()
         return printed.text

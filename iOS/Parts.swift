@@ -72,16 +72,19 @@ struct Picture: View {
     private var image: UIImage? { loaded ?? mac.picture.flatMap { Self.kept[$0] } }
 
     var body: some View {
-        // Asked through helperSession, as the Mac's status is, so it comes across Fleet's own Tailscale too.
+        // Asked through helperSession, as the Mac's status is, so it comes across Fleet's own Tailscale too. A Linux machine
+        // has Fleet's own drawing: a Pi's board, or a rack server (iOS/icon/server.svg), and nothing to ask for.
         Group {
-            if let image {
+            if !mac.isMac {
+                Image(mac.isPi ? "RaspberryPi" : "Server").resizable().interpolation(.high).scaledToFit()
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
             }
         }
         .task(id: "\(mac.picture?.absoluteString ?? "")#\(attempt)") {
-            guard image == nil, let url = mac.picture,
+            guard mac.isMac, image == nil, let url = mac.picture,
                   let (data, response) = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 6)),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             loaded = UIImage(data: data)

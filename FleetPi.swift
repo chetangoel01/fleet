@@ -7,6 +7,8 @@ import SwiftUI
 /// The Pi's picture: the iPhone app's drawing of a Raspberry Pi 4 board from above (iOS/icon/raspberry-pi.svg), carried
 /// as a PNG in the app's resources. No logo. Grey and faint while the Pi does not answer.
 let piImage: NSImage? = Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("raspberry-pi@3x.png")) }
+/// A Linux machine's picture, the iPhone app's drawing of a rack server (iOS/icon/server.svg), carried the same way.
+let serverImage: NSImage? = Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("server@3x.png")) }
 
 struct PiPicture: View {
     var width: CGFloat

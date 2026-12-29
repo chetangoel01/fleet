@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 72" width="1000" height="720">
+<!-- Fleet's picture of a Linux machine that is no Raspberry Pi: an original drawing of a 2U rack server, seen from the
+     front and a little above, in the spirit of the Mac pictures macOS draws and of raspberry-pi.svg. No logo or lettering. -->
+<defs>
+  <linearGradient id="lid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6f7f9"/><stop offset="1" stop-color="#d4d8de"/></linearGradient>
+  <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9ebef"/><stop offset="0.5" stop-color="#cdd1d7"/><stop offset="1" stop-color="#b3b8bf"/></linearGradient>
+  <linearGradient id="ear" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#c3c8ce"/><stop offset="1" stop-color="#e6e8ec"/></linearGradient>
+  <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3d43"/><stop offset="1" stop-color="#1e2024"/></linearGradient>
+  <linearGradient id="bay" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#55595f"/><stop offset="1" stop-color="#3a3d42"/></linearGradient>
+  <linearGradient id="latch" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9aa0a8"/><stop offset="1" stop-color="#d8dce1"/></linearGradient>
+  <radialGradient id="button" cx="0.4" cy="0.35" r="0.7"><stop offset="0" stop-color="#f2f4f6"/><stop offset="1" stop-color="#a7adb5"/></radialGradient>
+  <pattern id="vents" x="0" y="0" width="1.6" height="1.6" patternUnits="userSpaceOnUse">
+    <circle cx="0.8" cy="0.8" r="0.42" fill="#0e0f11"/>
+  </pattern>
+  <filter id="shadow" x="-10%" y="-20%" width="120%" height="150%">
+    <feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#000" flood-opacity="0.28"/>
+  </filter>
+  <filter id="glow" x="-200%" y="-200%" width="500%" height="500%">
+    <feGaussianBlur stdDeviation="0.35"/>
+  </filter>
+</defs>
+
+<g filter="url(#shadow)">
+  <!-- the lid, seen from a little above -->
+  <path d="M12.5 19 H87.5 L91 25 H9 Z" fill="url(#lid)"/>
+  <!-- the front -->
+  <rect x="9" y="25" width="82" height="27" rx="1.2" fill="url(#face)"/>
+</g>
+<path d="M12.5 19 H87.5" stroke="#ffffff" stroke-opacity="0.9" stroke-width="0.3"/>
+<path d="M9.2 25.15 H90.8" stroke="#ffffff" stroke-opacity="0.7" stroke-width="0.3"/>
+<g stroke="#9aa1a9" stroke-opacity="0.5" stroke-width="0.25" fill="none">
+  <path d="M30 19.3 L29 24.8"/><path d="M50 19.3 V24.8"/><path d="M70 19.3 L71 24.8"/>
+</g>
+
+<!-- rack ears with their screws -->
+<rect x="9" y="25" width="5.2" height="27" rx="1.1" fill="url(#ear)"/>
+<rect x="85.8" y="25" width="5.2" height="27" rx="1.1" fill="url(#ear)"/>
+<g fill="#8d939b"><circle cx="11.6" cy="29" r="0.85"/><circle cx="11.6" cy="48" r="0.85"/><circle cx="88.4" cy="29" r="0.85"/><circle cx="88.4" cy="48" r="0.85"/></g>
+<g fill="#c9cdd3"><circle cx="11.45" cy="28.85" r="0.4"/><circle cx="11.45" cy="47.85" r="0.4"/><circle cx="88.25" cy="28.85" r="0.4"/><circle cx="88.25" cy="47.85" r="0.4"/></g>
+
+<!-- the bezel -->
+<rect x="15.2" y="27" width="69.6" height="23" rx="1" fill="url(#bezel)"/>
+<rect x="15.35" y="27.15" width="69.3" height="22.7" rx="0.9" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="0.3"/>
+
+<!-- eight drive bays, two rows of four, each with its latch and light -->
+<g>
+  <g id="drive">
+    <rect x="17" y="28.6" width="11.2" height="9.4" rx="0.5" fill="url(#bay)"/>
+    <rect x="17.6" y="29.2" width="10" height="2" rx="0.3" fill="url(#latch)"/>
+    <rect x="17.8" y="32.4" width="7.6" height="4.6" fill="url(#vents)" opacity="0.85"/>
+    <circle cx="26.6" cy="36.4" r="0.45" fill="#46e07c"/>
+  </g>
+  <use href="#drive" x="12"/><use href="#drive" x="24"/><use href="#drive" x="36"/>
+  <use href="#drive" y="10.4"/><use href="#drive" x="12" y="10.4"/><use href="#drive" x="24" y="10.4"/><use href="#drive" x="36" y="10.4"/>
+</g>
+
+<!-- the control panel: vents, the power button and two status lights -->
+<rect x="66.2" y="28.6" width="16.8" height="19.8" rx="0.6" fill="#16171a"/>
+<rect x="67.2" y="29.6" width="14.8" height="10.2" fill="url(#vents)" opacity="0.9"/>
+<circle cx="71.2" cy="44.1" r="2.3" fill="url(#button)"/>
+<circle cx="71.2" cy="44.1" r="2.3" fill="none" stroke="#46e07c" stroke-width="0.35" opacity="0.9"/>
+<circle cx="71.2" cy="44.1" r="2.4" fill="none" stroke="#46e07c" stroke-width="0.5" opacity="0.5" filter="url(#glow)"/>
+<path d="M71.2 42.9 V44.1 M70.3 43.3 A1.2 1.2 0 1 0 72.1 43.3" fill="none" stroke="#6b7179" stroke-width="0.3" stroke-linecap="round"/>
+<circle cx="76.4" cy="44.1" r="0.55" fill="#46e07c"/>
+<circle cx="79.2" cy="44.1" r="0.55" fill="#4aa3ff"/>
+<circle cx="76.4" cy="44.1" r="0.8" fill="#46e07c" opacity="0.45" filter="url(#glow)"/>
+<circle cx="79.2" cy="44.1" r="0.8" fill="#4aa3ff" opacity="0.45" filter="url(#glow)"/>
+
+<!-- the lower edge's shine -->
+<path d="M10 51.85 H90" stroke="#ffffff" stroke-opacity="0.35" stroke-width="0.25"/>
+</svg>

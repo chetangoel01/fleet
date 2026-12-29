@@ -1,0 +1,23 @@
+# Fleet's helper on a Linux machine: how it is doing, for Fleet's apps, on its Tailscale address at port 4791.
+# helper/install.sh puts this in /etc/systemd/system/fleetd.service.
+[Unit]
+Description=Fleet's helper (how this machine is doing, for Fleet's apps)
+Documentation=https://github.com/chetangoel01/fleet#linux-machines
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/fleetd
+Restart=always
+RestartSec=5
+# The key its commands must carry, in /var/lib/fleetd/key, readable by root alone.
+StateDirectory=fleetd
+StateDirectoryMode=0700
+# It reads, and runs systemctl, the package manager's dry run and tailscale: nothing it does writes to the disk.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

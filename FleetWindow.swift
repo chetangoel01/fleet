@@ -149,7 +149,11 @@ struct MacPicture: View {
     var body: some View {
         let known = Image(nsImage: picture(mac.shown?.hardware)).resizable()
         Group {
-            if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
+            if !mac.machine.isMac {
+                // Fleet's own drawing, the iPhone app's: a Pi's board, or a rack server (iOS/icon/server.svg).
+                let drawn = mac.shown?.hardware?.model?.hasPrefix("Raspberry Pi") == true ? piImage : serverImage
+                if let drawn { Image(nsImage: drawn).resizable().interpolation(.high).scaledToFit() } else { Image(systemName: "server.rack").resizable().scaledToFit().padding(size * 0.2) }
+            } else if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
                 AsyncImage(url: url) { image in image.resizable().interpolation(.high) } placeholder: { known }
             } else {
                 known
@@ -564,7 +568,7 @@ struct MacPage: View {
             }
         } else {
             ContentUnavailableView {
-                Label(mac.machine.name, systemImage: "desktopcomputer")
+                Label(mac.machine.name, systemImage: mac.machine.isMac ? "desktopcomputer" : "server.rack")
             } description: {
                 Text(mac.failure == nil ? "" : mac.why.sentence(mac.machine.name, "helper"))
             } actions: {
@@ -591,6 +595,10 @@ struct MacPage: View {
     /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known. A model this Mac's
     /// macOS has no name for is at least a MacBook when it has a battery, not a bare "Mac17,13".
     private func about(_ hardware: Status.Hardware?, battery: Bool, up: String?) -> String {
+        // A Linux machine: "Virtual machine · Ubuntu 24.04.1 LTS · 2 cores · up 7 days".
+        if !mac.machine.isMac {
+            return [hardware?.model, hardware?.os, hardware?.cores.map { "\($0) cores" }, up.map { "up \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        }
         let model = hardware?.model.map { code in deviceType(hardware)?.localizedDescription.map { "\($0) (\(code))" } ?? (battery ? "MacBook (\(code))" : code) }
         return [model, hardware?.os.map { "macOS \($0)" }, up.map { "up \($0)" }, mac.machine.ssh == nil ? "This Mac" : nil]
             .compactMap { $0 }.joined(separator: " · ")

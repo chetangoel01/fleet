@@ -37,13 +37,25 @@ var machines: [Machine] = {
     // Either of this Mac's names will do: macOS can add " (2)" to the computer name by itself, as it did on m1-server.
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
     let addresses = launchAddresses
-    return ["m1-server", "mini", "m5-macbook"].map { name in
+    let macs = ["m1-server", "mini", "m5-macbook"].map { name in
         here.contains(name)
             ? Machine(name: name, url: URL(string: "http://127.0.0.1:4790/status")!, server: name == "m1-server")
             : Machine(name: name, url: URL(string: "http://\(addresses[name] ?? name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
                       sleeps: name != "m1-server", server: name == "m1-server")
     }
+    // After the Macs, the Linux machines whose helper has answered this Mac before (`Fleet.discover` finds them).
+    let linux = (UserDefaults.standard.stringArray(forKey: linuxKey) ?? []).filter { name in name != piName && !macs.contains { $0.name == name } }
+    return macs + linux.map { linuxMachine($0, address: addresses[$0]) }
 }()
+
+/// Where the names of the Linux machines with Fleet's helper are kept, once one has answered this Mac.
+let linuxKey = "linuxMachines"
+
+/// A Linux machine with Fleet's helper (helper/), asked at its Tailscale address on port 4791, where the helper answers by
+/// itself, and reached over ssh by its name on the tailnet. Always on, as a server is: not answering is worth a warning.
+func linuxMachine(_ name: String, address: String?) -> Machine {
+    Machine(name: name, url: URL(string: "http://\(address ?? name):4791/status")!, ssh: name, server: true, system: "linux")
+}
 
 /// What this Mac's Tailscale said when the app started, and each device's address in it, for the Macs and the Pi alike.
 let launchTailnet = readTailnet(saved: savedTailnet)
@@ -122,6 +134,7 @@ nonisolated struct Tailnet: Sendable {
         var expired: Bool       // its key expired: it must sign in again
         var lastSeen: Date?     // while offline, when Tailscale's servers last heard from it
         var address: String?    // its Tailscale IPv4 address
+        var os: String? = nil   // "macOS", "linux", "windows", "iOS": which may run a helper
     }
 
     var here: Here
@@ -198,7 +211,7 @@ nonisolated func parseTailnet(_ data: Data) -> Tailnet? {
     for peer in ((root["Peer"] as? [String: [String: Any]]) ?? [:]).values {
         let found = Tailnet.Peer(online: peer["Online"] as? Bool == true, expired: peer["Expired"] as? Bool == true,
                                  lastSeen: (peer["LastSeen"] as? String).flatMap(tailscaleTime),
-                                 address: (peer["TailscaleIPs"] as? [String])?.first { $0.contains(".") })
+                                 address: (peer["TailscaleIPs"] as? [String])?.first { $0.contains(".") }, os: peer["OS"] as? String)
         let dns = (peer["DNSName"] as? String)?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let label = dns?.split(separator: ".").first.map(String.init)
         let host = (peer["HostName"] as? String).flatMap { $0 == "localhost" ? nil : $0.lowercased() }
@@ -403,7 +416,7 @@ let keyCommand: String = {
           mkdir -p "${f:h}" && (umask 077; head -c 32 /dev/urandom | xxd -p -c 64 > "$f") || exit 1
         fi
         chmod 600 "$f"; missed=()
-        for mac in \#(machines.compactMap(\.ssh).joined(separator: " ")); do
+        for mac in \#(machines.filter(\.isMac).compactMap(\.ssh).joined(separator: " ")); do
           ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes $mac \#(quoted(save)) < "$f" || missed+=($mac)
         done
         (( $#missed == 0 )) || { print "The key was copied, but not saved on ${(j:, :)missed}. Choose Copy iPhone Key again on this Mac once it answers."; exit 1 }
@@ -425,7 +438,7 @@ let syncPrompt = """
 /// A command for a Terminal window, run on `machine` through a login shell so Homebrew's and
 /// Docker's tools are found. The window always opens on this Mac, so its first line says where the command runs.
 func onMac(_ machine: Machine, _ command: String) -> String {
-    let shell = "zsh -lic '\(command)'"
+    let shell = machine.isMac ? "zsh -lic '\(command)'" : "sh -lc '\(command)'"     // a Linux machine may have no zsh
     guard let ssh = machine.ssh else { return "print 'On this Mac (\(machine.name))'\n\(shell)" }
     return "print 'On \(machine.name), over ssh from this Mac'\nssh -t \(ssh) \"\(shell)\""
 }
@@ -433,7 +446,7 @@ func onMac(_ machine: Machine, _ command: String) -> String {
 /// The same for a command the app runs by itself (`Action.run`): nothing to read a first line, and
 /// ssh may not ask for anything, since there is nobody to answer.
 func quietly(_ machine: Machine, _ command: String) -> String {
-    let shell = "zsh -lic '\(command)'"
+    let shell = machine.isMac ? "zsh -lic '\(command)'" : "sh -lc '\(command)'"
     guard let ssh = machine.ssh else { return shell }
     // Without the port forwards of an interactive session, whose warnings would land in the failure alert.
     return "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ClearAllForwardings=yes \(ssh) \"\(shell)\""
@@ -445,7 +458,9 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     let kept = status.awake.fleet, backup = status.timeMachine
 
     if let ssh = machine.ssh {
-        groups.quick.append(Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)))
+        if machine.isMac {
+            groups.quick.append(Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)))
+        }
         groups.quick.append(Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)")))
     }
     if let kept {
@@ -471,12 +486,18 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     for stopped in status.containers.items ?? [] where stopped.state != "running" {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))
     }
-    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine)))))
+    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine), linux: !machine.isMac))))
     groups.actions.append(Row(title: "Free Up Memory…", action: .claude(prompt: memoryPrompt(place(machine)))))
     if let outdated = status.brew.outdated, outdated > 0 {
         groups.actions.append(Row(title: "Upgrade \(outdated) Brew Package\(outdated == 1 ? "" : "s")",
                                   note: status.brew.names?.joined(separator: ", "),
                                   action: .terminal(command: onMac(machine, "brew update && brew upgrade"))))
+    }
+    // A Linux machine's updates, in a Terminal window, where sudo asks for the password and the package manager asks to go on.
+    if let updates = status.updates, let count = updates.count, count > 0,
+       let upgrade = ["apt": "sudo apt-get update && sudo apt-get upgrade", "dnf": "sudo dnf upgrade"][updates.manager ?? ""] {
+        groups.actions.append(Row(title: "Upgrade \(count) Package\(count == 1 ? "" : "s")", note: updates.names?.joined(separator: ", "),
+                                  action: .terminal(command: onMac(machine, upgrade))))
     }
     return groups
 }
@@ -531,7 +552,7 @@ func links() -> [String: [String: String]] {
 /// own tools, so `ifconfig` is asked over ssh: once, and again when the Mac's connection changes.
 @MainActor var learning: Set<String> = []
 @MainActor func learnLink(of machine: Machine, from status: Status) {
-    guard let ssh = machine.ssh, let network = status.network, let interface = network.interface,
+    guard machine.isMac, let ssh = machine.ssh, let network = status.network, let interface = network.interface,
           let address = network.address, let subnet = network.subnet,
           interface.allSatisfy({ $0.isLetter || $0.isNumber }), !learning.contains(machine.name) else { return }
     let known = links()[machine.name]
@@ -588,6 +609,12 @@ func reachRows(_ machine: Machine, why: Silence) -> [Row] {
                     action: .terminal(command: "print 'On \(machine.name), over its own network (ssh \(lan))'\nssh -t \(lan) '\(tailscaleUp)'"))]
     default:
         break
+    }
+    guard machine.isMac else {
+        // A Linux machine's helper is a systemd service: started again as root, so in a Terminal window where sudo can ask.
+        return [Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)"))] + (why != .serviceDown ? [] : [
+            Row(title: "Restart Helper", symbol: "arrow.clockwise",
+                action: .terminal(command: "print 'On \(machine.name), over ssh from this Mac'\nssh -t \(ssh) 'sudo systemctl restart fleetd && echo restarted'"))])
     }
     var rows = [Row(title: "Share Screen", symbol: "rectangle.on.rectangle", action: .open(URL(string: "vnc://\(machine.address ?? ssh)")!)),
                 Row(title: "Open Terminal", action: .terminal(command: "ssh \(ssh)"))]
@@ -1115,10 +1142,23 @@ final class Fleet {
     @ObservationIgnored private var asked = [Int](repeating: 0, count: machines.count)      // how many times each has been asked
     @ObservationIgnored private var piAsked = 0
     @ObservationIgnored private var tailnetAsked = 0
+    @ObservationIgnored var probed: Set<String> = []        // the addresses `discover` has asked, once each while Fleet runs
     @ObservationIgnored var changed: () -> Void = {}     // the menu redraws itself here; the window observes
 
     /// What this Mac's Tailscale says of the machines that do not answer, and whether this Mac is off the tailnet.
     var reach: Reach { Reach(tailnet: tailnet, fetched: Array(zip(machines, answers)), pi: watcher) }
+
+    /// Puts a machine on the list, after the others, with the answer that found it, and keeps the Linux machines' names
+    /// for the next start. Every list that follows `machines` grows with it, in the same turn.
+    func adopt(_ machine: Machine, answer: Status) {
+        machines.append(machine)
+        answers.append(.status(answer))
+        seen.append(Seen(status: answer, at: Date()))
+        asked.append(0)
+        UserDefaults.standard.set(machines.filter { !$0.isMac }.map(\.name), forKey: linuxKey)
+        answeredAt = Date()
+        changed()
+    }
 
     /// The Raspberry Pi with what this Mac's Tailscale says of it.
     var pi: PiState? {
@@ -1148,6 +1188,7 @@ final class Fleet {
                 guard tailnetAsked == ask else { return }
                 tailnet = read
                 if readdress(from: read.addresses) { refresh() }
+                discover(read)
                 changed()
             }
         }
@@ -1183,6 +1224,25 @@ final class Fleet {
             }
         }
         changed()
+    }
+}
+
+extension Fleet {
+    /// Finds the Linux machines on the tailnet that run Fleet's helper (helper/) and are not on the list yet: each is asked
+    /// once while Fleet runs, at its Tailscale address, and one that answers as a Linux machine's helper joins the list
+    /// after the Macs, under the name its helper gives (its name on the tailnet), and is kept for the next start. Tailscale
+    /// lists a machine under two names where its own differs from its tailnet name, so it is asked by its address, once.
+    func discover(_ read: Tailnet) {
+        for peer in read.peers.values where peer.os == "linux" && peer.online {
+            guard let address = peer.address, read.peers[piName]?.address != address, !probed.contains(address),
+                  !machines.contains(where: { $0.url.host == address }) else { continue }
+            probed.insert(address)
+            Task {
+                guard case .status(let status) = await fetch(linuxMachine(address, address: address)), status.system == "linux",
+                      !machines.contains(where: { $0.url.host == address || $0.name == status.host }) else { return }
+                adopt(linuxMachine(status.host, address: address), answer: status)
+            }
+        }
     }
 }
 
