@@ -117,6 +117,10 @@ if (( notarize )); then
     xcrun notarytool submit $dmg --keychain-profile $profile --wait
     xcrun stapler staple $dmg
 fi
+# The same image under a name that never changes, for the site's Download for Mac
+# (releases/latest/download/Fleet.dmg). The cask and the release checks keep using the versioned one.
+latest_dmg=$PWD/$out/Fleet.dmg
+cp $dmg $latest_dmg
 
 print "==> Packing the helpers for Linux and Windows"
 # What a Linux machine's or Windows PC's owner downloads from the release: the helper with its installer (helper/).
@@ -132,7 +136,7 @@ print "==> Checksums"
 # (releaseKey in helper/update.go): a helper takes an update only from a release with both, and checks them first. The
 # private half goes from the keychain into the signing through a pipe, and nowhere else.
 sums=$PWD/$out/SHA256SUMS
-(cd $out && shasum -a 256 ${dmg:t} ${helpers[1]:t} ${helpers[2]:t} > SHA256SUMS)
+(cd $out && shasum -a 256 ${dmg:t} ${latest_dmg:t} ${helpers[1]:t} ${helpers[2]:t} > SHA256SUMS)
 if (( publish )); then
     path=(/opt/homebrew/bin /usr/local/go/bin $path)
     release_key=$(sed -n 's/^[[:space:]]*releaseKey[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' helper/update.go)
@@ -150,7 +154,7 @@ if (( publish )); then
     print "==> Publishing $tag"
     git tag $tag
     git push --atomic origin HEAD:main $tag
-    gh release create $tag $dmg $helpers $sums $sums.sig --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
+    gh release create $tag $dmg $latest_dmg $helpers $sums $sums.sig --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
 
     print "==> Updating the Homebrew tap"
     tap=$out/homebrew-tap
