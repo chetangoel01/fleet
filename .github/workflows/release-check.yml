@@ -5,11 +5,11 @@
 # here: the helper and the app are the release's own. Nothing restarts the machine.
 name: Release check
 
+# A check of what is published, not of a change: it runs when a release is, and by hand (Actions > Release check > Run
+# workflow) for any tag.
 on:
   release:
     types: [published]
-  pull_request:
-    paths: [".github/workflows/release-check.yml"]
   workflow_dispatch:
     inputs:
       tag:
