@@ -22,16 +22,17 @@ final class FleetPhoneUITests: XCTestCase {
         // An empty list of Macs for this run only (the argument domain is never saved), so it starts on the empty screen.
         app.launchArguments = ["-macs", "<5b5d>"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["No Macs"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
         keep("empty")
 
-        app.buttons["Add a Mac"].tap()
+        app.buttons["Add by Tailscale Address"].tap()
         // fleet-test-nowhere is no Mac at all: marked always on, it has to be reported as not answering.
         let server = ProcessInfo.processInfo.environment["FLEET_TAILNET"].map { "m1-server.\($0)" } ?? "m1-server"
         for name in [server, "m5-macbook", "mini", "fleet-test-nowhere"] { add(name) }
         for name in [server, "fleet-test-nowhere"] {
             // A tap on the row's name does nothing; the switch is at its right end.
             let always = app.switches[name]
+            for _ in 0..<4 where !always.isHittable { app.swipeDown() }
             always.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
             XCTAssertEqual(always.value as? String, "1")
         }
@@ -426,6 +427,49 @@ final class FleetPhoneUITests: XCTestCase {
     /// Setting up with the Mac's helper, against a scratch helper on 127.0.0.1:4796 that names the stand-in sshd's host key
     /// and its authorized_keys and answers "Allow this iPhone?" itself (`--allow-answer yes`), with a scratch key:
     /// no password typed for Terminal, no question about the Mac's identity, and the password asked by Screen alone.
+    /// Pairing over the home network, with the scratch helper of `iOSUITests/remote-test-servers.sh start DIR FLEETD`
+    /// (TEST_RUNNER_FLEET_REMOTE=DIR) answering as on the home network at 127.0.0.1:4798, which the app is given in place of
+    /// Bonjour: the first screen lists it; the six digits shown are the ones the helper asked with; once it says Allow, its
+    /// card takes commands with the key this iPhone made for it; deleted here, the helper forgets this iPhone.
+    func testWiFiPairing() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_REMOTE"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-mac"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the computer on this Wi‑Fi")
+        keep("first run")
+        row.tap()
+        let digits = app.staticTexts["pair-digits"]
+        XCTAssertTrue(digits.waitForExistence(timeout: 10), "the pairing must reach the scratch helper on 127.0.0.1:4798")
+        keep("six digits")
+        let shown = digits.label
+        let log = try String(contentsOf: dir.appendingPathComponent("helper.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("(\(shown.prefix(3)) \(shown.suffix(3)))"), "the helper must ask with the digits this iPhone shows, \(shown)")
+        XCTAssertTrue(app.staticTexts["pair-added"].waitForExistence(timeout: 15))
+        keep("added")
+
+        // Its card, with the power button that only a helper taking this iPhone's key gives.
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the paired helper must answer with the key made for it")
+        let name = String(power.identifier.dropFirst("power ".count))
+        keep("card")
+        XCTAssertEqual(phones(), 1)
+
+        // Deleted in the sheet, it is told to forget this iPhone.
+        app.buttons["Macs"].tap()
+        let entry = app.switches[name]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.swipeLeft()
+        app.buttons["Delete"].tap()
+        for _ in 0..<10 where phones() > 0 { sleep(1) }
+        XCTAssertEqual(phones(), 0, "the helper must forget an iPhone that deleted it")
+        keep("deleted")
+    }
+
     func testRemoteSetup() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let stand = environment["FLEET_REMOTE"], let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
@@ -732,6 +776,41 @@ final class FleetPhoneUITests: XCTestCase {
     /// A Linux machine's card, power button and page, from the real helper answering a saved VPS's status
     /// (iOSUITests/linux-helper.sh start DIR, then TEST_RUNNER_FLEET_LINUX=DIR), and the offer to put the helper on a Linux
     /// machine that does not answer. Restart goes to the scratch helper, whose restart only leaves DIR/restarted.
+    /// Pairing with a Linux machine on the home network, against the real Go helper of `iOSUITests/linux-helper.sh start DIR
+    /// pair` (TEST_RUNNER_FLEET_LINUX_PAIR=DIR) at 127.0.0.1:4799, given in place of Bonjour: with nobody at its terminal
+    /// the phone shows what to run there; once someone runs it (DIR/pair-now has the driver do it, answering y), the
+    /// terminal asks with the digits the phone shows, and the machine's card takes this iPhone's own key.
+    func testLinuxPairing() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX_PAIR"] else { throw XCTSkip("FLEET_LINUX_PAIR is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4799", "-nearbyKind", "linux", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-linux"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the Linux machine")
+        row.tap()
+        let command = app.staticTexts["pair-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 10), "with nobody at its terminal, the phone must say what to run there")
+        XCTAssertEqual(command.label, "sudo fleetd --pair")
+        keep("run this")
+
+        try "".write(to: dir.appendingPathComponent("pair-now"), atomically: true, encoding: .utf8)
+        let digits = app.staticTexts["pair-digits"]
+        XCTAssertTrue(digits.waitForExistence(timeout: 20), "the phone must go on by itself once `fleetd --pair` runs")
+        let shown = digits.label
+        keep("six digits, linux")
+        XCTAssertTrue(app.staticTexts["pair-added"].waitForExistence(timeout: 20))
+        let asked = (try? String(contentsOf: dir.appendingPathComponent("pair.log"), encoding: .utf8)) ?? ""
+        XCTAssertTrue(asked.contains("    \(shown.prefix(3)) \(shown.suffix(3))"), "the terminal must ask with the digits the phone shows, \(shown):\n\(asked)")
+
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the paired helper must answer with the key made for it")
+        keep("linux card, paired")
+        XCTAssertEqual(phones(), 1)
+    }
+
     func testLinuxMachine() throws {
         guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX"] else { throw XCTSkip("FLEET_LINUX is not set") }
         let dir = URL(fileURLWithPath: stand)
@@ -884,12 +963,19 @@ final class FleetPhoneUITests: XCTestCase {
     }
 
     private func add(_ name: String) {
-        let field = app.textFields["Tailscale address or name"]
+        // By its identifier: its placeholder changes once a Mac added lists the tailnet.
+        let field = app.textFields["address"]
+        // Below the Macs added, the Wi‑Fi's list and the tailnet's: the list draws it only once scrolled to.
+        for _ in 0..<6 where !field.waitForExistence(timeout: 1) { app.swipeUp() }
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(name)
         app.buttons["Add"].tap()
-        XCTAssertTrue(app.switches[name].waitForExistence(timeout: 5))
+        // Its row is at the top, which the list draws only once scrolled back to. Until the row is drawn the list is
+        // not at its top, so a swipe down scrolls it and does not close the sheet.
+        let added = app.switches[name]
+        for _ in 0..<6 where !added.waitForExistence(timeout: 1) { app.swipeDown() }
+        XCTAssertTrue(added.exists, "\(name) must be added")
     }
 
     private func keep(_ name: String, screen: Bool = false) {

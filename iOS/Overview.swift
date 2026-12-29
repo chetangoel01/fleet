@@ -6,6 +6,7 @@ struct Overview: View {
     @Environment(Store.self) private var store
     private var tailnet: Tailnet { .shared }
     @State private var editing = false
+    @State private var picked: Nearby?          // the computer on this Wi‑Fi being paired with, from the first screen
     @State private var refreshed = 0
     @Namespace private var cards
 
@@ -13,12 +14,8 @@ struct Overview: View {
         NavigationStack {
             Group {
                 if store.saved.isEmpty {
-                    // The sheet's footer says what a Mac needs, where it can be acted on.
-                    ContentUnavailableView {
-                        Label("No Macs", systemImage: "macbook.and.iphone")
-                    } actions: {
-                        Button("Add a Mac") { editing = true }.buttonStyle(.borderedProminent)
-                    }
+                    // The computers on this Wi‑Fi to pair with; one on the tailnet is added in the sheet.
+                    FirstRun(picked: $picked) { editing = true }
                 } else {
                     content
                 }
@@ -40,6 +37,9 @@ struct Overview: View {
             }
             .sheet(isPresented: $editing) { MacsEditor() }
         }
+        // Here, not on the first screen, so the pairing stays to say the computer is added as the cards take its place;
+        // and on the stack, apart from the Macs sheet on the view inside it.
+        .pairingNearby($picked, looking: false)
     }
 
     /// The whole fleet in a few words, and when it last answered: "All well · 6:40 PM" or "Needs a look · 6:40 PM".

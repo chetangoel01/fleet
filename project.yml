@@ -47,7 +47,14 @@ targets:
       - path: FleetCurves.swift
       - path: FleetPi.swift
       - path: FleetDownloads.swift
+      - path: FleetSetup.swift
       - path: Shared
+      # The helper's launchd job, which the app registers on a Mac where Homebrew did not write one (FleetSetup.swift).
+      - path: LaunchAgents/com.chetangoel.fleetd.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       # The Raspberry Pi's picture: the iPhone app's own, drawn from iOS/icon/raspberry-pi.svg.
       - path: iOS/Assets.xcassets/RaspberryPi.imageset/raspberry-pi@3x.png
         buildPhase: resources
@@ -107,6 +114,9 @@ targets:
         # encrypts that traffic. Exceptions cannot name addresses, and NSAllowsLocalNetworking would turn this off.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # Fleet finds the computers on this Wi‑Fi by Bonjour and pairs with them there (iOS/Nearby.swift).
+        NSLocalNetworkUsageDescription: Fleet finds your computers on this Wi‑Fi and talks to them directly.
+        NSBonjourServices: [_fleet._tcp]
         # Face ID before a Mac's Terminal, Files or Screen opens (iOS/Remote/RemoteLock.swift).
         NSFaceIDUsageDescription: Fleet asks for Face ID before it opens a Mac's Terminal, Files or Screen.
         # Apple's push service knows the app by its team, which a Mac needs to send it a notification.
@@ -194,6 +204,10 @@ targets:
         # otherwise refuses a program. Tailscale already encrypts that traffic.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # What macOS shows when the helper first tells the home network where to find this Mac (Bonjour), which a
+        # launchd agent must be allowed to. The cask's job names Fleet as the app it belongs to, so the question is Fleet's.
+        NSLocalNetworkUsageDescription: Fleet lets your iPhone find this Mac on your Wi‑Fi and talk to it directly.
+        NSBonjourServices: [_fleet._tcp]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chetangoel.fleetd

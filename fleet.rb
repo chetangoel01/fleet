@@ -36,6 +36,7 @@ cask "fleet" do
           <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
           <key>ThrottleInterval</key><integer>30</integer>
           <key>ProcessType</key><string>Interactive</string>
+          <key>AssociatedBundleIdentifiers</key><string>com.chetangoel.fleet</string>
       </dict>
       </plist>
     PLIST

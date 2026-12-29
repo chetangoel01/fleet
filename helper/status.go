@@ -130,6 +130,10 @@ func status() reading {
 	if key := commandKey(); key != "" {
 		result["key"] = mark(key)
 	}
+	result["phones"] = phoneMarks()
+	if lan := lanStatus(); lan != nil {
+		result["lan"] = lan
+	}
 	counters.Lock()
 	result["helper"] = reading{"requests": counters.requests}
 	counters.Unlock()
@@ -171,6 +175,11 @@ func savedStatus() reading {
 		saved["key"] = mark(key)
 	}
 	saved["commands"] = commandsTaken()
+	saved["phones"] = phoneMarks()
+	delete(saved, "lan")
+	if lan := lanStatus(); lan != nil {
+		saved["lan"] = lan
+	}
 	return saved
 }
 

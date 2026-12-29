@@ -13,5 +13,11 @@
     <!-- The other Macs' helpers answer plain http at their Tailscale address (100.x), which NSAllowsLocalNetworking
          does not cover and an exception cannot name. Tailscale already encrypts that traffic. -->
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Fleet lets your iPhone find this Mac on your Wi‑Fi and talk to it directly.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_fleet._tcp</string>
+	</array>
 </dict>
 </plist>

@@ -37,7 +37,9 @@ var machines: [Machine] = {
     // Either of this Mac's names will do: macOS can add " (2)" to the computer name by itself, as it did on m1-server.
     let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
     let addresses = launchAddresses
-    let macs = ["m1-server", "mini", "m5-macbook"].map { name in
+    // Any other Mac starts with itself alone, by the name its owner gave it, and adds the machines it finds.
+    let macs = !isOwnFleet ? [Machine(name: here.compactMap { $0 }.first ?? "This Mac", url: URL(string: "http://127.0.0.1:4790/status")!)]
+        : ownFleet.map { name in
         here.contains(name)
             ? Machine(name: name, url: URL(string: "http://127.0.0.1:4790/status")!, server: name == "m1-server")
             : Machine(name: name, url: URL(string: "http://\(addresses[name] ?? name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
@@ -47,6 +49,15 @@ var machines: [Machine] = {
     let kept = { (key: String) in (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { name in name != piName && !macs.contains { $0.name == name } } }
     return macs + kept(linuxKey).map { helperMachine($0, address: addresses[$0], system: "linux") }
         + kept(windowsKey).map { helperMachine($0, address: addresses[$0], system: "windows") }
+}()
+
+/// The three Macs Fleet was first written for, each of which lists all three with what is known of each (which one is a
+/// server, which sleeps, which has a second way in over its own network), and the Raspberry Pi beside them. Fleet on
+/// any other Mac lists none of them.
+let ownFleet = ["m1-server", "mini", "m5-macbook"]
+let isOwnFleet: Bool = {
+    let here = [SCDynamicStoreCopyComputerName(nil, nil) as String?, SCDynamicStoreCopyLocalHostName(nil) as String?]
+    return ownFleet.contains { here.contains($0) }
 }()
 
 /// Where the names of the Linux machines and Windows PCs with Fleet's helper are kept, once one has answered this Mac.
@@ -83,7 +94,7 @@ var piSSH: String {
 var watcherURL: URL? = {
     let arguments = CommandLine.arguments
     if let flag = arguments.firstIndex(of: "--pi"), let file = arguments.dropFirst(flag + 1).first { return URL(fileURLWithPath: file) }
-    if arguments.contains("--status") { return nil }
+    if arguments.contains("--status") || !isOwnFleet { return nil }
     if let flag = arguments.firstIndex(of: "--dump"), let next = arguments.dropFirst(flag + 1).first, !next.hasPrefix("-") { return nil }
     return URL(string: "http://\(launchAddresses[piName] ?? piName):4791/status")
 }()
@@ -363,6 +374,8 @@ extension Action {
         case .page: "macwindow"
         case .wake: "sunrise"
         case .key: "key"
+        case .forgetPhone: "xmark.circle"
+        case .helperSettings: "gearshape"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -759,6 +772,14 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     }
     alerts += afterPi
 
+    // The helper Fleet started for itself, turned off in Login Items: this Mac then answers nothing, and only the person
+    // can turn it on again, there.
+    if helperTurnedOff {
+        alerts.insert(Row(title: "Fleet's helper is off", value: "Turn On…", level: .bad, dot: .bad,
+                          note: "It was turned off in System Settings, under Login Items. Without it, this Mac answers nothing.",
+                          action: .helperSettings), at: 0)
+    }
+
     // This Mac off the tailnet first: it is why nothing else answers.
     let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
     if let here { alerts.insert(here, at: 0) }
@@ -783,7 +804,9 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
-    rows += [.separator, Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt)), Row(title: "Copy iPhone Key", action: .key),
+    rows += [.separator, phonesRow(pairedPhones())]
+    rows += [.separator] + (isOwnFleet ? [Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt))] : [])
+    rows += [Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
     return Contents(rows: rows, alerts: alerts, here: here)
@@ -977,6 +1000,8 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .window: "  →  opens the window"
         case .key: "  →  runs: \(keyCommand)\n      then copies the key"
         case .login: "  →  turns opening at login on or off"
+        case .forgetPhone(let mark, _): "  →  forgets the iPhone \(mark), after asking"
+        case .helperSettings: "  →  opens Login Items in System Settings"
         case .quit: "  →  quits"
         case nil: ""
         }
@@ -1355,6 +1380,10 @@ func carryOut(_ action: Action) {
         if let url = link.url { NSWorkspace.shared.open(url) }
     case .run(let name, let command):
         runQuietly(name, command)
+    case .forgetPhone(let mark, let name):
+        forgetPhone(mark: mark, name: name)
+    case .helperSettings:
+        SMAppService.openSystemSettingsLoginItems()
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.
@@ -1480,6 +1509,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = NSMenu()
         NSApp.mainMenu?.addItem(holder)
         fleet.changed = { [weak self] in self?.show() }
+        startHelper()               // on a Mac where Fleet was not put by Homebrew, the first time it opens
         fleet.refresh()
         takeKeyOffClipboard()       // a key left there when Fleet last stopped
         let arguments = CommandLine.arguments
