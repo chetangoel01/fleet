@@ -618,7 +618,7 @@ struct SystemCaption: View {
 /// A distribution's name short enough for a card: "Ubuntu 24.04.1 LTS" as "Ubuntu 24.04.1", "Debian GNU/Linux 12
 /// (bookworm)" as "Debian 12".
 func shortSystem(_ name: String) -> String {
-    var short = name.replacing(/ \(.*\)$/, with: "").replacing(" GNU/Linux", with: "")
+    var short = name.replacing(/\s\(.*\)$/, with: "").replacing(" GNU/Linux", with: "")
     if short.hasSuffix(" LTS") { short.removeLast(4) }
     return short
 }
