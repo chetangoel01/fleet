@@ -32,6 +32,10 @@ jobs:
           go test -count=1 -v ./...
       - name: Build
         run: helper/build.sh
+      - name: avahi, as a Raspberry Pi or a Linux desktop has it
+        run: |
+          sudo apt-get install -y -qq avahi-daemon avahi-utils > /dev/null
+          sudo systemctl start avahi-daemon
       - name: Install with systemd
         run: |
           # As the release carries it (release.sh), unpacked as the download page says, so the installer finds this
@@ -66,23 +70,37 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:4790/status)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart)" = 404
           sudo journalctl -u fleetd --no-pager | tail -20
-      - name: Pair a phone
+      - name: Pair a phone on the home network
         run: |
-          code=$(sudo fleetd --pair | grep -oE '[0-9A-Z]{4}(-[0-9A-Z]{4}){3}')
-          phone=$(openssl rand -hex 32)
-          pair() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Pair: $1" -H "X-Fleet-Key: $phone" -H 'X-Fleet-Name: CI phone' http://127.0.0.1:4790/pair; }
-          test "$(pair AAAA-AAAA-AAAA-AAAA)" = 404
-          test "$(pair "$code")" = 200
-          test "$(pair "$code")" = 404   # once only
+          # Someone at the terminal who answers yes, as `sudo fleetd --pair` asks; the phone tries until they are there.
+          (sleep 3; echo y) | sudo fleetd --pair > pair.log 2>&1 &
+          python3 -I helper/phone.py pair 127.0.0.1:4792 'CI phone' > phone.json
+          wait
+          cat pair.log phone.json
+          read -r key mark print digits <<EOF
+          $(python3 -c "import json; p=json.load(open('phone.json')); assert p['state'] == 'allowed', p; print(p['key'], p['mark'], p['fingerprint'], p['digits'])")
+          EOF
+          grep -q "shows" pair.log && grep -q "    $digits" pair.log      # the terminal asked with the digits the phone showed
           sudo fleetd --phones | grep -q 'CI phone'
           test "$(sudo stat -c %a /var/lib/fleetd/phones.json)" = 600
-          ! sudo grep -q "$phone" /var/lib/fleetd/phones.json
-          mark=$(printf '%s' "$phone" | sha256sum | cut -c1-8)
-          curl -sf http://127.0.0.1:4790/status | python3 -c "import json,sys; p=json.load(sys.stdin)['phones']; assert p == ['$mark'], p"
+          ! sudo grep -q "$key" /var/lib/fleetd/phones.json
+          ask() { python3 -I helper/phone.py ask 127.0.0.1:4792 "$1" "$2" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['code'])"; }
+          # The home network: the status only with the phone's key, naming its mark and the certificate the phone saw.
+          test "$(ask /status not-a-key-not-a-key-not-a-key-not-a-key)" = 403
+          python3 -I helper/phone.py ask 127.0.0.1:4792 /status "$key" | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d['code'] == 200 and d['answer']['phones'] == ['$mark'] and d['answer']['lan']['fingerprint'] == '$print' == d['fingerprint'], d['code']"
           # The phone's key is taken: a container that isn't there is a 502, where a refused command is a 404.
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $phone" http://127.0.0.1:4790/containers/nope/start)" = 502
-          sudo fleetd --forget "$mark"
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $phone" http://127.0.0.1:4790/containers/nope/start)" = 404
+          test "$(ask /containers/nope/start "$key")" = 502
+          # avahi tells the network of it, with the certificate's id.
+          test -f /etc/avahi/services/fleet.service
+          for _ in $(seq 1 10); do avahi-browse -rpt _fleet._tcp | tee browse.txt | grep -q "id=${print:0:16}" && break; sleep 1; done
+          grep '4792' browse.txt | grep -q "id=${print:0:16}"
+          # Deleted on the phone: the helper lets it go.
+          test "$(ask /pair/forget "$key")" = 200
+          test "$(ask /status "$key")" = 403
+          sudo fleetd --phones | grep -q 'No phones'
       - name: Updates, as the service reads them
         run: |
           # Read in the background a few seconds after the start, under the service's read-only view of the disk.
@@ -96,6 +114,7 @@ jobs:
           sudo sh build/helper/install.sh --remove
           ! systemctl is-active fleetd
           test ! -e /usr/local/bin/fleetd && test ! -e /etc/systemd/system/fleetd.service && sudo test ! -e /var/lib/fleetd
+          test ! -e /etc/avahi/services/fleet.service
 
   windows:
     runs-on: windows-2025
@@ -152,28 +171,38 @@ jobs:
           if ($code -ne '404') { throw "a page's own name got $code" }
           $code = curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart
           if ($code -ne '404') { throw "a command without the key got $code" }
-      - name: Pair a phone
+      - name: Pair a phone on the home network
+        shell: bash
+        run: |
+          # Someone at the PC who answers yes, as `fleetd --pair` asks; the phone tries until they are there.
+          fleetd="/c/Program Files/Fleet/fleetd.exe"
+          (sleep 3; echo y) | "$fleetd" --pair > pair.log 2>&1 &
+          python helper/phone.py pair 127.0.0.1:4792 'CI phone' > phone.json
+          wait
+          cat pair.log phone.json
+          read -r key mark print digits <<EOF
+          $(python -c "import json; p=json.load(open('phone.json')); assert p['state'] == 'allowed', p; print(p['key'], p['mark'], p['fingerprint'], p['digits'])")
+          EOF
+          grep -q "    $digits" pair.log
+          "$fleetd" --phones | grep -q 'CI phone'
+          ! grep -q "$key" "/c/ProgramData/Fleet/phones.json"
+          ask() { python helper/phone.py ask 127.0.0.1:4792 "$1" "$2" | python -c "import json,sys; d=json.load(sys.stdin); print(d['code'])"; }
+          test "$(ask /status not-a-key-not-a-key-not-a-key-not-a-key)" = 403
+          test "$(ask /status "$key")" = 200
+          curl -sf http://127.0.0.1:4790/status | python -c "import json,sys; p=json.load(sys.stdin)['phones']; assert p == ['$mark'], p"
+          test "$(ask /pair/forget "$key")" = 200
+          test "$(ask /status "$key")" = 403
+      - name: Who may read what pairing keeps
         shell: pwsh
         run: |
-          $fleetd = "$env:ProgramFiles\Fleet\fleetd.exe"
-          $said = & $fleetd --pair | Out-String
-          $code = [regex]::Match($said, '[0-9A-Z]{4}(-[0-9A-Z]{4}){3}').Value
-          $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-          $phone = -join ($bytes | ForEach-Object { $_.ToString('x2') })
-          function Pair($c) { curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Pair: $c" -H "X-Fleet-Key: $phone" -H 'X-Fleet-Name: CI phone' http://127.0.0.1:4790/pair }
-          if ((Pair 'AAAA-AAAA-AAAA-AAAA') -ne '404') { throw 'a wrong code was taken' }
-          if ((Pair $code) -ne '200') { throw "the code from --pair was refused: $said" }
-          if ((Pair $code) -ne '404') { throw 'a code was good twice' }
-          $mark = (-join ([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($phone)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 8)
-          $status = Invoke-RestMethod http://127.0.0.1:4790/status
-          if ($status.phones -notcontains $mark) { throw "status phones $($status.phones), want $mark" }
-          if (-not ((& $fleetd --phones | Out-String) -match 'CI phone')) { throw '--phones does not list it' }
-          $access = (Get-Acl "$env:ProgramData\Fleet\phones.json").Access | ForEach-Object { $_.IdentityReference.Value }
-          $access
-          if ($access | Where-Object { $_ -match 'Users|Everyone' }) { throw 'phones.json is readable beyond administrators' }
-          if ((Get-Content "$env:ProgramData\Fleet\phones.json" -Raw) -match $phone) { throw 'phones.json holds the key itself' }
-          & $fleetd --forget $mark
-          if ($LASTEXITCODE -ne 0) { throw '--forget failed' }
+          foreach ($file in 'phones.json', 'identity.pem', 'answer-token') {
+            $access = (Get-Acl "$env:ProgramData\Fleet\$file").Access | ForEach-Object { $_.IdentityReference.Value }
+            if ($access | Where-Object { $_ -match 'Users|Everyone' }) { throw "$file is readable beyond administrators: $access" }
+          }
+          $rule = Get-NetFirewallRule -DisplayName 'Fleet helper (home network)' | Get-NetFirewallAddressFilter
+          if ($rule.RemoteAddress -notcontains 'LocalSubnet') { throw "home network rule $($rule.RemoteAddress)" }
+          # Whether Windows tells the network of the service: said, not checked, as a runner has no Wi‑Fi to ask on.
+          Resolve-DnsName -Name "$env:COMPUTERNAME._fleet._tcp.local" -Type SRV -ErrorAction SilentlyContinue | Format-List
       - name: Updates, as the task reads them
         shell: pwsh
         run: |
@@ -190,6 +219,6 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File build/helper-windows/install.ps1 -Remove
           if (Get-ScheduledTask -TaskName 'Fleet helper' -ErrorAction SilentlyContinue) { throw 'task still there' }
-          if (Get-NetFirewallRule -DisplayName 'Fleet helper' -ErrorAction SilentlyContinue) { throw 'rule still there' }
+          if (Get-NetFirewallRule -DisplayName 'Fleet helper*' -ErrorAction SilentlyContinue) { throw 'rule still there' }
           if (Test-Path "$env:ProgramFiles\Fleet") { throw 'program still there' }
           if (Test-Path "$env:ProgramData\Fleet") { throw 'key still there' }

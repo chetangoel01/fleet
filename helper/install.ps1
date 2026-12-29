@@ -5,11 +5,13 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Remove     stop it and take it off, its key with it
 #
 # The helper runs as the system account, from a task that starts with Windows, and answers on the PC's Tailscale
-# address at port 4791 (opened in Windows Firewall to the tailnet's addresses only) and on 127.0.0.1:4790; nothing else.
+# address at port 4791 (opened in Windows Firewall to the tailnet's addresses only), on the home network at port 4792
+# (TLS, opened to the PC's own subnet), where a phone pairs, and on 127.0.0.1:4790; nothing else. Run on a PC with no
+# phone yet, it then waits for one: Fleet on an iPhone on the same Wi‑Fi lists this PC, and the six digits the phone
+# shows are asked about here (fleetd --pair).
 #
-# Its key, which Restart must carry, comes from -Key, or a file named "key" beside this script (deleted once copied),
-# or is asked for: Fleet on the iPhone shows it (Macs, then Copy Key). Without one, a key the PC already has stays, and
-# with none at all the helper still tells how the PC is doing.
+# A key for the helper's commands, as Macs set up before pairing share, comes from -Key or a file named "key" beside
+# this script (deleted once copied). Without one, a key the PC already has stays; a phone paired needs none.
 param([switch]$Remove, [string]$Key)
 $ErrorActionPreference = 'Stop'
 
@@ -34,7 +36,7 @@ function Stop-Helper {
 if ($Remove) {
     Stop-Helper
     Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-    Get-NetFirewallRule -DisplayName $task -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -DisplayName "$task*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Remove-Item $program, $state -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "Fleet's helper is off this PC."
     exit 0
@@ -63,9 +65,6 @@ if (-not $Key -and (Test-Path $keyFile)) {
     $Key = (Get-Content $keyFile -Raw).Trim()
     Remove-Item $keyFile -Force
 }
-if (-not $Key -and -not (Test-Path (Join-Path $state 'key')) -and [Environment]::UserInteractive) {
-    $Key = Read-Host "Paste the key from Fleet on your iPhone (Macs, then Copy Key), or press Return to go on without one"
-}
 if ($Key) {
     # As Fleet on the iPhone shows it, in groups of four: the spaces go, and a key of hexadecimal digits is in small letters.
     $Key = $Key -replace '\s', ''
@@ -83,17 +82,21 @@ $account = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccou
 Register-ScheduledTask -TaskName $task -Description "Fleet's helper: tells Fleet on your iPhone and Macs how this PC is doing." `
     -Action $action -Trigger $trigger -Settings $settings -Principal $account -Force | Out-Null
 
-# Port 4791 from the tailnet's addresses only (Tailscale gives every device one in 100.64.0.0/10).
-Get-NetFirewallRule -DisplayName $task -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+# Port 4791 from the tailnet's addresses only (Tailscale gives every device one in 100.64.0.0/10), and 4792 from the
+# PC's own subnet: a home Wi‑Fi Windows calls Public is still the one the phone is on.
+Get-NetFirewallRule -DisplayName "$task*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName $task -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4791 `
     -RemoteAddress '100.64.0.0/10' -Program $binary -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName "$task (home network)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 4792 `
+    -RemoteAddress LocalSubnet -Program $binary -Profile Any | Out-Null
 
 Start-ScheduledTask -TaskName $task
 & $binary --wait
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-# A PC with no key and no phone yet gets a code to pair the first phone with.
-if (-not (Test-Path (Join-Path $state 'key')) -and -not (Test-Path (Join-Path $state 'phones.json'))) {
+# Someone at the PC, with no phone yet: it waits for the first one.
+if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not (Test-Path (Join-Path $state 'phones.json'))) {
     Write-Host ''
     & $binary --pair
+    if ($LASTEXITCODE -ne 0) { Write-Host "To pair a phone later, run in PowerShell as administrator: & '$binary' --pair" }
 }
-exit $LASTEXITCODE
+exit 0

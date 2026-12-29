@@ -179,6 +179,7 @@ func pairingDigits(fingerprint: String, key: String, phoneNonce: Data, helperNon
 final class Pairing {
     enum Step: Equatable {
         case connecting
+        case waiting(String)        // a Linux machine or Windows PC with nobody at `fleetd --pair`: what to run there
         case showing(String)        // the six digits, while the computer asks
         case added
         case refused                // Don't Allow
@@ -217,9 +218,19 @@ final class Pairing {
         let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
         let commitment = hexString(SHA256.hash(data: nonce + Data(key.utf8)))
         let learning = PinCheck(pin: nil)
-        guard let begun = await answer(pinnedSession(learning), request(base, "pair/begin",
-                                       ["X-Fleet-Name": UIDevice.current.name, "X-Fleet-Commit": commitment])),
-              let fingerprint = learning.learned else {
+        let learner = pinnedSession(learning)
+        // A Linux machine or Windows PC asks in a terminal, and says what to run there while nobody is at one; this
+        // iPhone shows it and tries again every 2 seconds, for 10 minutes.
+        var begun: (code: Int, body: [String: Any])?
+        let giveUp = Date().addingTimeInterval(600)
+        while true {
+            begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": UIDevice.current.name, "X-Fleet-Commit": commitment]))
+            guard let waiting = begun, waiting.code == 423, Date() < giveUp, !Task.isCancelled else { break }
+            step = .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair")
+            try? await Task.sleep(for: .seconds(2))
+            if Task.isCancelled { return }
+        }
+        guard let begun, let fingerprint = learning.learned else {
             step = .failed("Fleet couldn\u{2019}t reach \(name) on this Wi‑Fi.")
             return
         }
@@ -424,6 +435,22 @@ struct PairSheet: View {
                 case .connecting:
                     Text("Connecting to \(name)\u{2026}").font(.title3.weight(.semibold))
                     ProgressView()
+                case .waiting(let command):
+                    Text("Run this on \(name)").font(.title3.weight(.semibold))
+                    Text(pairing.nearby.kind == "windows" ? "In PowerShell, run as administrator:" : "In a terminal there:")
+                        .foregroundStyle(.secondary)
+                    HStack(alignment: .top) {
+                        Text(command).font(.callout.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("pair-command")
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = command }
+                            .labelStyle(.iconOnly)
+                    }
+                    .padding(12)
+                    .background(.fill.tertiary, in: .rect(cornerRadius: 10))
+                    Text("Fleet goes on by itself once it\u{2019}s running, and \(name) asks there about the six digits this iPhone shows.")
+                        .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    ProgressView().padding(.top, 4)
                 case .showing(let digits):
                     Text("Check \(name)").font(.title3.weight(.semibold))
                     Text(digits)

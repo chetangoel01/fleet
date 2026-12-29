@@ -7,7 +7,10 @@
 #
 # A file named key beside this script, 32 characters at least, becomes the key the helper's commands must carry, and is
 # deleted once copied: Fleet for iPhone puts it there with the helper. Without one, a key the machine already has stays.
-# The helper answers on the machine's Tailscale address at port 4791, and on 127.0.0.1:4790; nothing else.
+# The helper answers on the machine's Tailscale address at port 4791, on 127.0.0.1:4790, and on the home network at
+# port 4792 (TLS, to nearby addresses only), where a phone pairs; nothing else. Run in a terminal on a machine with no
+# phone yet, it then waits for one: Fleet on an iPhone on the same Wi‑Fi lists this machine, and the six digits the
+# phone shows are asked about here (fleetd --pair).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,10 +25,19 @@ fail() { printf 'Fleet: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run it as root: sudo sh $0"
 command -v systemctl > /dev/null && [ -d /run/systemd/system ] || fail "this machine does not run systemd, which keeps the helper going."
 
+# The firewall, where ufw keeps one: the home network's port from private addresses, and Bonjour's questions.
+ranges="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+firewall() {
+    command -v ufw > /dev/null && ufw status 2> /dev/null | grep -q '^Status: active' || return 0
+    for range in $ranges; do ufw $1 allow proto tcp from "$range" to any port 4792 comment "Fleet helper" > /dev/null; done
+    ufw $1 allow in proto udp to 224.0.0.251 port 5353 comment "Fleet helper" > /dev/null
+}
+
 if [ "${1:-}" = --remove ]; then
     systemctl disable --now fleetd 2> /dev/null || true
-    rm -f "$unit" "$binary"
+    rm -f "$unit" "$binary" /etc/avahi/services/fleet.service
     rm -rf "$state"
+    firewall delete || true
     systemctl daemon-reload
     say "Fleet's helper is off this machine."
     exit 0
@@ -70,9 +82,10 @@ cat "$here/fleetd.service" > "$unit" 2> /dev/null || fail "fleetd.service is not
 systemctl daemon-reload
 systemctl enable fleetd > /dev/null 2>&1
 systemctl restart fleetd
+firewall "" || say "Fleet: ufw did not take the rules for port 4792; a phone on the Wi‑Fi may not reach this machine."
 "$binary" --wait || exit 1
-# A machine with no key and no phone yet gets a code to pair the first phone with.
-if [ ! -f "$state/key" ] && [ ! -f "$state/phones.json" ]; then
+# Someone at a terminal, on a machine with no phone yet: it waits for the first one.
+if [ -t 0 ] && [ -t 1 ] && [ ! -f "$state/phones.json" ]; then
     say ""
-    "$binary" --pair
+    "$binary" --pair || say "To pair a phone later, run: sudo fleetd --pair"
 fi

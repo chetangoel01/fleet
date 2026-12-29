@@ -1,118 +1,295 @@
 package main
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestPairing(t *testing.T) {
-	address, _, _ := startScratch(t)
-	host := "127.0.0.1:4790"
-	phoneKey := strings.Repeat("cd34", 16)
-	start := map[string]string{"X-Fleet": "1", "X-Fleet-Key": phoneKey}
-	if code, _ := ask(t, "POST", address, "/containers/web/start", host, start); code != 404 {
-		t.Fatalf("an unpaired phone's key was taken: %d", code)
+// phoneSide is a phone on the home network: it pins nothing until it has seen the certificate, as Fleet on an iPhone
+// learns it on the first answer, and gives what it saw.
+type phoneSide struct {
+	client *http.Client
+	seen   string
+	base   string
+}
+
+func newPhone(address string) *phoneSide {
+	p := &phoneSide{base: "https://" + address}
+	p.client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		InsecureSkipVerify: true,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
+			p.seen = hex.EncodeToString(sum[:])
+			return nil
+		},
+	}}}
+	return p
+}
+
+func (p *phoneSide) ask(method, path string, headers map[string]string) (int, map[string]any) {
+	request, _ := http.NewRequest(method, p.base+path, nil)
+	if method == http.MethodPost {
+		request.Header.Set("X-Fleet", "1")
 	}
-	if code, _ := ask(t, "POST", address, "/pair", host, map[string]string{"X-Fleet": "1", "X-Fleet-Pair": "0000-0000-0000-0000", "X-Fleet-Key": phoneKey}); code != 404 {
-		t.Errorf("a code with none waiting got %d", code)
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
-	code, err := newPairingCode()
+	response, err := p.client.Do(request)
+	if err != nil {
+		return 0, nil
+	}
+	defer response.Body.Close()
+	var body map[string]any
+	data, _ := io.ReadAll(response.Body)
+	json.Unmarshal(data, &body)
+	return response.StatusCode, body
+}
+
+// startLanScratch answers the home network on a loopback port, with a key file and certificate of its own, as
+// check-pair.sh does for a Mac's helper.
+func startLanScratch(t *testing.T) (address, local string) {
+	t.Helper()
+	local, _, _ = startScratch(t) // the key file's folder is the state folder, and 127.0.0.1 answers `fleetd --pair`
+	if err := loadIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(code) != 19 || strings.Count(code, "-") != 3 {
-		t.Fatalf("code %q is not four groups of four", code)
+	config := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*identity}}
+	go serve(tls.NewListener(nearbyOnly{listener}, config), lanServer{inner: &server{}})
+	t.Cleanup(func() {
+		listener.Close()
+		*allowAnswer = ""
+		pairingLock.Lock()
+		pairing, quietUntil, listeningUntil = nil, time.Time{}, time.Time{}
+		pairingLock.Unlock()
+	})
+	return listener.Addr().String(), local
+}
+
+// pair goes through a pairing as the phone does, and gives the digits it would show and the key it made.
+func (p *phoneSide) pair(t *testing.T, name string) (code int, digits, key, session string) {
+	t.Helper()
+	key = strings.Repeat("Kz_9", 11)
+	nonce := randomBytes(16)
+	commit := sha256.Sum256(slices.Concat(nonce, []byte(key)))
+	code, begun := p.ask(http.MethodPost, "/pair/begin", map[string]string{"X-Fleet-Name": name, "X-Fleet-Commit": hex.EncodeToString(commit[:])})
+	if code != http.StatusOK {
+		return code, "", key, ""
 	}
-	typed := strings.ToLower(strings.ReplaceAll(code, "-", " ")) // as a person might type it
-	pairWith := func(c string, extra map[string]string) (int, []byte) {
-		headers := map[string]string{"X-Fleet": "1", "X-Fleet-Pair": c, "X-Fleet-Key": phoneKey, "X-Fleet-Name": "Dana's iPhone"}
-		for k, v := range extra {
-			headers[k] = v
+	if begun["fingerprint"] != p.seen {
+		t.Fatalf("the helper names a certificate other than the one it showed: %v, saw %s", begun["fingerprint"], p.seen)
+	}
+	theirs, _ := hex.DecodeString(begun["nonce"].(string))
+	session = begun["session"].(string)
+	code, _ = p.ask(http.MethodPost, "/pair/finish", map[string]string{"X-Fleet-Session": session, "X-Fleet-Key": key, "X-Fleet-Nonce": hex.EncodeToString(nonce)})
+	return code, pairingDigits(p.seen, key, nonce, theirs), key, session
+}
+
+func (p *phoneSide) waitFor(t *testing.T, session, state string) map[string]any {
+	t.Helper()
+	for range 50 {
+		code, body := p.ask(http.MethodPost, "/pair/state", map[string]string{"X-Fleet-Session": session})
+		if code == http.StatusOK && body["state"] == state {
+			return body
 		}
-		return ask(t, "POST", address, "/pair", host, headers)
+		time.Sleep(50 * time.Millisecond)
 	}
-	if got, _ := pairWith(typed, map[string]string{"Origin": "https://evil.example"}); got != 404 {
-		t.Errorf("a page could pair: %d", got)
+	t.Fatalf("the pairing never became %s", state)
+	return nil
+}
+
+func TestPairingOnTheHomeNetwork(t *testing.T) {
+	address, _ := startLanScratch(t)
+	p := newPhone(address)
+
+	if code, body := p.ask(http.MethodGet, "/status", nil); code != http.StatusForbidden || body["error"] != "not paired" {
+		t.Fatalf("the status without a key: %d %v", code, body)
 	}
-	if got, _ := pairWith("AAAA-AAAA-AAAA-AAAA", nil); got != 404 {
-		t.Errorf("a wrong code got %d", got)
+	// Nobody to ask: the phone is told what to run here.
+	if code, _, _, _ := p.pair(t, "Phone"); code != http.StatusLocked {
+		t.Fatalf("a pairing with nobody to answer: %d", code)
 	}
-	got, body := pairWith(typed, nil)
-	if got != 200 {
-		t.Fatalf("the right code got %d: %s", got, body)
+	*allowAnswer, *pairDelay = "yes", 300*time.Millisecond
+
+	// A key that is not the one committed to ends the pairing.
+	commit := sha256.Sum256([]byte("something else"))
+	_, begun := p.ask(http.MethodPost, "/pair/begin", map[string]string{"X-Fleet-Commit": hex.EncodeToString(commit[:])})
+	session, _ := begun["session"].(string)
+	if code, _ := p.ask(http.MethodPost, "/pair/finish", map[string]string{"X-Fleet-Session": session, "X-Fleet-Key": strings.Repeat("a", 43), "X-Fleet-Nonce": strings.Repeat("00", 16)}); code != http.StatusBadRequest {
+		t.Fatalf("a key that was not committed to: %d", code)
 	}
-	var answer map[string]string
-	json.Unmarshal(body, &answer)
-	if answer["phone"] != mark(phoneKey) {
-		t.Errorf("answer %s, want the phone's mark %s", body, mark(phoneKey))
+	if code, _ := p.ask(http.MethodPost, "/pair/state", map[string]string{"X-Fleet-Session": session}); code != http.StatusNotFound {
+		t.Fatalf("the pairing goes on after a wrong key: %d", code)
 	}
-	if again, _ := pairWith(typed, nil); again != 404 {
-		t.Errorf("a code was good twice: %d", again)
+
+	code, digits, key, session := p.pair(t, "Sam\t’s iPhone")
+	if code != http.StatusOK {
+		t.Fatalf("finish: %d", code)
 	}
-	if got, _ := ask(t, "POST", address, "/containers/web/start", host, start); got != 200 {
-		t.Errorf("the paired phone's key was refused: %d", got)
+	pairingLock.Lock()
+	asked := pairing.digits
+	pairingLock.Unlock()
+	if asked != digits || len(digits) != 7 || digits[3] != ' ' {
+		t.Fatalf("the helper asks with %q, the phone shows %q", asked, digits)
+	}
+	allowed := p.waitFor(t, session, "allowed")
+	if allowed["phone"] != mark(key) || allowed["host"] != hostName() {
+		t.Fatalf("allowed: %v", allowed)
+	}
+	phones := pairedPhones()
+	if len(phones) != 1 || phones[0].Name != "Sam’s iPhone" || phones[0].Hash != hashHex(key) {
+		t.Fatalf("phones.json: %+v", phones)
 	}
 	data, _ := os.ReadFile(stateFile("phones.json"))
-	if strings.Contains(string(data), phoneKey) || !strings.Contains(string(data), "Dana's iPhone") {
-		t.Errorf("phones.json should hold the name and the key's hash, not the key: %s", data)
+	if strings.Contains(string(data), key) {
+		t.Fatal("phones.json holds the key itself")
 	}
-	if info, err := os.Stat(stateFile("phones.json")); err == nil && info.Mode().Perm()&0o077 != 0 && runtime.GOOS != "windows" {
-		t.Errorf("phones.json is open to others: %v", info.Mode())
+	if info, _ := os.Stat(stateFile("phones.json")); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("phones.json is %v", info.Mode().Perm())
 	}
-	_, status := ask(t, "GET", address, "/status", host, nil)
-	var read struct{ Phones []string }
-	json.Unmarshal(status, &read)
-	if len(read.Phones) != 1 || read.Phones[0] != mark(phoneKey) {
-		t.Errorf("status phones %v, want [%s]", read.Phones, mark(phoneKey))
+
+	// The phone's key now reads the status, which names its mark and the certificate.
+	code, status := p.ask(http.MethodGet, "/status", map[string]string{"X-Fleet-Key": key})
+	lan, _ := status["lan"].(map[string]any)
+	if code != http.StatusOK || !slices.Contains(toStrings(status["phones"]), mark(key)) || lan["fingerprint"] != p.seen {
+		t.Fatalf("the status with the phone's key: %d phones %v lan %v", code, status["phones"], lan)
 	}
-	if !forgetPhone(mark(phoneKey)) {
-		t.Fatal("could not forget the phone")
+	if code, _ := p.ask(http.MethodGet, "/status", map[string]string{"X-Fleet-Key": strings.Repeat("b", 43)}); code != http.StatusForbidden {
+		t.Fatalf("the status with a key never let in: %d", code)
 	}
-	if got, _ := ask(t, "POST", address, "/containers/web/start", host, start); got != 404 {
-		t.Errorf("a forgotten phone's key was taken: %d", got)
+
+	// A phone that deletes this machine has it let the phone go.
+	if code, _ := p.ask(http.MethodPost, "/pair/forget", map[string]string{"X-Fleet-Key": key}); code != http.StatusOK || len(pairedPhones()) != 0 {
+		t.Fatalf("forget: %d, %d phones", code, len(pairedPhones()))
+	}
+	if code, _ := p.ask(http.MethodGet, "/status", map[string]string{"X-Fleet-Key": key}); code != http.StatusForbidden {
+		t.Fatalf("the status with a forgotten key: %d", code)
+	}
+
+	// Don't Allow, then quiet for a while.
+	*allowAnswer = "no"
+	_, _, _, session = p.pair(t, "Phone")
+	p.waitFor(t, session, "denied")
+	if code, _, _, _ := p.pair(t, "Phone"); code != http.StatusConflict {
+		t.Fatalf("a pairing just after Don't Allow: %d", code)
 	}
 }
 
-func TestPairingCodeRunsOut(t *testing.T) {
-	address, _, _ := startScratch(t)
-	host := "127.0.0.1:4790"
-	key := strings.Repeat("ef56", 16)
-	try := func(c string) int {
-		got, _ := ask(t, "POST", address, "/pair", host, map[string]string{"X-Fleet": "1", "X-Fleet-Pair": c, "X-Fleet-Key": key})
-		return got
+func TestPairingAnsweredInTheTerminal(t *testing.T) {
+	address, local := startLanScratch(t)
+	p := newPhone(address)
+	var token string
+	saveAnswerToken()
+	readJSON(stateFile("answer-token"), &token)
+	if info, _ := os.Stat(stateFile("answer-token")); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("the token is %v", info.Mode().Perm())
 	}
-	code, _ := newPairingCode()
-	for i := 0; i < pairingTries; i++ {
-		try("AAAA-AAAA-AAAA-AAAA")
+	terminal := func(path string, headers map[string]string) (int, map[string]any) {
+		headers["X-Fleet"] = "1"
+		code, data := ask(t, http.MethodPost, local, path, "127.0.0.1", headers)
+		var body map[string]any
+		json.Unmarshal(data, &body)
+		return code, body
 	}
-	if got := try(code); got != 404 {
-		t.Errorf("the code still worked after %d wrong ones: %d", pairingTries, got)
+	if code, _ := terminal("/pair/listen", map[string]string{"X-Fleet-Token": "wrong"}); code != http.StatusNotFound {
+		t.Fatalf("listening with a wrong token: %d", code)
 	}
-	code, _ = newPairingCode()
-	writeJSON(stateFile("pairing.json"), pendingCode{Hash: hashHex(normalCode(code)), Expires: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)})
-	if got := try(code); got != 404 {
-		t.Errorf("an expired code worked: %d", got)
+	questions := make(chan map[string]any)
+	go func() {
+		_, body := terminal("/pair/listen", map[string]string{"X-Fleet-Token": token})
+		questions <- body
+	}()
+	time.Sleep(200 * time.Millisecond)
+	code, digits, key, session := p.pair(t, "Phone")
+	if code != http.StatusOK {
+		t.Fatalf("a pairing while someone listens: %d", code)
 	}
-	code, _ = newPairingCode()
-	if got := try(code); got != 200 {
-		t.Errorf("a fresh code got %d", got)
+	question := <-questions
+	if question["digits"] != digits || question["name"] != "Phone" || question["session"] != session {
+		t.Fatalf("the terminal is asked %v, the phone shows %s", question, digits)
+	}
+	if code, body := terminal("/pair/answer", map[string]string{"X-Fleet-Token": token, "X-Fleet-Session": session, "X-Fleet-Allow": "yes"}); code != http.StatusOK || body["state"] != "allowed" {
+		t.Fatalf("answering yes: %d %v", code, body)
+	}
+	p.waitFor(t, session, "allowed")
+	if !phoneKeyed(key) {
+		t.Fatal("the phone answered yes to is not let in")
 	}
 }
 
-func TestNormalCode(t *testing.T) {
-	for typed, want := range map[string]string{"abcd-efgh-jkmn-pq01": "ABCDEFGHJKMNPQ01", " o0il ": "0011", "u!": ""} {
-		if got := normalCode(typed); got != want {
-			t.Errorf("normalCode(%q) = %q, want %q", typed, got, want)
+// toStrings reads a JSON list of strings.
+func toStrings(value any) []string {
+	var out []string
+	list, _ := value.([]any)
+	for _, each := range list {
+		if text, ok := each.(string); ok {
+			out = append(out, text)
 		}
 	}
-	if got := cleanName("  \x00Dana's iPhone\n"); got != "Dana's iPhone" {
-		t.Errorf("cleanName gave %q", got)
+	return out
+}
+
+func TestNearby(t *testing.T) {
+	cases := map[string]bool{
+		"192.168.1.20:5000": true, "10.0.0.2:1": true, "172.20.1.1:1": true, "100.101.102.103:1": true, "127.0.0.1:1": true,
+		"[fe80::1%en0]:1": true, "[fd7a:115c:a1e0::1]:1": true, "[::1]:1": true,
+		"8.8.8.8:1": false, "100.128.0.1:1": false, "172.32.0.1:1": false, "[2001:db8::1]:1": false, "51.75.1.2:443": false,
 	}
-	if got := cleanName(""); got != "iPhone" {
-		t.Errorf("an empty name gave %q", got)
+	for address, want := range cases {
+		host, port, _ := net.SplitHostPort(address)
+		got := nearby(&net.TCPAddr{IP: net.ParseIP(strings.Split(host, "%")[0]), Port: atoi(port)})
+		if got != want {
+			t.Errorf("nearby(%s) = %v", address, got)
+		}
 	}
 }
+
+func atoi(text string) int {
+	n := 0
+	for _, r := range text {
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+func TestIdentityIsKept(t *testing.T) {
+	*keyFile = filepath.Join(t.TempDir(), "key")
+	if err := loadIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	first := lanFingerprint()
+	if err := loadIdentity(); err != nil || lanFingerprint() != first || len(first) != 64 {
+		t.Fatalf("the certificate changed: %s, then %s (%v)", first, lanFingerprint(), err)
+	}
+	if info, _ := os.Stat(stateFile("identity.pem")); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("identity.pem is %v", info.Mode().Perm())
+	}
+}
+
+// The six digits for a known pairing, as Fleet on an iPhone and a Mac's helper work them out (the same steps in
+// iOS/Nearby.swift's and fleetd's pairingDigits).
+func TestPairingDigits(t *testing.T) {
+	print := strings.Repeat("ab", 32)
+	got := pairingDigits(print, "key", make([]byte, 16), []byte(strings.Repeat("\x01", 16)))
+	if got != pairingDigitsVector {
+		t.Fatalf("pairingDigits = %q, want %q", got, pairingDigitsVector)
+	}
+}
+
+// Worked out apart from this code, in Python, from the same steps.
+const pairingDigitsVector = "558 737"

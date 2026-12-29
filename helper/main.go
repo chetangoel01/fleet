@@ -40,7 +40,7 @@ var (
 	once          = flag.Bool("once", false, "print the status and leave")
 	waitForIt     = flag.Bool("wait", false, "wait up to 20 s for the helper on 127.0.0.1:4790 to answer, say what it answered, and leave")
 	showVersion   = flag.Bool("version", false, "print the version and leave")
-	pairPhone     = flag.Bool("pair", false, "print a code that pairs one phone, good once for 15 minutes, and leave (as root or an administrator)")
+	pairPhone     = flag.Bool("pair", false, "wait for a phone on the home network, ask here whether to let it in, and leave once one is (as root or an administrator)")
 	listPhones    = flag.Bool("phones", false, "list the paired phones by their marks, and leave")
 	forgetMark    = flag.String("forget", "", "let the paired phone with this mark go, and leave")
 )
@@ -91,7 +91,7 @@ func main() {
 		os.Exit(waitForHelper())
 	}
 	if *pairPhone {
-		os.Exit(printPairingCode())
+		os.Exit(pairFromTerminal())
 	}
 	if *listPhones {
 		os.Exit(printPhones())
@@ -101,7 +101,9 @@ func main() {
 	}
 	startSampler()
 	startSlowReadings()
+	saveAnswerToken()
 	handler := &server{}
+	go startLan(handler)
 	if *listenAt != "" {
 		serveOn(*listenAt, handler, true)
 		select {}
@@ -272,7 +274,11 @@ func (c *counted) Close() error {
 
 type server struct{}
 
-func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.answer(w, r, false) }
+
+// answer answers a request on 127.0.0.1:4790 or the Tailscale address, or, with `lan`, one on the home network that
+// lanServer has already found to carry a key.
+func (*server) answer(w http.ResponseWriter, r *http.Request, lan bool) {
 	answer := func(code int, body []byte, kind string) {
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
@@ -280,7 +286,7 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write(body)
 	}
 	empty := []byte("{}")
-	if !addressedHere(r.Host) {
+	if !lan && !addressedHere(r.Host) {
 		answer(http.StatusNotFound, empty, "application/json")
 		return
 	}
@@ -290,10 +296,17 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, isCommand := commandTarget(r)
-	if isCommand && target == "/pair" {
-		code, body := answerPair(r)
-		answer(code, body, "application/json")
-		return
+	// `fleetd --pair`, on this machine.
+	if isCommand && !lan && fromHere(r.RemoteAddr) {
+		if code, body, ok := answerFromTerminal(target, r); ok {
+			if body == nil {
+				w.WriteHeader(code)
+				return
+			}
+			data, _ := json.Marshal(body)
+			answer(code, data, "application/json")
+			return
+		}
 	}
 	if !isCommand || !keyed(r) {
 		answer(http.StatusNotFound, empty, "application/json")
@@ -316,6 +329,13 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		go func() { time.Sleep(time.Second); after() }()
 	}
+}
+
+// fromHere says whether a request came from this machine itself.
+func fromHere(remote string) bool {
+	host, _, err := net.SplitHostPort(remote)
+	ip := net.ParseIP(host)
+	return err == nil && ip != nil && ip.IsLoopback()
 }
 
 // addressedHere says whether a request's Host is this machine: the loopback address or localhost, on any port; a

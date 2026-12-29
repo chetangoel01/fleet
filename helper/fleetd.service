@@ -1,4 +1,5 @@
-# Fleet's helper on a Linux machine: how it is doing, for Fleet's apps, on its Tailscale address at port 4791.
+# Fleet's helper on a Linux machine: how it is doing, for Fleet's apps, on its Tailscale address at port 4791, and on
+# the home network at port 4792, over TLS, for the phones paired there.
 # helper/install.sh puts this in /etc/systemd/system/fleetd.service.
 [Unit]
 Description=Fleet's helper (how this machine is doing, for Fleet's apps)
@@ -13,8 +14,10 @@ RestartSec=5
 # The key its commands must carry, in /var/lib/fleetd/key, readable by root alone.
 StateDirectory=fleetd
 StateDirectoryMode=0700
-# It reads, and runs systemctl, the package manager's dry run and tailscale: nothing it does writes to the disk.
+# It reads, and runs systemctl, the package manager's dry run and tailscale. It writes only its state above and, where
+# avahi runs, the service avahi tells the home network of (fleet.service there).
 ProtectSystem=strict
+ReadWritePaths=-/etc/avahi/services
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes
