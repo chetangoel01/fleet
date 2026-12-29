@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Fleet</title>
+<meta name="description" content="Fleet collects nothing. Your iPhone talks straight to your own computers.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- DRAFT: this banner comes off when the site is published, and the date below becomes that day. -->
+<div class="draft">Draft of Fleet's privacy policy for its launch. Not published yet.</div>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="img/icon.svg" alt="">Fleet</a>
+    <nav aria-label="Site">
+      <a href="./#how">How it works</a>
+      <a href="./#download">Download</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+
+<main class="doc">
+  <h1>Privacy</h1>
+  <p class="updated">Fleet for iPhone, Fleet for Mac, and Fleet's helpers for Linux and Windows. Last changed on [launch date].</p>
+
+  <p class="summary">Fleet collects nothing about you. There's no Fleet account and no Fleet server: your iPhone talks straight to your own computers, and what it learns from them stays on your iPhone.</p>
+
+  <h2>What Fleet does with your data</h2>
+  <ul>
+    <li><b>Your computers' readings</b> (how busy each one is, its memory, disks, network, battery, the apps using the most, its containers and updates) go from each computer's helper to your iPhone, or to Fleet on your Mac, and nowhere else. The helper keeps the last three hours in memory for the graphs, and forgets them when it stops.</li>
+    <li><b>The computers you add, and their keys</b> are kept on your iPhone. A key is made when you click Allow on a computer, and is kept on that computer and on your iPhone only.</li>
+    <li><b>Terminal, Files and Screen</b> connect your iPhone straight to your computer. What you type and see there isn't stored by Fleet, except sign-in details you choose to save, which stay in your iPhone's keychain.</li>
+    <li><b>Face ID</b> is handled by iOS. Fleet only learns whether it succeeded.</li>
+  </ul>
+
+  <h2>What Fleet doesn't do</h2>
+  <ul>
+    <li>No analytics, no tracking, no ads, and no third-party code that sends anything anywhere.</li>
+    <li>No Fleet account, and nothing sent to the people who make Fleet.</li>
+    <li>Nothing sold or shared, because nothing is collected.</li>
+  </ul>
+
+  <h2>Who else is involved</h2>
+  <ul>
+    <li><b>Your network.</b> At home, your iPhone finds your computers on your Wi‑Fi and talks to them over an encrypted connection. Fleet asks iOS once for permission to look for them on your local network.</li>
+    <li><b>Tailscale</b>, only if you choose to sign in to it inside Fleet, to reach your computers from away. Signing in happens on Tailscale's own page, and Tailscale's <a href="https://tailscale.com/privacy-policy">privacy policy</a> covers your Tailscale account. Fleet's traffic to your computers goes through Tailscale's encrypted network, between your own devices.</li>
+    <li><b>GitHub</b>, where Fleet's downloads are kept. Downloading the Mac app or a helper, or the iPhone app fetching a helper for you, is a request to GitHub, under GitHub's <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a>.</li>
+    <li><b>Notifications</b>, only if you run Fleet's watcher on a Raspberry Pi of your own. Fleet then gives that watcher your iPhone's notification address, and the watcher sends its alerts through Apple's push service. Without a watcher, Fleet never asks to send notifications.</li>
+    <li><b>Apple.</b> The App Store handles downloads and updates of the iPhone app. If you've chosen to share analytics with app developers in your iPhone's settings, Apple may pass on crash reports, which say nothing about who you are.</li>
+  </ul>
+
+  <h2>Children</h2>
+  <p>Fleet collects nothing from anyone, children included.</p>
+
+  <h2>Taking Fleet off</h2>
+  <p>Deleting Fleet from your iPhone deletes the computers and keys it kept. Taking the helper off a computer deletes that computer's key. The <a href="support.html">support page</a> says how on each kind of computer.</p>
+
+  <h2>Changes</h2>
+  <p>If this policy changes, the new version is posted here with its date, and every earlier version stays readable in <a href="https://github.com/chetangoel01/fleet/commits/main/docs/privacy.html">the page's history</a>.</p>
+
+  <h2>Questions</h2>
+  <p>Ask in <a href="https://github.com/chetangoel01/fleet/issues">Fleet's issues on GitHub</a>. For a security problem, please report it privately, as the <a href="https://github.com/chetangoel01/fleet/security/policy">security policy</a> says.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="grow">Fleet is open source under the MIT license.</span>
+    <a href="./">Home</a>
+    <a href="support.html">Support</a>
+    <a href="https://github.com/chetangoel01/fleet">Source on GitHub</a>
+  </div>
+</footer>
+</body>
+</html>

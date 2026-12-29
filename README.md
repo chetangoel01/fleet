@@ -372,6 +372,7 @@ python3 cooler/e2e.py       # the fan controller's 38 replay checks, on build/co
 - The version is `MARKETING_VERSION` in `project.yml`. To release: raise it, commit on `main`, run `./release.sh` and type the version when it asks, then `brew upgrade --cask fleet` on each Mac and `./check.sh`.
 - `release.sh` publishes `main` only. It stops on another branch, on changes not committed and on a `main` that does not build on `origin/main`, and before asking it lists the commits it will push that `origin/main` lacks. Where nothing can be typed, as from a script, `--confirm=VERSION` stands in for the typing; any other version stops it. One runs at a time: a second, started while the first builds, stops at once (`build/release.lock`).
 - `fleet.rb` is the cask. `release.sh` copies it into `chetangoel01/homebrew-tap` with the release's version and checksum filled in.
+- Each release also carries `SHA256SUMS`: one SHA-256 line for the disk image and for each helper download, so a download can be checked with `shasum -a 256 -c SHA256SUMS --ignore-missing` (from 2026-12-29, for the public launch). The checksums are taken from the files `release.sh` built on the Mac it runs on; GitHub's build attestations would need the builds to run in GitHub Actions, which they don't.
 - `build` in the status output is that version, read from the helper's own binary, so `./check.sh` can show the three Macs run the same release.
 - `fleetd --once` prints one status document and exits, without listening. `fleetd --wake aa:bb:cc:dd:ee:ff` sends that hardware address its wake packet and exits; see *Waking a sleeping Mac*.
 - Started by launchd, the helper writes to `~/Library/Logs/fleetd.log` only when it cannot start.
@@ -468,6 +469,14 @@ Edge tests that night (`soak/edge-log.txt`): 70 passed and 1 failed on the build
 `stuck-tool` passes on the build that crashed too, so it does not guard that fix. The evidence for the fix is the 29 consecutive tool timeouts under m1-server's backup load with no crash.
 
 The edge tests (`soak/edge.sh`) are: `burst` (300 requests in a row), `flood` (200 requests, 50 at a time), `silent` (150 connections that send nothing), `garbage` (malformed and hostile requests), `freeze` (helper suspended, then resumed), `kill` (killed outright), `cold` (restarted and asked at once), `conflict` (a second copy on the same port), `hung-docker` (a Docker socket that never answers), `stuck-tool` (the helper's tools frozen past their deadline), `fd-limit` (a copy allowed 20 open files, then flooded) and `cpu-load` (every core busy). The last four use a throwaway copy on another port or add load, so they are not run on m1-server. On build `b0021c57c935` (new readings, a shorter sample, `ProcessType Interactive`) five of them were run, on m5-macbook only, on 2026-11-18: `burst`, `flood`, `garbage`, `kill` and `cold` all passed (the last entries in `soak/edge-log.txt`). On build `fdaa40d1790e` (the history timer) `kill`, `cold` and `burst` passed on m5-macbook the same day. The other tests, and every test on mini and m1-server, have not been rerun on either build.
+
+## Launch drafts
+
+Fleet is being prepared for a public launch (planned 2026-12-29, nothing published yet). Drafts kept here so they change with the app:
+
+- `docs/`: the site, for GitHub Pages from this folder: `index.html`, `privacy.html` (the privacy policy the App Store asks for) and `support.html`, one stylesheet, and drawings of a Mac, a Linux machine and a Windows PC (`server.svg` and `desktop.svg` are the iPhone app's own). The phone on the home page is drawn in HTML with made-up computers. Each page carries a draft banner, and `<!-- DRAFT -->` comments mark the lines that wait on launch work (the App Store link, a fixed name for the Mac download, the signed Windows installer, removal).
+- `appstore/listing.md`: the App Store name, subtitle, description, keywords, privacy answers and notes for App Review.
+- `SECURITY.md`: how to report a security problem privately, and what the helpers can do.
 
 ## License
 

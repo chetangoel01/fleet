@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support · Fleet</title>
+<meta name="description" content="Help with Fleet: setting it up, the usual fixes, taking it off, and how to ask.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- DRAFT: this banner comes off when the site is published. The answers describe Fleet as it will be at launch. -->
+<div class="draft">Draft of Fleet's support page for its launch. Not published yet.</div>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="img/icon.svg" alt="">Fleet</a>
+    <nav aria-label="Site">
+      <a href="./#how">How it works</a>
+      <a href="./#download">Download</a>
+      <a href="privacy.html">Privacy</a>
+    </nav>
+  </div>
+</header>
+
+<main class="doc">
+  <h1>Support</h1>
+  <p class="updated">The usual fixes first, then how to ask for help.</p>
+
+  <p class="summary">Still stuck? <a href="https://github.com/chetangoel01/fleet/issues/new">Open an issue on GitHub</a> and say which computer it is (Mac, Linux or Windows), what you did, and what Fleet showed. Fleet is made by one person, so answers can take a day or two.</p>
+
+  <h2>My iPhone doesn't find a computer</h2>
+  <ul>
+    <li>Check the iPhone and the computer are on the same Wi‑Fi, and that the computer is awake.</li>
+    <li>Allow Fleet to find devices on your local network: <b>Settings › Privacy &amp; Security › Local Network › Fleet</b>.</li>
+    <li>Make sure Fleet's helper is running on the computer. On a Mac, Fleet's icon is in the menu bar. On Linux, <code>systemctl status fleetd</code> says whether it runs. On Windows, the task <b>Fleet helper</b> is in Task Scheduler.</li>
+    <li>Guest networks and some office or school networks keep devices from seeing each other. There, use Tailscale (below).</li>
+  </ul>
+
+  <h2>The six digits don't match</h2>
+  <p>Don't click Allow. Close the request on the computer and tap the computer on your iPhone again. Digits that don't match mean your iPhone is talking to something other than your computer.</p>
+
+  <h2>A computer says "not answering"</h2>
+  <ul>
+    <li>It may be asleep, off, or on another network. Fleet can wake a Mac that sleeps, through another Mac on the same network.</li>
+    <li>Away from home, Fleet reaches your computers only through Tailscale: sign in to Tailscale inside Fleet, and make sure Tailscale is on and signed in to the same account on the computer.</li>
+    <li>On Linux or Windows, running the installer again starts the helper again.</li>
+  </ul>
+
+  <h2>Reaching your computers from away</h2>
+  <ol>
+    <li>Put <a href="https://tailscale.com/download">Tailscale</a> on each computer and sign in. The personal plan is free.</li>
+    <li>In Fleet on your iPhone, open the list of computers and sign in to Tailscale there, with the same account.</li>
+  </ol>
+  <p>You don't need the Tailscale app on your iPhone: Fleet has its own connection.</p>
+
+  <h2>A computer has no Restart button</h2>
+  <p>On Linux and Windows, Restart needs the helper to run as root or as the system account, which the installer sets up. If the helper was started some other way, run the installer again.</p>
+
+  <!-- DRAFT: the Mac and Windows removal steps follow the launch installers; today a Mac's is brew uninstall --cask fleet. -->
+  <h2>Taking Fleet off</h2>
+  <ul>
+    <li><b>iPhone:</b> delete the app. The computers and keys it kept go with it.</li>
+    <li><b>Mac:</b> quit Fleet from its menu and move it from Applications to the Trash.</li>
+    <li><b>Linux:</b> <code>sudo sh helper/install.sh --remove</code>, from the folder you installed from.</li>
+    <li><b>Windows:</b> run the installer again and choose Remove.</li>
+  </ul>
+  <p>Taking the helper off a computer deletes its key, so no iPhone can ask it anything after that.</p>
+
+  <h2>Checking a download</h2>
+  <p>Each release lists a SHA-256 checksum for every file in <code>SHA256SUMS</code>. In the folder you downloaded to, on a Mac or Linux:</p>
+  <pre><code>shasum -a 256 -c SHA256SUMS --ignore-missing</code></pre>
+  <p>On Windows, <code>Get-FileHash Fleet-helper-windows.zip</code> in PowerShell, compared with the file's line in <code>SHA256SUMS</code>.</p>
+
+  <h2>Security problems</h2>
+  <p>Please don't post them in a public issue. Report them privately, as the <a href="https://github.com/chetangoel01/fleet/security/policy">security policy</a> says.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="grow">Fleet is open source under the MIT license.</span>
+    <a href="./">Home</a>
+    <a href="privacy.html">Privacy</a>
+    <a href="https://github.com/chetangoel01/fleet">Source on GitHub</a>
+  </div>
+</footer>
+</body>
+</html>

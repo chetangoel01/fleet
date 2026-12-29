@@ -122,6 +122,13 @@ helpers=($out/Fleet-helper-linux.tar.gz $out/Fleet-helper-windows.zip)
 tar -czf $helpers[1] -C build helper
 (cd build/helper-windows && zip -q -X $helpers[2] fleetd-windows-amd64.exe fleetd-windows-arm64.exe install.ps1)
 
+print "==> Checksums"
+# One SHA-256 per file the release offers, by its name as downloaded, so anyone (and the Linux install command on the
+# site) can check a download with `shasum -a 256 -c SHA256SUMS --ignore-missing`. Three lines or nothing is published.
+sums=$out/SHA256SUMS
+(cd $out && shasum -a 256 ${dmg:t} ${helpers:t}) > $sums
+[[ $(wc -l < $sums) -eq 3 ]] || { print -u2 "SHA256SUMS does not have a line for each file"; exit 1; }
+
 if (( publish )); then
     # The checksum first, and checked: taken inside sed's argument, a shasum that failed went unnoticed by set -e
     # and would have published the cask with an empty sha256.
@@ -131,7 +138,7 @@ if (( publish )); then
     print "==> Publishing $tag"
     git tag $tag
     git push --atomic origin HEAD:main $tag
-    gh release create $tag $dmg $helpers --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
+    gh release create $tag $dmg $helpers $sums --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
 
     print "==> Updating the Homebrew tap"
     tap=$out/homebrew-tap
