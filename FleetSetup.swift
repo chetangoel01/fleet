@@ -47,7 +47,7 @@ let phonesFile = NSHomeDirectory() + "/" + (keyFile as NSString).deletingLastPat
 /// The iPhones let in, read afresh each time, as the helper writes the file when one pairs.
 func pairedPhones() -> [PairedPhone] {
     if showsSamples { return [PairedPhone(name: "iPhone", keySHA256: keyMark(Samples.key), added: "2026-12-29T12:00:00Z")] }
-    FileManager.default.contents(atPath: phonesFile).flatMap { try? JSONDecoder().decode([PairedPhone].self, from: $0) } ?? []
+    return FileManager.default.contents(atPath: phonesFile).flatMap { try? JSONDecoder().decode([PairedPhone].self, from: $0) } ?? []
 }
 
 /// Takes an iPhone off the list, after asking. The helper reads the list at every request, so the iPhone is shut out
