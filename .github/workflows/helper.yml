@@ -62,6 +62,14 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:4790/status)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart)" = 404
           sudo journalctl -u fleetd --no-pager | tail -20
+      - name: Updates, as the service reads them
+        run: |
+          # Read in the background a few seconds after the start, under the service's read-only view of the disk.
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:4790/status | python3 -c 'import json,sys; u=json.load(sys.stdin)["updates"]; print(u); sys.exit(0 if u.get("error") != "not read yet" else 1)' && break
+            sleep 5
+          done
+          curl -sf http://127.0.0.1:4790/status | python3 -c 'import json,sys; u=json.load(sys.stdin)["updates"]; assert u["state"] == "ok" and u["manager"] == "apt", u'
       - name: Remove
         run: |
           sudo sh build/helper/install.sh --remove
@@ -123,6 +131,17 @@ jobs:
           if ($code -ne '404') { throw "a page's own name got $code" }
           $code = curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart
           if ($code -ne '404') { throw "a command without the key got $code" }
+      - name: Updates, as the task reads them
+        shell: pwsh
+        run: |
+          # Windows Update, asked through PowerShell as the system account, a few seconds after the start; it can be slow.
+          foreach ($i in 1..60) {
+            $updates = (Invoke-RestMethod http://127.0.0.1:4790/status).updates
+            if ($updates.error -ne 'not read yet') { break }
+            Start-Sleep 5
+          }
+          $updates | ConvertTo-Json
+          if ($updates.state -ne 'ok' -or $updates.manager -ne 'Windows Update') { throw 'Windows Update was not read' }
       - name: Remove
         shell: pwsh
         run: |
