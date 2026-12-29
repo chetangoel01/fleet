@@ -34,10 +34,14 @@ jobs:
         run: helper/build.sh
       - name: Install with systemd
         run: |
-          cd build/helper
-          cp fleetd-linux-amd64.gz fleetd.gz
-          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > ../key
-          cp ../key key
+          # As the release carries it (release.sh), unpacked as the download page says, so the installer finds this
+          # machine's helper among the two the way a person's download has them.
+          tar -czf build/Fleet-helper-linux.tar.gz -C build helper
+          mkdir -p ~/download && tar -xzf build/Fleet-helper-linux.tar.gz -C ~/download
+          cd ~/download/helper
+          test ! -e fleetd.gz && test -e fleetd-linux-amd64.gz && test -e fleetd-linux-arm64.gz
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$GITHUB_WORKSPACE/build/key"
+          cp "$GITHUB_WORKSPACE/build/key" key
           sudo sh install.sh
           test ! -e key                                   # the key beside the script is gone once copied
           sudo test "$(sudo stat -c %a /var/lib/fleetd)" = 700

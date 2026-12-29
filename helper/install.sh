@@ -1,7 +1,8 @@
 #!/bin/sh
 # Puts Fleet's helper on this Linux machine, or takes it off, as root:
 #
-#   sudo sh install.sh            the helper beside this script (fleetd, or fleetd.gz), as a systemd service
+#   sudo sh install.sh            the helper beside this script (fleetd, fleetd.gz, or the release's
+#                                 fleetd-linux-amd64.gz or -arm64.gz for this machine), as a systemd service
 #   sudo sh install.sh --remove   stops it and takes it off, its key with it
 #
 # A file named key beside this script, 32 characters at least, becomes the key the helper's commands must carry, and is
@@ -35,12 +36,21 @@ if systemctl is-active --quiet fleet-watch 2> /dev/null; then
     fail "Fleet's watcher runs here and answers on port 4791 already; the helper is not needed on this machine."
 fi
 
+# The release's Fleet-helper-linux.tar.gz carries a helper for each kind of processor, fleetd-linux-amd64.gz and
+# fleetd-linux-arm64.gz, and this machine's is picked. The iPhone sends the one it picked as fleetd.gz.
+case "$(uname -m)" in
+    x86_64 | amd64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) arch=$(uname -m) ;;
+esac
 if [ -f "$here/fleetd.gz" ]; then
     gzip -dc "$here/fleetd.gz" > "$here/fleetd.new" || fail "could not unpack the helper"
 elif [ -f "$here/fleetd" ]; then
     cp "$here/fleetd" "$here/fleetd.new"
+elif [ -f "$here/fleetd-linux-$arch.gz" ]; then
+    gzip -dc "$here/fleetd-linux-$arch.gz" > "$here/fleetd.new" || fail "could not unpack the helper"
 else
-    fail "the helper (fleetd or fleetd.gz) is not beside this script"
+    fail "there is no helper for this machine's processor ($(uname -m)) beside this script"
 fi
 chmod 0755 "$here/fleetd.new"
 "$here/fleetd.new" --version > /dev/null 2>&1 || { rm -f "$here/fleetd.new"; fail "the helper does not run on this machine ($(uname -m))"; }
