@@ -57,8 +57,8 @@
   <h2>A computer has no Restart button</h2>
   <p>Restart may be turned off on that computer. On a Mac, Fleet's menu has <b>iPhones › Turn On Restart from iPhones</b>. On Linux, <code>sudo fleetd --restart on</code>; on Windows, <code>&amp; "C:\Program Files\Fleet\fleetd.exe" --restart on</code> in PowerShell run as administrator. The same with <code>off</code> turns it off.</p>
 
-  <h2>Windows blocked the helper</h2>
-  <p>Fleet's Windows helper isn't signed yet, because signing costs money. Most PCs run it without a word, but a Windows 11 PC with Smart App Control on blocks it. Turn Smart App Control off in <b>Windows Security › App &amp; browser control › Smart App Control settings</b>, then run the install command again.</p>
+  <h2>Windows won't run the helper</h2>
+  <p>Fleet's Windows helper isn't signed yet, because signing costs money. A Windows 11 PC with Smart App Control turned on won't run unsigned programs, so Fleet's helper doesn't work on it for now. You can see whether yours has it on in <b>Windows Security › App &amp; browser control › Smart App Control settings</b>. Please leave it on: it protects the whole PC, and on some versions of Windows it can't be turned back on without resetting the PC.</p>
 
   <h2>Pairing another iPhone</h2>
   <p>On a Mac, tap the Mac on the new iPhone and click Allow on the Mac. On Linux, run <code>sudo fleetd --pair</code>; on Windows, <code>&amp; "C:\Program Files\Fleet\fleetd.exe" --pair</code> in PowerShell run as administrator. Then tap the computer on the iPhone, and answer <code>y</code> when both show the same six digits.</p>

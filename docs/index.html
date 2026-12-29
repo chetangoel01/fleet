@@ -109,7 +109,7 @@
 sudo sh helper/install.sh</code></pre>
       </div>
       <div>
-        <div><h3>Windows</h3><p>Windows 10 or 11. Paste into PowerShell, run as administrator.</p></div>
+        <div><h3>Windows</h3><p>Windows 10 or 11, except PCs with Smart App Control turned on, for now. Paste into PowerShell, run as administrator.</p></div>
         <pre><code>Set-ExecutionPolicy Bypass -Scope Process -Force
 $ProgressPreference = 'SilentlyContinue'
 iwr https://github.com/chetangoel01/fleet/releases/latest/download/Fleet-helper-windows.zip -OutFile $env:TEMP\fleet.zip
@@ -146,8 +146,8 @@ Expand-Archive $env:TEMP\fleet.zip $env:TEMP\fleet -Force
         <p>Macs with Apple silicon on macOS 15 or later, 64-bit Linux machines that use systemd (Ubuntu, Debian, Fedora, Raspberry Pi OS and most others), and Windows 10 and 11 PCs. The iPhone app needs iOS 26.</p>
       </details>
       <details>
-        <summary>Windows says it blocked the helper.</summary>
-        <p>The Windows helper isn't signed yet, because signing costs money. Most PCs run it without a word, but on a Windows 11 PC with Smart App Control turned on, Windows blocks it. You can turn Smart App Control off in Windows Security, under App &amp; browser control, and run the command again.</p>
+        <summary>Does it work on every Windows PC?</summary>
+        <p>Not yet. Fleet's Windows helper isn't signed, because signing costs money, and a Windows 11 PC with Smart App Control turned on won't run unsigned programs, so the helper doesn't run there for now. Please leave Smart App Control on: it protects the whole PC. Other Windows 10 and 11 PCs run the helper from the command above.</p>
       </details>
       <details>
         <!-- DRAFT: Windows and Mac removal as the launch versions will do it; today a Mac's is brew uninstall --cask fleet. -->
