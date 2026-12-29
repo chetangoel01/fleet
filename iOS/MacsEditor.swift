@@ -60,6 +60,7 @@ struct MacsEditor: View {
                             .keyboardType(.URL)
                             .submitLabel(.done)
                             .focused($typing)
+                            .accessibilityIdentifier("address")
                             .onSubmit { if addable { add(entered) } }
                         Button("Add") { add(entered) }.disabled(!addable)
                     }

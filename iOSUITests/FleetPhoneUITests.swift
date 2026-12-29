@@ -962,7 +962,8 @@ final class FleetPhoneUITests: XCTestCase {
     }
 
     private func add(_ name: String) {
-        let field = app.textFields["Tailscale address or name"]
+        // By its identifier: its placeholder changes once a Mac added lists the tailnet.
+        let field = app.textFields["address"]
         // Below the Macs added, the Wi‑Fi's list and the tailnet's: the list draws it only once scrolled to.
         for _ in 0..<6 where !field.waitForExistence(timeout: 1) { app.swipeUp() }
         XCTAssertTrue(field.waitForExistence(timeout: 5))
