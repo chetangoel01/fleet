@@ -1545,12 +1545,21 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.appearance = NSAppearance(named: .aqua)
         }
         // "--open" opens the menu once at launch, and "--window PAGE" the window, for checking them on screen.
-        if arguments.contains("--open") { item.button?.perform(#selector(NSButton.performClick(_:)), with: nil, afterDelay: 0.1) }
+        if arguments.contains("--open") { perform(#selector(openMenuForChecking), with: nil, afterDelay: 0.1) }
         if let flag = arguments.firstIndex(of: "--window") {
             // "--height N" after the page makes the window that tall, to capture a page whole.
             let height = arguments.firstIndex(of: "--height").flatMap { arguments.dropFirst($0 + 1).first }.flatMap { Double($0) }
             openWindow(arguments.dropFirst(flag + 1).first.flatMap(Page.init(named:)) ?? .overview, printNumber: true, checkHeight: height.map { CGFloat($0) })
         }
+    }
+
+    /// "--open": the menu on its own, under the menu bar 80 points from the right, rather than from the menu bar item.
+    /// A second copy's item is often hidden behind the camera on a full menu bar, and its menu then opened partly off
+    /// the screen, where a picture of it could not be taken whole. (macOS 27 puts the menu against the menu bar
+    /// whatever height it is asked for, so only the across is chosen here.)
+    @objc private func openMenuForChecking() {
+        guard let screen = NSScreen.main?.visibleFrame else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: screen.maxX - menu.size.width - 80, y: screen.maxY), in: nil)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
