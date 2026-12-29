@@ -36,9 +36,10 @@ struct Overview: View {
                     .navigationTransition(.zoom(sourceID: name, in: cards))
             }
             .sheet(isPresented: $editing) { MacsEditor() }
-            // Here, not on the first screen, so the pairing stays to say the computer is added as the cards take its place.
-            .pairingNearby($picked, looking: false)
         }
+        // Here, not on the first screen, so the pairing stays to say the computer is added as the cards take its place;
+        // and on the stack, apart from the Macs sheet on the view inside it.
+        .pairingNearby($picked, looking: false)
     }
 
     /// The whole fleet in a few words, and when it last answered: "All well · 6:40 PM" or "Needs a look · 6:40 PM".
