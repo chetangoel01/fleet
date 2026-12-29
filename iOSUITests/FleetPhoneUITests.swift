@@ -769,7 +769,8 @@ final class FleetPhoneUITests: XCTestCase {
         let power = app.buttons["power vps"]
         XCTAssertTrue(power.waitForExistence(timeout: 5), "the power button needs the key the helper holds")
         power.tap()
-        let restart = app.buttons["Restart"]
+        // The power button itself reads "Restart" when that is all it does, so the dialog's button is the other one.
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND identifier != 'power vps'")).firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Sleep"].exists)
         XCTAssertFalse(app.buttons["Lock Screen"].exists)
