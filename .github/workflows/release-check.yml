@@ -238,11 +238,23 @@ jobs:
             echo "::warning::Fleet $VERSION has no build for this Mac's processor ($(uname -m)): it will not open here."
             exit 0
           fi
-          open /Applications/Fleet.app
+          started=$(date '+%Y-%m-%d %H:%M:%S')
+          open --stdout "$PWD/fleet.out" --stderr "$PWD/fleet.err" /Applications/Fleet.app
           for _ in $(seq 1 60); do
             curl -sf http://127.0.0.1:4790/status > status.json 2> /dev/null && break
             sleep 2
           done
+          if [ ! -s status.json ]; then
+            echo "::error::The helper did not answer on 127.0.0.1:4790 within 2 minutes of Fleet's first open."
+            echo "--- Fleet's own output"; cat fleet.out fleet.err
+            echo "--- launchd"; launchctl print "gui/$(id -u)" | grep -i fleet || echo "no Fleet job in gui/$(id -u)"
+            echo "--- Login Items"; sudo sfltool dumpbtm 2>&1 | grep -i -B3 -A12 fleet | head -60
+            echo "--- smd and Background Task Management since Fleet opened"
+            log show --start "$started" --style compact \
+              --predicate 'process == "smd" OR process == "backgroundtaskmanagementd" OR process == "BackgroundTaskManagementAgent" OR subsystem == "com.apple.backgroundtaskmanagement" OR (process == "Fleet")' \
+              2>/dev/null | tail -60
+            exit 1
+          fi
           launchctl print "gui/$(id -u)/com.chetangoel.fleetd" | head -20 || true
           python3 - <<'PY'
           import json, os
