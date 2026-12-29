@@ -118,7 +118,8 @@ fi
 print "==> Packing the helpers for Linux and Windows"
 # What a Linux machine's or Windows PC's owner downloads from the release: the helper with its installer (helper/).
 helper/build.sh
-helpers=($out/Fleet-helper-linux.tar.gz $out/Fleet-helper-windows.zip)
+# Whole paths: zip writes from inside build/helper-windows, where $out does not lead (0.4.10's first run stopped there).
+helpers=($PWD/$out/Fleet-helper-linux.tar.gz $PWD/$out/Fleet-helper-windows.zip)
 tar -czf $helpers[1] -C build helper
 (cd build/helper-windows && zip -q -X $helpers[2] fleetd-windows-amd64.exe fleetd-windows-arm64.exe install.ps1)
 
