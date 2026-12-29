@@ -109,7 +109,7 @@ struct Saved: Codable, Hashable, Identifiable {
         if let pin, let lan, let url = URL(string: "https://\(lan)/status") {
             return Machine(name: shown, url: url, sleeps: !alwaysOn, server: alwaysOn, key: PairedKeys.key(for: pin))
         }
-        return Machine(name: shown, url: URL(string: "http://\(name):\(Self.helperPort)/status")!, sleeps: !alwaysOn, server: alwaysOn)
+        return Machine(name: shown, url: URL(string: "http://\(name):\(Self.helperPort)/status")!, sleeps: !alwaysOn, server: alwaysOn, system: system)
     }
 
     /// The port the helpers are asked on: 4791, where Tailscale forwards. A UI test with a scratch helper on the Mac's
@@ -458,7 +458,7 @@ final class Store {
             pending.insert(name)
             return Task {
                 let sent = Date()
-                let answer = await fetch(machine)
+                let answer = await fetch(machine, key: key)
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
                 pending.remove(name)

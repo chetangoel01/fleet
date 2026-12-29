@@ -321,6 +321,12 @@ func (*server) answer(w http.ResponseWriter, r *http.Request, lan bool) {
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/status" && r.URL.RawQuery == "" {
+		// Over Tailscale only with this machine's key or a paired phone's: any device on the tailnet reaches the port,
+		// and the status names what runs here. Whoever is on this machine reads it at 127.0.0.1 as before.
+		if !lan && !fromHere(r.RemoteAddr) && !keyed(r) {
+			answer(http.StatusUnauthorized, []byte(`{"error":"Fleet's key is needed"}`), "application/json")
+			return
+		}
 		countRequest()
 		answer(http.StatusOK, snapshot(), "application/json")
 		return

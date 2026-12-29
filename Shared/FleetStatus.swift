@@ -252,6 +252,7 @@ enum Action {
     case forgetPhone(mark: String, name: String)    // takes an iPhone paired over the home network off this Mac's list, after asking
     case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
     case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
+    case pairing(Bool)                      // opens pairing on this Mac for 10 minutes (true), or closes it
     case window
     case login
     case quit
@@ -343,6 +344,8 @@ func helperSession(for url: URL?) async -> URLSession {
 
 /// Why a helper paired over the home network answers nothing: it has taken this iPhone off, as from Fleet on that Mac.
 let notPaired = "no longer lets this iPhone in"
+/// Why a Linux machine's or Windows PC's helper answers nothing over Tailscale: from 0.4.12 its status needs a key there.
+let keyNeeded = "needs Fleet\u{2019}s key"
 
 enum Fetched {
     case waiting                // asked, or about to be, and not heard from since launch
@@ -351,15 +354,28 @@ enum Fetched {
     case watcher                // the Raspberry Pi's fleet-watch, which answers on the same port and is no Mac
 }
 
-func fetch(_ machine: Machine) async -> Fetched {
+/// Asks a machine for its status. A helper paired over the home network is asked with the key this iPhone made for it;
+/// a Linux machine's or Windows PC's helper, which from 0.4.12 answers over Tailscale only with a key, with `key`, the one
+/// its commands take. A Mac's helper is asked with none: Fleet's key goes nowhere it is not needed.
+func fetch(_ machine: Machine, key: String? = nil) async -> Fetched {
     if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
+    let sent = machine.key ?? (machine.isMac ? nil : key)
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
-    if let key = machine.key { request.setValue(key, forHTTPHeaderField: "X-Fleet-Key") }   // a paired helper answers nothing without it
+    if let sent { request.setValue(sent, forHTTPHeaderField: "X-Fleet-Key") }
     do {
         let (data, response) = try await helperSession(for: request.url).data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
         // A helper that pairing let this iPhone into, and that has since taken it off, says so.
-        if (response as? HTTPURLResponse)?.statusCode == 403 { return .failed(notPaired) }
+        case 403: return .failed(notPaired)
+        // One not known yet to be a Linux machine's or a Windows PC's asks for the key: asked again with it.
+        case 401 where sent == nil && key != nil:
+            var machine = machine
+            machine.system = machine.system ?? "linux"
+            return await fetch(machine, key: key)
+        case 401: return .failed(keyNeeded)
+        default: break
+        }
         struct Marker: Decodable { var watcher: String? }
         if (try? JSONDecoder().decode(Marker.self, from: data))?.watcher != nil { return .watcher }
         let decoder = JSONDecoder()

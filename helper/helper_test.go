@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -135,6 +136,45 @@ func TestStatusShape(t *testing.T) {
 	}
 	if ports := containers["items"].([]any)[0].(map[string]any)["ports"].([]any); len(ports) != 1 {
 		t.Errorf("ports counted twice: %v", ports)
+	}
+}
+
+// TestStatusOverTailscaleNeedsAKey: a request from another machine, as one over Tailscale comes, reads the status only
+// with this machine's key or a paired phone's; one from this machine reads it as before.
+func TestStatusOverTailscaleNeedsAKey(t *testing.T) {
+	_, key, _ := startScratch(t)
+	read := func(remote string, headers map[string]string) int {
+		request := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:4791/status", nil)
+		request.RemoteAddr = remote
+		for name, value := range headers {
+			request.Header.Set(name, value)
+		}
+		recorder := httptest.NewRecorder()
+		(&server{}).ServeHTTP(recorder, request)
+		return recorder.Code
+	}
+	for _, c := range []struct {
+		remote  string
+		headers map[string]string
+		want    int
+	}{
+		{"100.101.102.103:50000", nil, http.StatusUnauthorized},
+		{"100.101.102.103:50000", map[string]string{"X-Fleet-Key": strings.Repeat("cd34", 16)}, http.StatusUnauthorized},
+		{"100.101.102.103:50000", map[string]string{"X-Fleet-Key": key}, http.StatusOK},
+		{"127.0.0.1:50000", nil, http.StatusOK},
+		{"[::1]:50000", nil, http.StatusOK},
+	} {
+		if got := read(c.remote, c.headers); got != c.want {
+			t.Errorf("status from %s with %v: %d, want %d", c.remote, c.headers, got, c.want)
+		}
+	}
+	// A paired phone's key reads it too.
+	phoneKey := strings.Repeat("Ph_9", 11)
+	if !addPhone("Phone", phoneKey) {
+		t.Fatal("cannot add a phone")
+	}
+	if got := read("100.101.102.103:50000", map[string]string{"X-Fleet-Key": phoneKey}); got != http.StatusOK {
+		t.Errorf("status with a paired phone's key: %d", got)
 	}
 }
 

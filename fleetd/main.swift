@@ -846,15 +846,18 @@ func commandKey() -> String? {
     return key.utf8.count >= 32 ? key : nil
 }
 
-/// Whether a request carries this Mac's key in its X-Fleet-Key header, or the key of an iPhone let in by pairing. Every
-/// byte is compared, so how long the answer takes does not say how much of a guess was right.
+/// Whether a request carries this Mac's key in its X-Fleet-Key header, or the key of an iPhone let in by pairing.
 func keyed(_ lines: [String]) -> Bool {
     guard let value = header(lines, "X-Fleet-Key") else { return false }
-    if let key = commandKey() {
-        let given = Array(value.utf8), wanted = Array(key.utf8)
-        if given.count == wanted.count && zip(given, wanted).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 { return true }
-    }
+    if let key = commandKey(), sameSecret(value, key) { return true }
     return phoneKeyed(value)
+}
+
+/// Whether a key given is this one. Every byte is compared, so how long the answer takes does not say how much of a
+/// guess was right.
+func sameSecret(_ given: String, _ wanted: String) -> Bool {
+    let given = Array(given.utf8), wanted = Array(wanted.utf8)
+    return given.count == wanted.count && zip(given, wanted).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
 }
 
 /// What the status says of the key, so an iPhone can tell that its own is this Mac's without sending it: the
@@ -1942,6 +1945,20 @@ struct Pairing {
 var pairing: Pairing?
 /// No pairing begins for a while after one ends with Don't Allow, so a device on the network cannot keep asking.
 var quietUntil = Date.distantPast
+/// When the pairings of the last 10 minutes began: at most one every 2 seconds, and 20 in those 10 minutes.
+var pairingStarts: [Date] = []
+
+/// The file Fleet on this Mac writes, beside the key, while it takes pairing: from "Pair an iPhone…" in its menu, and
+/// the first time it opens. A pairing begins only in the 10 minutes after it was written, so a device on the home
+/// network cannot ask the person at this Mac at any time; it goes once an iPhone is let in. `--allow-answer`, which
+/// answers in place of a person for the check, takes pairing at any time.
+var pairingOpenFile: String { (stateFolder as NSString).appendingPathComponent("pairing-open") }
+func pairingOpen() -> Bool {
+    if allowAnswer != nil { return true }
+    guard let written = (try? FileManager.default.attributesOfItem(atPath: pairingOpenFile))?[.modificationDate] as? Date else { return false }
+    let age = Date().timeIntervalSince(written)
+    return age > -60 && age < 600
+}
 
 /// The six digits both sides show, as "482 913".
 func pairingDigits(fingerprint: String, key: String, phoneNonce: Data, helperNonce: Data) -> String {
@@ -1981,8 +1998,8 @@ func askToPair(_ name: String, _ digits: String, session: String) {
     }
     var details: [CFString: Any] = [
         kCFUserNotificationAlertHeaderKey: "Allow \u{201C}\(name)\u{201D}?",
-        kCFUserNotificationAlertMessageKey: "It asks to watch this Mac with Fleet, and to restart it, keep it awake or put it to sleep when you "
-            + "ask. Allow it only if Fleet on that iPhone shows\n\n\(digits)",
+        kCFUserNotificationAlertMessageKey: "It asks to see how this Mac is doing and use Fleet\u{2019}s controls on it, like restart and sleep. "
+            + "Allow it only if Fleet on that iPhone shows\n\n\(digits)",
         kCFUserNotificationDefaultButtonTitleKey: "Don\u{2019}t Allow",
         kCFUserNotificationAlternateButtonTitleKey: "Allow",
     ]
@@ -2014,6 +2031,8 @@ func finishPairing(_ session: String, allowed: Bool?) {
         list.append(Phone(name: current.name, keySHA256: hex(SHA256.hash(data: Data(key.utf8))), added: iso(Date())))
         current.state = savePhones(list) ? "allowed" : "ended"
         lastSnapshot = nil
+        // One iPhone let in closes pairing; "Pair an iPhone…" opens it again for the next.
+        if current.state == "allowed" { try? FileManager.default.removeItem(atPath: pairingOpenFile) }
     } else if allowed == false {
         current.state = "denied"
         quietUntil = Date().addingTimeInterval(15)
@@ -2029,8 +2048,9 @@ func finishPairing(_ session: String, allowed: Bool?) {
 /// commands (POST, X-Fleet, no Origin). Nil for any other request. On the work queue.
 func pairingAnswer(_ target: String, _ lines: [String]) -> (code: String, body: [String: Any])? {
     let refused = ("404 Not Found", [String: Any]())
-    // A pairing that ended, or whose iPhone went quiet, is forgotten after 2 minutes; the question goes with it.
-    if let current = pairing, Date().timeIntervalSince(current.changed) > 150 {
+    // A pairing that ended, or whose iPhone went quiet, is forgotten after 2 minutes; the question goes with it. One
+    // whose iPhone began it and never sent its key is forgotten after 20 seconds.
+    if let current = pairing, Date().timeIntervalSince(current.changed) > (current.state == "begun" ? 20 : 150) {
         if let question = current.question { CFUserNotificationCancel(question) }
         pairing = nil
     }
@@ -2039,7 +2059,25 @@ func pairingAnswer(_ target: String, _ lines: [String]) -> (code: String, body: 
         guard let fingerprint = lanFingerprint, let commitment = header(lines, "X-Fleet-Commit").flatMap(unhex), commitment.count == 32 else {
             return ("400 Bad Request", ["error": "a pairing begins with X-Fleet-Commit, 64 hexadecimal characters"])
         }
-        if pairing?.state == "asking" || Date() < quietUntil { return ("409 Conflict", ["error": "this Mac is answering another pairing"]) }
+        // One under way is never taken over: a device on the network could otherwise end every iPhone's pairing.
+        if pairing?.state == "begun" || pairing?.state == "asking" || Date() < quietUntil {
+            return ("409 Conflict", ["error": "this Mac is answering another pairing"])
+        }
+        // Pairing is closed: the iPhone says where to open it, and tries again until it is. "run" is for iPhones
+        // with Fleet from before 0.4.12, which show it as what to run.
+        guard pairingOpen() else {
+            return ("423 Locked", ["error": "this Mac is not taking pairing now", "open": "Pair an iPhone\u{2026}",
+                                   "run": "Pair an iPhone\u{2026} in Fleet\u{2019}s menu", "host": hostName()])
+        }
+        let now = Date()
+        pairingStarts.removeAll { now.timeIntervalSince($0) > 600 }
+        if let last = pairingStarts.last, now.timeIntervalSince(last) < 2 {
+            return ("429 Too Many Requests", ["error": "a pairing began a moment ago; try again in a few seconds"])
+        }
+        if pairingStarts.count >= 20 {
+            return ("429 Too Many Requests", ["error": "too many pairings began in the last 10 minutes; try again later"])
+        }
+        pairingStarts.append(now)
         let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
         let session = hex((0..<16).map { _ in UInt8.random(in: 0...255) })
         pairing = Pairing(session: session, name: cleanName(header(lines, "X-Fleet-Name")), commitment: commitment, nonce: nonce)
@@ -2082,7 +2120,7 @@ func forgetCommand(_ target: String, _ lines: [String]) -> (() -> Bool)? {
         let hash = hex(SHA256.hash(data: Data(key.utf8)))
         return { savePhones(phones().filter { $0.keySHA256 != hash }) }
     }
-    if target.hasPrefix("/phones/forget?mark="), let given = header(lines, "X-Fleet-Key"), given == commandKey() {
+    if target.hasPrefix("/phones/forget?mark="), let given = header(lines, "X-Fleet-Key"), let key = commandKey(), sameSecret(given, key) {
         let wanted = String(target.dropFirst("/phones/forget?mark=".count))
         guard wanted.count == 8, wanted.allSatisfy(\.isHexDigit) else { return nil }
         return {

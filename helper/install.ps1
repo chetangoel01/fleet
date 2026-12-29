@@ -10,11 +10,12 @@
 # phone yet, it then waits for one: Fleet on an iPhone on the same Wi‑Fi lists this PC, and the six digits the phone
 # shows are asked about here (fleetd --pair).
 #
-# A key for the helper's commands, as Macs set up before pairing share, comes from -Key or a file named "key" beside
-# this script (deleted once copied): Fleet on an iPhone that reaches the PC over Tailscale shows the command with its
-# key, and with one given the installer does not wait for a phone. Without one, a key the PC already has stays; a phone
-# paired needs none.
-param([switch]$Remove, [string]$Key)
+# A key for the helper's commands, as Macs set up before pairing share, comes from -AskKey, which asks for it without
+# showing it, -Key, or a file named "key" beside this script (deleted once copied). Fleet on an iPhone that reaches the
+# PC over Tailscale shows the command with -AskKey and the key to paste: a key typed into the command itself would stay
+# in PowerShell's history. With a key given the installer does not wait for a phone. Without one, a key the PC already
+# has stays; a phone paired needs none.
+param([switch]$Remove, [string]$Key, [switch]$AskKey)
 $ErrorActionPreference = 'Stop'
 
 $program = Join-Path $env:ProgramFiles 'Fleet'
@@ -34,6 +35,13 @@ function Stop-Helper {
     # The helper, and one an update has just renamed (fleetd.old.exe) should it still be leaving.
     Get-Process fleetd* -ErrorAction SilentlyContinue | Where-Object { $_.Path -like (Join-Path $program 'fleetd*.exe') } | Stop-Process -Force
     Start-Sleep -Milliseconds 500
+}
+
+if ($AskKey -and -not $Remove) {
+    $secure = Read-Host -AsSecureString "Fleet's key, as Fleet on the iPhone shows it"
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { $Key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    if (-not $Key.Trim()) { Fail 'no key was given.' }
 }
 
 if ($Remove) {

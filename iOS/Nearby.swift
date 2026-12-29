@@ -188,6 +188,7 @@ final class Pairing {
     enum Step: Equatable {
         case connecting
         case waiting(String)        // a Linux machine or Windows PC with nobody at `fleetd --pair`: what to run there
+        case opening(String)        // a Mac not taking pairing: the item in Fleet's menu there that opens it
         case showing(String)        // the six digits, while the computer asks
         case added
         case refused                // Don't Allow
@@ -227,14 +228,18 @@ final class Pairing {
         let commitment = hexString(SHA256.hash(data: nonce + Data(key.utf8)))
         let learning = PinCheck(pin: nil)
         let learner = pinnedSession(learning)
-        // A Linux machine or Windows PC asks in a terminal, and says what to run there while nobody is at one; this
-        // iPhone shows it and tries again every 2 seconds, for 10 minutes.
+        // A Linux machine or Windows PC asks in a terminal, and says what to run there while nobody is at one; a Mac
+        // from 0.4.12 takes pairing only while Fleet's menu there has it open, and says so. This iPhone shows what to
+        // do and tries again every 2 seconds, for 10 minutes; also when a pairing began there a moment ago (429).
         var begun: (code: Int, body: [String: Any])?
         let giveUp = Date().addingTimeInterval(600)
         while true {
             begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": phoneName, "X-Fleet-Commit": commitment]))
-            guard let waiting = begun, waiting.code == 423, Date() < giveUp, !Task.isCancelled else { break }
-            step = .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair")
+            guard let waiting = begun, [423, 429].contains(waiting.code), Date() < giveUp, !Task.isCancelled else { break }
+            if waiting.code == 423 {
+                step = if let open = waiting.body["open"] as? String { .opening(open) }
+                       else { .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair") }
+            }
             try? await Task.sleep(for: .seconds(2))
             if Task.isCancelled { return }
         }
@@ -464,6 +469,14 @@ struct PairSheet: View {
                     .padding(12)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 10))
                     Text("Fleet goes on by itself once it\u{2019}s running, and \(name) asks there about the six digits this iPhone shows.")
+                        .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    ProgressView().padding(.top, 4)
+                case .opening(let item):
+                    Text("Open pairing on \(name)").font(.title3.weight(.semibold))
+                    Text("Click Fleet\u{2019}s icon in the menu bar there, then iPhones \u{203A} \(item)")
+                        .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("pair-open")
+                    Text("Fleet goes on by itself once it\u{2019}s open, and \(name) asks there about the six digits this iPhone shows.")
                         .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     ProgressView().padding(.top, 4)
                 case .showing(let digits):
