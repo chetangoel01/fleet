@@ -470,6 +470,32 @@ final class FleetPhoneUITests: XCTestCase {
         keep("deleted")
     }
 
+    /// A Mac whose Fleet has not opened pairing (0.4.12 on): the iPhone says where to open it, keeps trying, and gives up
+    /// when told to, with nothing asked on the Mac. The scratch helper on 127.0.0.1:4803 (remote-test-servers.sh) has no
+    /// pairing-open beside its key and nothing to answer its question.
+    func testMacPairingClosed() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_REMOTE"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        let dir = URL(fileURLWithPath: stand).appendingPathComponent("closed")
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4803", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-mac"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the computer on this Wi‑Fi")
+        row.tap()
+        let open = app.staticTexts["pair-open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10), "the iPhone must say where to open pairing")
+        XCTAssertTrue(open.label.hasSuffix("iPhones \u{203A} Pair an iPhone\u{2026}"), open.label)
+        XCTAssertFalse(app.staticTexts["pair-digits"].exists)
+        sleep(5)    // it keeps asking, every 2 seconds
+        keep("pairing closed")
+        XCTAssertFalse(app.staticTexts["pair-digits"].exists, "no pairing may begin while it is closed")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+        let log = (try? String(contentsOf: dir.appendingPathComponent("helper.log"), encoding: .utf8)) ?? ""
+        XCTAssertFalse(log.contains("asking whether"), "nothing may be asked on the Mac")
+    }
+
     func testRemoteSetup() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let stand = environment["FLEET_REMOTE"], let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
@@ -1021,7 +1047,8 @@ final class FleetPhoneUITests: XCTestCase {
         keep("windows page")
         app.navigationBars.buttons.firstMatch.tap()
 
-        // A PC whose helper does not answer: the steps on the PC, and the installer's command with this iPhone's key.
+        // A PC whose helper does not answer: the steps on the PC, the installer's command, and this iPhone's key to give
+        // it when it asks (never in the command, which PowerShell's history would keep).
         let desk = app.buttons["desk"]
         XCTAssertTrue(desk.waitForExistence(timeout: 10))
         for _ in 0..<3 where !desk.isHittable { app.swipeUp() }
@@ -1035,9 +1062,11 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Run its installer as administrator"].exists)
         let shown = app.staticTexts["windows-command"]
         XCTAssertTrue(shown.exists)
-        XCTAssertTrue(shown.label.hasPrefix("powershell -ExecutionPolicy Bypass -File install.ps1 -Key \""), shown.label)
-        XCTAssertTrue(shown.label.replacingOccurrences(of: " ", with: "").contains(key), "the command carries this iPhone's key")
-        XCTAssertFalse(app.staticTexts["Type this iPhone's key when it asks"].exists)
+        XCTAssertEqual(shown.label, "powershell -ExecutionPolicy Bypass -File install.ps1 -AskKey")
+        XCTAssertFalse(shown.label.replacingOccurrences(of: " ", with: "").contains(key), "the command must not carry the key")
+        let given = app.staticTexts["windows-key"]
+        XCTAssertTrue(given.exists, "the key to give the installer")
+        XCTAssertEqual(given.label.replacingOccurrences(of: " ", with: ""), key)
         sleep(1)
         keep("windows steps")
         app.navigationBars["Install Fleet's Helper"].buttons["Done"].tap()

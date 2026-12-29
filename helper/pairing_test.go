@@ -71,11 +71,13 @@ func startLanScratch(t *testing.T) (address, local string) {
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*identity}}
 	go serve(tls.NewListener(nearbyOnly{listener}, config), lanServer{inner: &server{}})
+	// Pairings may begin one after another here, but for the check of that limit itself.
+	startGap = 0
 	t.Cleanup(func() {
 		listener.Close()
 		*allowAnswer = ""
 		pairingLock.Lock()
-		pairing, quietUntil, listeningUntil = nil, time.Time{}, time.Time{}
+		pairing, quietUntil, listeningUntil, starts, startGap = nil, time.Time{}, time.Time{}, nil, 2*time.Second
 		pairingLock.Unlock()
 	})
 	return listener.Addr().String(), local
@@ -187,6 +189,59 @@ func TestPairingOnTheHomeNetwork(t *testing.T) {
 	p.waitFor(t, session, "denied")
 	if code, _, _, _ := p.pair(t, "Phone"); code != http.StatusConflict {
 		t.Fatalf("a pairing just after Don't Allow: %d", code)
+	}
+}
+
+// TestPairingStartsAreLimited: a pairing under way is never taken over, one begins at most every 2 s, at most 20 in 10
+// minutes, and a phone that begins and never sends its key holds the machine 20 s at most.
+func TestPairingStartsAreLimited(t *testing.T) {
+	address, _ := startLanScratch(t)
+	p := newPhone(address)
+	*allowAnswer = "yes"
+	begin := func() int {
+		commit := sha256.Sum256([]byte("a number and a key"))
+		code, _ := p.ask(http.MethodPost, "/pair/begin", map[string]string{"X-Fleet-Commit": hex.EncodeToString(commit[:])})
+		return code
+	}
+	if code := begin(); code != http.StatusOK {
+		t.Fatalf("the first pairing: %d", code)
+	}
+	if code := begin(); code != http.StatusConflict {
+		t.Fatalf("a second while the first is under way: %d", code)
+	}
+	// The first phone never sends its key: 20 s later another may begin.
+	pairingLock.Lock()
+	pairing.changed = time.Now().Add(-finishLife - time.Second)
+	pairingLock.Unlock()
+	if code := begin(); code != http.StatusOK {
+		t.Fatalf("after a pairing whose phone went quiet: %d", code)
+	}
+
+	pairingLock.Lock()
+	pairing, starts, startGap = nil, nil, 2*time.Second
+	pairingLock.Unlock()
+	begin()
+	pairingLock.Lock()
+	pairing = nil
+	pairingLock.Unlock()
+	if code := begin(); code != http.StatusTooManyRequests {
+		t.Fatalf("a pairing begun within 2 s of the last: %d", code)
+	}
+
+	pairingLock.Lock()
+	pairing, startGap, starts = nil, 0, nil
+	for range mostStarts {
+		starts = append(starts, time.Now().Add(-time.Minute))
+	}
+	pairingLock.Unlock()
+	if code := begin(); code != http.StatusTooManyRequests {
+		t.Fatalf("a 21st pairing in 10 minutes: %d", code)
+	}
+	pairingLock.Lock()
+	starts[0] = time.Now().Add(-startsSpan - time.Second)
+	pairingLock.Unlock()
+	if code := begin(); code != http.StatusOK {
+		t.Fatalf("once one of the 20 is over 10 minutes old: %d", code)
 	}
 }
 

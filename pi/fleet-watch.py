@@ -25,7 +25,7 @@ The Pi takes these requests on its Tailscale address only, so nothing outside th
 Needs Python 3, the cryptography package and curl built with HTTP/2 (Raspberry Pi OS has all three).
 """
 import argparse, base64, calendar, collections, datetime, glob, hashlib, hmac, ipaddress, json, math, os, platform, plistlib, re, select, socket, subprocess, sys, tempfile, threading, time
-import urllib.parse, urllib.request
+import urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -261,6 +261,10 @@ def answers(url):
         with opener.open(url, timeout=8) as reply:
             reply.read(1 << 20)
             return reply.status == 200
+    except urllib.error.HTTPError as refused:
+        # A Linux machine's or Windows PC's helper from 0.4.12 gives its status over the tailnet only with Fleet's key,
+        # which the watcher does not send: a 401 from it is an answer all the same.
+        return refused.code == 401
     except Exception:
         return False
 

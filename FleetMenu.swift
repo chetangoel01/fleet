@@ -393,6 +393,7 @@ extension Action {
         case .forgetPhone: "xmark.circle"
         case .helperSettings: "gearshape"
         case .restartFromPhones(let on): on ? "restart" : "nosign"
+        case .pairing(let open): open ? "iphone.radiowaves.left.and.right" : "xmark.circle"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -821,7 +822,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                         children: scheduled, dim: scheduled.contains { $0.dim }))
     }
     rows += fan
-    rows += [.separator, phonesRow(pairedPhones(), restartOff: restartTurnedOffHere())]
+    rows += [.separator, phonesRow(pairedPhones(), restartOff: restartTurnedOffHere(), pairingUntil: pairingOpenUntil())]
     rows += [.separator] + (isOwnFleet ? [Row(title: "Sync Assistant Setup…", action: .claude(prompt: syncPrompt))] : [])
     rows += [Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
@@ -1020,6 +1021,7 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .forgetPhone(let mark, _): "  →  forgets the iPhone \(mark), after asking"
         case .helperSettings: "  →  opens Login Items in System Settings"
         case .restartFromPhones(let on): on ? "  →  lets the iPhones restart this Mac" : "  →  stops the iPhones restarting this Mac"
+        case .pairing(let open): open ? "  →  takes pairing for 10 minutes" : "  →  stops taking pairing"
         case .quit: "  →  quits"
         case nil: ""
         }
@@ -1244,7 +1246,7 @@ final class Fleet {
             let ask = asked[index]
             pending.insert(index)
             Task {
-                let answer = await fetch(machines[index])
+                let answer = await fetch(machines[index], key: helperKey())
                 guard asked[index] == ask else { return }      // asked again since: that answer is the one to show
                 answers[index] = answer
                 if case .status(let status) = answer {
@@ -1285,7 +1287,7 @@ extension Fleet {
                   !machines.contains(where: { $0.url.host == address }) else { continue }
             probed.insert(address)
             Task {
-                guard case .status(let status) = await fetch(helperMachine(address, address: address, system: peer.os ?? "linux")),
+                guard case .status(let status) = await fetch(helperMachine(address, address: address, system: peer.os ?? "linux"), key: helperKey()),
                       let system = status.system, system == peer.os,
                       !machines.contains(where: { $0.url.host == address || $0.name == status.host }) else { return }
                 adopt(helperMachine(status.host, address: address, system: system), answer: status)
@@ -1404,6 +1406,8 @@ func carryOut(_ action: Action) {
         SMAppService.openSystemSettingsLoginItems()
     case .restartFromPhones(let on):
         restartFromPhones(on)
+    case .pairing(let open):
+        takePairing(open)
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.
@@ -1473,7 +1477,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // "--dump status.json" shows the menu a saved status would give, for rows that are rare live.
             let saved = CommandLine.arguments.dropFirst(flag + 1).first.flatMap { $0.hasPrefix("-") ? nil : Machine(name: "saved status", url: URL(fileURLWithPath: $0), server: true) }
             Task {
-                let fetched = if let saved { [(saved, await fetch(saved))] } else { await fetchAll() }
+                let fetched = if let saved { [(saved, await fetch(saved, key: helperKey()))] } else { await fetchAll() }
                 var pi: PiState?
                 if let url = watcherURL {
                     let answer = await fetchWatcher(url)
@@ -1504,7 +1508,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func fetchAll() async -> [(Machine, Fetched)] {
         await withTaskGroup(of: (Int, Fetched).self) { group in
             for (index, machine) in machines.enumerated() {
-                group.addTask { (index, await fetch(machine)) }
+                group.addTask { (index, await fetch(machine, key: helperKey())) }
             }
             var results = [Fetched?](repeating: nil, count: machines.count)
             for await (index, fetched) in group { results[index] = fetched }
@@ -1530,6 +1534,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu?.addItem(holder)
         fleet.changed = { [weak self] in self?.show() }
         startHelper()               // on a Mac where Fleet was not put by Homebrew, the first time it opens
+        takePairingOnFirstOpen()    // so an iPhone can pair at once, the first time Fleet opens on a Mac
         fleet.refresh()
         takeKeyOffClipboard()       // a key left there when Fleet last stopped
         let arguments = CommandLine.arguments

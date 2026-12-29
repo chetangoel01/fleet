@@ -196,12 +196,20 @@ var (
 	quietUntil time.Time
 	// Until when someone is at `fleetd --pair` to answer; it asks again at least every 20 s while it runs.
 	listeningUntil time.Time
+	// When the pairings of the last 10 minutes began, so a device on the network cannot begin them without end.
+	starts []time.Time
+	// The shortest time between two pairings' beginnings: a phone begins once, and tries again after 2 s.
+	startGap = 2 * time.Second
 )
 
-// How long a question waits for an answer, and how long a pairing is kept after it last changed.
+// How long a question waits for an answer, how long a pairing is kept after it last changed, how long a phone that
+// began one has to send its key, and how many pairings may begin in 10 minutes, as long as `fleetd --pair` waits.
 const (
 	questionLife = 2 * time.Minute
 	pairingLife  = 150 * time.Second
+	finishLife   = 20 * time.Second
+	mostStarts   = 20
+	startsSpan   = 10 * time.Minute
 )
 
 // sweepPairing ends a question nobody answered and forgets a pairing gone quiet. With pairingLock held.
@@ -212,9 +220,29 @@ func sweepPairing(now time.Time) {
 	if pairing.state == "asking" && now.Sub(pairing.changed) > questionLife {
 		pairing.state, pairing.changed = "ended", now
 	}
-	if now.Sub(pairing.changed) > pairingLife {
+	if now.Sub(pairing.changed) > pairingLife || (pairing.state == "begun" && now.Sub(pairing.changed) > finishLife) {
 		pairing = nil
 	}
+}
+
+// underWay says whether a pairing is between its beginning and its answer, which no other may take the place of.
+// With pairingLock held.
+func underWay() bool {
+	return pairing != nil && (pairing.state == "begun" || pairing.state == "asking")
+}
+
+// tooSoon says why a pairing may not begin now, as a phone shows it, when one began less than 2 s ago or 20 have in
+// the last 10 minutes; "" when it may, and then counts it. With pairingLock held.
+func tooSoon(now time.Time) string {
+	starts = slices.DeleteFunc(starts, func(t time.Time) bool { return now.Sub(t) > startsSpan })
+	switch {
+	case len(starts) > 0 && now.Sub(starts[len(starts)-1]) < startGap:
+		return "a pairing began a moment ago; try again in a few seconds"
+	case len(starts) >= mostStarts:
+		return "too many pairings began in the last 10 minutes; try again later"
+	}
+	starts = append(starts, now)
+	return ""
 }
 
 // someoneToAsk says whether a pairing can be answered now: `fleetd --pair` is waiting, or --allow-answer answers.
@@ -271,12 +299,16 @@ func answerPairing(target string, r *http.Request) (int, any, bool) {
 		if err != nil || len(commitment) != 32 || lanFingerprint() == "" {
 			return http.StatusBadRequest, map[string]any{"error": "a pairing begins with X-Fleet-Commit, 64 hexadecimal characters"}, true
 		}
-		if (pairing != nil && pairing.state == "asking") || now.Before(quietUntil) {
+		// One under way is never taken over: a device on the network could otherwise end every phone's pairing.
+		if underWay() || now.Before(quietUntil) {
 			return http.StatusConflict, map[string]any{"error": "this machine is answering another pairing"}, true
 		}
 		// Nobody to ask: the phone says what to run here, and tries again until it runs.
 		if !someoneToAsk(now) {
 			return http.StatusLocked, map[string]any{"error": "nobody is here to answer", "run": pairingCommand(), "host": hostName()}, true
+		}
+		if why := tooSoon(now); why != "" {
+			return http.StatusTooManyRequests, map[string]any{"error": why}, true
 		}
 		pairing = &pairingState{session: hex.EncodeToString(randomBytes(16)), name: cleanName(header("X-Fleet-Name")),
 			commitment: commitment, nonce: randomBytes(16), state: "begun", changed: now}
