@@ -1859,6 +1859,23 @@ func makeIdentity(_ file: String) {
     }
 }
 
+/// Whether an address is one of a home's or a tailnet's: private IPv4 (10/8, 172.16/12, 192.168/16), link-local, Tailscale's
+/// 100.64/10, loopback, or IPv6's unique local, link-local or loopback addresses.
+func nearby(_ host: NWEndpoint.Host) -> Bool {
+    switch host {
+    case .ipv4(let address):
+        let b = Array(address.rawValue)
+        return b[0] == 10 || b[0] == 127 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && (64...127).contains(b[1]))
+    case .ipv6(let address):
+        let b = Array(address.rawValue)
+        if let mapped = address.asIPv4 { return nearby(.ipv4(mapped)) }
+        return address == .loopback || (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)
+    default:
+        return false
+    }
+}
+
 /// The certificate's fingerprint while the helper answers on the home network, for the status.
 var lanFingerprint: String?
 
@@ -2147,6 +2164,12 @@ var connectionsSoFar = 0
 let mostConnections = 64
 
 func handle(_ connection: NWConnection, lan: Bool = false) {
+    // The home network's port answers only the networks a home or a tailnet has; a Mac with an address on the open
+    // internet does not answer it there.
+    if lan, case .hostPort(let host, _) = connection.endpoint, !nearby(host) {
+        connection.cancel()
+        return
+    }
     connectionsSoFar += 1
     let number = connectionsSoFar
     if openConnections.count >= mostConnections {
