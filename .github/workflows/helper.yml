@@ -62,6 +62,23 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:4790/status)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart)" = 404
           sudo journalctl -u fleetd --no-pager | tail -20
+      - name: Pair a phone
+        run: |
+          code=$(sudo fleetd --pair | grep -oE '[0-9A-Z]{4}(-[0-9A-Z]{4}){3}')
+          phone=$(openssl rand -hex 32)
+          pair() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Pair: $1" -H "X-Fleet-Key: $phone" -H 'X-Fleet-Name: CI phone' http://127.0.0.1:4790/pair; }
+          test "$(pair AAAA-AAAA-AAAA-AAAA)" = 404
+          test "$(pair "$code")" = 200
+          test "$(pair "$code")" = 404   # once only
+          sudo fleetd --phones | grep -q 'CI phone'
+          test "$(sudo stat -c %a /var/lib/fleetd/phones.json)" = 600
+          ! sudo grep -q "$phone" /var/lib/fleetd/phones.json
+          mark=$(printf '%s' "$phone" | sha256sum | cut -c1-8)
+          curl -sf http://127.0.0.1:4790/status | python3 -c "import json,sys; p=json.load(sys.stdin)['phones']; assert p == ['$mark'], p"
+          # The phone's key is taken: a container that isn't there is a 502, where a refused command is a 404.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $phone" http://127.0.0.1:4790/containers/nope/start)" = 502
+          sudo fleetd --forget "$mark"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $phone" http://127.0.0.1:4790/containers/nope/start)" = 404
       - name: Updates, as the service reads them
         run: |
           # Read in the background a few seconds after the start, under the service's read-only view of the disk.
@@ -131,6 +148,28 @@ jobs:
           if ($code -ne '404') { throw "a page's own name got $code" }
           $code = curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart
           if ($code -ne '404') { throw "a command without the key got $code" }
+      - name: Pair a phone
+        shell: pwsh
+        run: |
+          $fleetd = "$env:ProgramFiles\Fleet\fleetd.exe"
+          $said = & $fleetd --pair | Out-String
+          $code = [regex]::Match($said, '[0-9A-Z]{4}(-[0-9A-Z]{4}){3}').Value
+          $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $phone = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+          function Pair($c) { curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' -H "X-Fleet-Pair: $c" -H "X-Fleet-Key: $phone" -H 'X-Fleet-Name: CI phone' http://127.0.0.1:4790/pair }
+          if ((Pair 'AAAA-AAAA-AAAA-AAAA') -ne '404') { throw 'a wrong code was taken' }
+          if ((Pair $code) -ne '200') { throw "the code from --pair was refused: $said" }
+          if ((Pair $code) -ne '404') { throw 'a code was good twice' }
+          $mark = (-join ([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($phone)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 8)
+          $status = Invoke-RestMethod http://127.0.0.1:4790/status
+          if ($status.phones -notcontains $mark) { throw "status phones $($status.phones), want $mark" }
+          if (-not ((& $fleetd --phones | Out-String) -match 'CI phone')) { throw '--phones does not list it' }
+          $access = (Get-Acl "$env:ProgramData\Fleet\phones.json").Access | ForEach-Object { $_.IdentityReference.Value }
+          $access
+          if ($access | Where-Object { $_ -match 'Users|Everyone' }) { throw 'phones.json is readable beyond administrators' }
+          if ((Get-Content "$env:ProgramData\Fleet\phones.json" -Raw) -match $phone) { throw 'phones.json holds the key itself' }
+          & $fleetd --forget $mark
+          if ($LASTEXITCODE -ne 0) { throw '--forget failed' }
       - name: Updates, as the task reads them
         shell: pwsh
         run: |

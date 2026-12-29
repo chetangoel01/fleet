@@ -40,6 +40,9 @@ var (
 	once          = flag.Bool("once", false, "print the status and leave")
 	waitForIt     = flag.Bool("wait", false, "wait up to 20 s for the helper on 127.0.0.1:4790 to answer, say what it answered, and leave")
 	showVersion   = flag.Bool("version", false, "print the version and leave")
+	pairPhone     = flag.Bool("pair", false, "print a code that pairs one phone, good once for 15 minutes, and leave (as root or an administrator)")
+	listPhones    = flag.Bool("phones", false, "list the paired phones by their marks, and leave")
+	forgetMark    = flag.String("forget", "", "let the paired phone with this mark go, and leave")
 )
 
 // The helper's own port on every system, which Tailscale forwards 4791 to on a Mac. Here 4791 is answered on the
@@ -86,6 +89,15 @@ func main() {
 	}
 	if *waitForIt {
 		os.Exit(waitForHelper())
+	}
+	if *pairPhone {
+		os.Exit(printPairingCode())
+	}
+	if *listPhones {
+		os.Exit(printPhones())
+	}
+	if *forgetMark != "" {
+		os.Exit(forgetFromCommandLine(*forgetMark))
 	}
 	startSampler()
 	startSlowReadings()
@@ -278,6 +290,11 @@ func (*server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target, isCommand := commandTarget(r)
+	if isCommand && target == "/pair" {
+		code, body := answerPair(r)
+		answer(code, body, "application/json")
+		return
+	}
 	if !isCommand || !keyed(r) {
 		answer(http.StatusNotFound, empty, "application/json")
 		return
@@ -349,14 +366,18 @@ func commandKey() string {
 	return key
 }
 
-// keyed says whether a request carries this machine's key in its X-Fleet-Key header, compared in constant time.
+// keyed says whether a request carries this machine's key, or a paired phone's, in its X-Fleet-Key header, compared
+// in constant time.
 func keyed(r *http.Request) bool {
-	key := commandKey()
 	given := r.Header.Values("X-Fleet-Key")
-	if key == "" || len(given) != 1 {
+	if len(given) != 1 {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(strings.TrimSpace(given[0])), []byte(key)) == 1
+	value := strings.TrimSpace(given[0])
+	if key := commandKey(); key != "" && subtle.ConstantTimeCompare([]byte(value), []byte(key)) == 1 {
+		return true
+	}
+	return phoneKeyed(value)
 }
 
 // mark is the first eight characters of a secret's SHA-256, as the status gives the key's: enough to tell whether two

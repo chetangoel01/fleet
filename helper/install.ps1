@@ -90,4 +90,10 @@ New-NetFirewallRule -DisplayName $task -Direction Inbound -Action Allow -Protoco
 
 Start-ScheduledTask -TaskName $task
 & $binary --wait
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# A PC with no key and no phone yet gets a code to pair the first phone with.
+if (-not (Test-Path (Join-Path $state 'key')) -and -not (Test-Path (Join-Path $state 'phones.json'))) {
+    Write-Host ''
+    & $binary --pair
+}
 exit $LASTEXITCODE

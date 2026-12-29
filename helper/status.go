@@ -130,6 +130,7 @@ func status() reading {
 	if key := commandKey(); key != "" {
 		result["key"] = mark(key)
 	}
+	result["phones"] = phoneMarks()
 	counters.Lock()
 	result["helper"] = reading{"requests": counters.requests}
 	counters.Unlock()
@@ -171,6 +172,7 @@ func savedStatus() reading {
 		saved["key"] = mark(key)
 	}
 	saved["commands"] = commandsTaken()
+	saved["phones"] = phoneMarks()
 	return saved
 }
 

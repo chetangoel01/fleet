@@ -60,4 +60,9 @@ cat "$here/fleetd.service" > "$unit" 2> /dev/null || fail "fleetd.service is not
 systemctl daemon-reload
 systemctl enable fleetd > /dev/null 2>&1
 systemctl restart fleetd
-"$binary" --wait
+"$binary" --wait || exit 1
+# A machine with no key and no phone yet gets a code to pair the first phone with.
+if [ ! -f "$state/key" ] && [ ! -f "$state/phones.json" ]; then
+    say ""
+    "$binary" --pair
+fi
