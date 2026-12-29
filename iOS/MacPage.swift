@@ -182,7 +182,7 @@ private struct Readings: View {
         // machine: its model in words, its distribution, uptime, and its cores and memory.
         VStack(spacing: 3) {
             Picture(mac: mac, width: 230, off: silent)
-            Text(mac.isMac ? modelName(mac.model) ?? "Mac" : mac.model ?? "Linux").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+            Text(mac.isMac ? modelName(mac.model) ?? "Mac" : mac.model ?? (mac.isWindows ? "Windows PC" : "Linux")).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
             Text([status.hardware?.os.map { mac.isMac ? "macOS \($0)" : $0 }, silent ? nil : status.uptimeS.map { "up \(span($0))" }]
                 .compactMap { $0 }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -264,12 +264,12 @@ private struct Readings: View {
             // A session started from the iPhone runs in the cloud, so the prompt says how to get to the Mac.
             let place = mac.isMac
                 ? "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
-                : "\(mac.machine.name), one of my Linux machines (\(status.hardware?.os ?? "Linux")). Connect to one of my Macs and work over ssh (ssh \(mac.machine.name))"
+                : "\(mac.machine.name), one of my \(mac.isWindows ? "Windows PCs" : "Linux machines") (\(status.hardware?.os ?? (mac.isWindows ? "Windows" : "Linux"))). Connect to one of my Macs and work over ssh (ssh \(mac.machine.name))"
             Panel(title: "Ask Claude") {
                 ForEach(containers.filter { $0.state != "running" }, id: \.name) {
                     Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
                 }
-                Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place, linux: !mac.isMac))
+                Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place, system: mac.status?.system ?? mac.saved.system))
                 Ask(title: "Free Up Memory…", prompt: memoryPrompt(place))
             }
         }

@@ -64,7 +64,7 @@ struct MacsEditor: View {
                     if from.isEmpty {
                         Text("Its Tailscale address (100.…) or full name, as the Tailscale app shows it. The Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
                     } else {
-                        Text("Your tailnet's Macs and Linux machines not added yet, as Tailscale on \(from.formatted(.list(type: .and))) lists them; each is added by its Tailscale address. A Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
+                        Text("Your tailnet's Macs, Linux machines and Windows PCs not added yet, as Tailscale on \(from.formatted(.list(type: .and))) lists them; each is added by its Tailscale address. A Mac needs Fleet's helper, with Tailscale forwarding port 4791 to it.")
                     }
                 }
                 TailnetSection()
@@ -141,8 +141,9 @@ struct MacsEditor: View {
     }
 
     private func add(_ device: Status.TailnetDevice) {
-        // A Linux machine is one from the start: its card has the right picture, and its page offers to put the helper on it.
-        withAnimation { store.saved.append(Saved(name: device.address, title: device.name, system: device.os == "linux" ? "linux" : nil)) }
+        // A Linux machine or Windows PC is one from the start: its card has the right picture, and its page offers the helper.
+        let system: String? = switch device.os { case "linux": "linux"; case "windows": "windows"; default: nil }
+        withAnimation { store.saved.append(Saved(name: device.address, title: device.name, system: system)) }
         Task { await store.refresh() }
     }
 
@@ -161,13 +162,13 @@ private struct TailnetRow: View {
     var body: some View {
         Button(action: add) {
             HStack(spacing: 12) {
-                Image(systemName: device.os == "macOS" ? "laptopcomputer" : "server.rack")
+                Image(systemName: device.symbol)
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(device.name).foregroundStyle(.primary)
-                    Text("\(device.os == "macOS" ? "Mac" : "Linux") · \(device.online ? "online" : "offline")")
+                    Text("\(device.kind) · \(device.online ? "online" : "offline")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -178,7 +179,7 @@ private struct TailnetRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Add \(device.name), \(device.os == "macOS" ? "Mac" : "Linux"), \(device.online ? "online" : "offline")")
+        .accessibilityLabel("Add \(device.name), \(device.kind), \(device.online ? "online" : "offline")")
         .accessibilityIdentifier("tailnet \(device.name)")
     }
 }
@@ -276,4 +277,10 @@ private struct TailnetSection: View {
         default: "Fleet can join your Tailscale as a device of its own, so your Macs answer even when the Tailscale app on this iPhone is off. It connects only while Fleet is open."
         }
     }
+}
+
+extension Status.TailnetDevice {
+    /// What the tailnet's list says it is, in a word, and its symbol.
+    var kind: String { switch os { case "macOS": "Mac"; case "windows": "Windows"; default: "Linux" } }
+    var symbol: String { switch os { case "macOS": "laptopcomputer"; case "windows": "pc"; default: "server.rack" } }
 }

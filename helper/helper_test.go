@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,12 @@ func startScratch(t *testing.T) (string, string, string) {
 	*keyFile = filepath.Join(dir, "key")
 	restarted := filepath.Join(dir, "restarted")
 	tool := filepath.Join(dir, "restart")
-	os.WriteFile(tool, []byte("#!/bin/sh\ntouch "+restarted+"\n"), 0o755)
+	script := "#!/bin/sh\ntouch " + restarted + "\n"
+	if runtime.GOOS == "windows" {
+		tool += ".cmd"
+		script = "@echo off\r\ntype nul > \"" + restarted + "\"\r\n"
+	}
+	os.WriteFile(tool, []byte(script), 0o755)
 	*restartTool = tool
 	*dockerSocket = startEngine(t, dir)
 	*tailscaleTool = filepath.Join(dir, "no-tailscale")

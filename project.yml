@@ -53,6 +53,8 @@ targets:
         buildPhase: resources
       - path: iOS/Assets.xcassets/Server.imageset/server@3x.png
         buildPhase: resources
+      - path: iOS/Assets.xcassets/Desktop.imageset/desktop@3x.png
+        buildPhase: resources
       # What install.sh puts in place for the fan controller, as Contents/Resources/Cooler.
       - path: cooler/Cooler
         type: folder

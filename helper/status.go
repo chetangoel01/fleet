@@ -497,7 +497,7 @@ func tailnet() reading {
 			relay := peer.Relay
 			peers = append(peers, reading{"name": peer.HostName, "direct": direct, "active": direct || peer.Active, "relay": relay})
 		}
-		if peer.OS == "macOS" || peer.OS == "linux" {
+		if peer.OS == "macOS" || peer.OS == "linux" || peer.OS == "windows" {
 			address := ""
 			for _, ip := range peer.TailscaleIPs {
 				if tailscaleAddress(ip) {
@@ -559,4 +559,60 @@ func tailnetOffers() []string {
 		offers = append(offers, "relay")
 	}
 	return offers
+}
+
+// Processes: each one's CPU time and memory, which the sampler counts every 20 s, so the busiest is the one that used
+// the most since then.
+
+type processTimes struct {
+	at    time.Time
+	ticks map[int]uint64
+}
+
+type process struct {
+	name     string
+	ticks    uint64
+	resident uint64
+}
+
+func readProcesses() processTimes {
+	times := processTimes{at: time.Now(), ticks: map[int]uint64{}}
+	for pid, each := range listProcesses() {
+		times.ticks[pid] = each.ticks
+	}
+	return times
+}
+
+// busiest is the process that used the most CPU since the sampler's last count (as a share of one core, as a Mac's
+// ps gives it), and the one holding the most memory.
+func busiest() reading {
+	sampled.Lock()
+	before := sampled.processes
+	sampled.Unlock()
+	if before.ticks == nil || time.Since(before.at) < 500*time.Millisecond {
+		before = readProcesses()
+		time.Sleep(500 * time.Millisecond)
+	}
+	now := listProcesses()
+	seconds := math.Max(time.Since(before.at).Seconds(), 0.001)
+	topCPU, topCPUValue := "", -1.0
+	topMemory, topMemoryValue := "", uint64(0)
+	for pid, each := range now {
+		used := each.ticks
+		if earlier, ok := before.ticks[pid]; ok && earlier <= used {
+			used -= earlier
+		}
+		if pct := float64(used) / clockTicks / seconds * 100; pct > topCPUValue {
+			topCPU, topCPUValue = each.name, pct
+		}
+		if each.resident > topMemoryValue {
+			topMemory, topMemoryValue = each.name, each.resident
+		}
+	}
+	if topCPU == "" {
+		return unknown("no process could be read")
+	}
+	return reading{"state": "ok",
+		"cpu":    reading{"name": topCPU, "pct": oneDecimal(topCPUValue)},
+		"memory": reading{"name": topMemory, "mb": topMemoryValue / 1_048_576}}
 }

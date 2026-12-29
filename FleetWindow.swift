@@ -150,8 +150,10 @@ struct MacPicture: View {
         let known = Image(nsImage: picture(mac.shown?.hardware)).resizable()
         Group {
             if !mac.machine.isMac {
-                // Fleet's own drawing, the iPhone app's: a Pi's board, or a rack server (iOS/icon/server.svg).
-                let drawn = mac.shown?.hardware?.model?.hasPrefix("Raspberry Pi") == true ? piImage : serverImage
+                // Fleet's own drawing, the iPhone app's: a Pi's board, a desktop for a Windows PC (iOS/icon/desktop.svg), or a
+                // rack server (iOS/icon/server.svg).
+                let drawn = mac.shown?.hardware?.model?.hasPrefix("Raspberry Pi") == true ? piImage
+                    : mac.machine.system == "windows" ? desktopImage : serverImage
                 if let drawn { Image(nsImage: drawn).resizable().interpolation(.high).scaledToFit() } else { Image(systemName: "server.rack").resizable().scaledToFit().padding(size * 0.2) }
             } else if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
                 AsyncImage(url: url) { image in image.resizable().interpolation(.high) } placeholder: { known }
@@ -568,7 +570,7 @@ struct MacPage: View {
             }
         } else {
             ContentUnavailableView {
-                Label(mac.machine.name, systemImage: mac.machine.isMac ? "desktopcomputer" : "server.rack")
+                Label(mac.machine.name, systemImage: mac.machine.isMac ? "desktopcomputer" : mac.machine.system == "windows" ? "pc" : "server.rack")
             } description: {
                 Text(mac.failure == nil ? "" : mac.why.sentence(mac.machine.name, "helper"))
             } actions: {
@@ -595,7 +597,7 @@ struct MacPage: View {
     /// "MacBook Pro (Mac17,13) · macOS 27.2 · up 7 days · This Mac", with whatever of it is known. A model this Mac's
     /// macOS has no name for is at least a MacBook when it has a battery, not a bare "Mac17,13".
     private func about(_ hardware: Status.Hardware?, battery: Bool, up: String?) -> String {
-        // A Linux machine: "Virtual machine · Ubuntu 24.04.1 LTS · 2 cores · up 7 days".
+        // A Linux machine or Windows PC: "Virtual machine · Ubuntu 24.04.1 LTS · 2 cores · up 7 days".
         if !mac.machine.isMac {
             return [hardware?.model, hardware?.os, hardware?.cores.map { "\($0) cores" }, up.map { "up \($0)" }].compactMap { $0 }.joined(separator: " · ")
         }

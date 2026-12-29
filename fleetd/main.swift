@@ -1590,11 +1590,11 @@ func tailnet(started: Date?) -> [String: Any] {
 
 /// The Macs and Linux machines on the tailnet, online or not, each with its Tailscale address (IPv4), its name on the
 /// tailnet (MagicDNS) and whether it is online: what an iPhone offers to add, by the address, which it reaches whatever
-/// DNS it uses. Phones, tablets and Windows machines are left out: none runs a helper.
+/// DNS it uses. Phones and tablets are left out: neither runs a helper. Windows PCs are in, for helper/'s Windows build.
 func tailnetDevices(_ parsed: [String: Any]) -> [[String: Any]] {
     let peers = (parsed["Peer"] as? [String: [String: Any]]) ?? [:]
     return peers.values.compactMap { peer -> [String: Any]? in
-        guard let os = peer["OS"] as? String, os == "macOS" || os == "linux",
+        guard let os = peer["OS"] as? String, os == "macOS" || os == "linux" || os == "windows",
               let name = peer["HostName"] as? String, !name.isEmpty, name != "localhost",
               let address = (peer["TailscaleIPs"] as? [String])?.first(where: { tailscaleAddress($0) }) else { return nil }
         var device: [String: Any] = ["name": name, "address": address, "os": os, "online": peer["Online"] as? Bool == true]

@@ -544,6 +544,7 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(studio.waitForExistence(timeout: 5), "the tailnet's Macs not added yet are offered")
         XCTAssertTrue(app.buttons["tailnet Air"].exists, "an offline Mac too")
         XCTAssertTrue(app.buttons["tailnet raspberrypi"].exists, "and Linux machines")
+        XCTAssertTrue(app.buttons["tailnet desk"].exists, "and Windows PCs")
         XCTAssertFalse(app.buttons["tailnet iPhone"].exists, "but not phones")
         sleep(1)
         keep("tailnet list")
@@ -810,6 +811,74 @@ final class FleetPhoneUITests: XCTestCase {
         sleep(1)
         keep("install sheet")
         app.navigationBars["Install Fleet's Helper"].buttons["Cancel"].tap()
+    }
+
+    /// A Windows PC with helper/'s Windows build: its card and page from a scratch helper answering samples/windows-pc.json
+    /// (iOSUITests/linux-helper.sh start DIR windows, then TEST_RUNNER_FLEET_WINDOWS=DIR), Restart alone, and for a PC that
+    /// does not answer, the steps that put the helper on from the PC itself, with this iPhone's key to type.
+    func testWindowsPC() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_WINDOWS"] else { throw XCTSkip("FLEET_WINDOWS is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let key = try String(contentsOf: dir.appendingPathComponent("key"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": true],
+                                                               ["name": "127.0.0.4", "alwaysOn": false, "title": "desk", "system": "windows"]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
+        app.launch()
+
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(key)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        // Its card: Windows where a Mac has its battery, and its updates.
+        let card = app.buttons["studio-pc"]
+        XCTAssertTrue(card.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796")
+        XCTAssertTrue(app.staticTexts["Windows 11 Pro 24H2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 updates waiting"].exists)
+        sleep(1)
+        keep("windows card")
+        let power = app.buttons["power studio-pc"]
+        XCTAssertTrue(power.waitForExistence(timeout: 5))
+        power.tap()
+        let restart = app.buttons.matching(NSPredicate(format: "label == 'Restart' AND identifier != 'power studio-pc'")).firstMatch
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Sleep"].exists)
+        keep("windows power")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        card.tap()
+        XCTAssertTrue(app.staticTexts["Micro-Star MS-7E26"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["16 cores · 34 GB memory"].exists)
+        XCTAssertFalse(app.buttons["install-helper"].exists)
+        sleep(1)
+        keep("windows page")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // A PC whose helper does not answer: the steps on the PC, and this iPhone's key to type there.
+        let desk = app.buttons["desk"]
+        XCTAssertTrue(desk.waitForExistence(timeout: 10))
+        for _ in 0..<3 where !desk.isHittable { app.swipeUp() }
+        desk.tap()
+        let install = app.buttons["install-helper"]
+        XCTAssertTrue(install.waitForExistence(timeout: 15))
+        sleep(1)
+        keep("windows not answering")
+        install.tap()
+        XCTAssertTrue(app.navigationBars["Install Fleet's Helper"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Run its installer as administrator"].exists)
+        let shown = app.staticTexts["windows-key"]
+        XCTAssertTrue(shown.exists)
+        XCTAssertEqual(shown.label.replacingOccurrences(of: " ", with: ""), key, "the key to type is this iPhone's")
+        sleep(1)
+        keep("windows steps")
+        app.navigationBars["Install Fleet's Helper"].buttons["Done"].tap()
     }
 
     private func add(_ name: String) {

@@ -137,6 +137,8 @@ struct Mac: Identifiable {
     var isMac: Bool { status.map(\.isMac) ?? (saved.system == nil) }
     /// A Linux machine that is a Raspberry Pi, by its model, which has the Pi's picture.
     var isPi: Bool { !isMac && model?.hasPrefix("Raspberry Pi") == true }
+    /// A Windows PC, by its helper's word or, before its first answer, the tailnet's list it was added from.
+    var isWindows: Bool { (status?.system ?? saved.system) == "windows" }
     /// "the Mac", or a Linux machine by its name, where words say what a command does to it.
     var noun: String { isMac ? "the Mac" : machine.name }
     var found: [Problem] { status.map { problems($0, on: machine, now: Date()) } ?? [] }

@@ -63,7 +63,8 @@ EOF
  "a": {"HostName": "studio", "DNSName": "studio.tail-check.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.11"], "CurAddr": "192.0.2.11:41641"},
  "b": {"HostName": "Air", "DNSName": "air.tail-check.ts.net.", "OS": "macOS", "Online": false, "TailscaleIPs": ["100.64.0.12"]},
  "c": {"HostName": "raspberrypi", "DNSName": "raspberrypi.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["100.64.0.13"], "Relay": "fra"},
- "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]}}}
+ "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]},
+ "e": {"HostName": "desk", "DNSName": "desk.tail-check.ts.net.", "OS": "windows", "Online": true, "TailscaleIPs": ["100.64.0.15"]}}}
 JSON
         # Started from this script, which outlives its first second: a helper whose parent is launchd at start takes
         # itself for the installed one and writes to its log.

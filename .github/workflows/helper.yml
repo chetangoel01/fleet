@@ -1,0 +1,133 @@
+# Fleet's helper for Linux and Windows (helper/), checked on each system for real: its tests, then the installer as
+# a person runs it (systemd on Ubuntu, a startup task and Windows Firewall on Windows), what the installed helper
+# answers, and the installer taking it all away again. Nothing here restarts the machine: Restart's own path is
+# checked by the tests, with a stand-in tool.
+name: Helper
+
+on:
+  push:
+    branches: [main]
+    paths: ["helper/**", ".github/workflows/helper.yml"]
+  pull_request:
+    paths: ["helper/**", ".github/workflows/helper.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: helper/go.mod
+          cache: false
+      - name: Vet and test
+        working-directory: helper
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -count=1 -v ./...
+      - name: Build
+        run: helper/build.sh
+      - name: Install with systemd
+        run: |
+          cd build/helper
+          cp fleetd-linux-amd64.gz fleetd.gz
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > ../key
+          cp ../key key
+          sudo sh install.sh
+          test ! -e key                                   # the key beside the script is gone once copied
+          sudo test "$(sudo stat -c %a /var/lib/fleetd)" = 700
+          sudo test "$(sudo stat -c %a /var/lib/fleetd/key)" = 600
+          systemctl is-active fleetd
+      - name: What the installed helper answers
+        run: |
+          curl -sf http://127.0.0.1:4790/status > status.json
+          python3 - <<'PY'
+          import json, hashlib
+          status = json.load(open("status.json"))
+          key = open("build/key").read().strip()
+          print({k: status[k] for k in ("host", "system", "build", "hardware", "memory", "disks", "updates", "commands")})
+          assert status["system"] == "linux", status["system"]
+          assert status["key"] == hashlib.sha256(key.encode()).hexdigest()[:8], "the key's mark"
+          assert "restart" in status["commands"], status["commands"]
+          for name in ("memory", "disks", "busiest"):
+              assert status[name]["state"] == "ok", (name, status[name])
+          assert status["hardware"]["cores"] >= 1 and status["hardware"]["memory_gb"] > 0
+          PY
+          # A page's own name gets nothing; a command without the key is refused.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:4790/status)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart)" = 404
+          sudo journalctl -u fleetd --no-pager | tail -20
+      - name: Remove
+        run: |
+          sudo sh build/helper/install.sh --remove
+          ! systemctl is-active fleetd
+          test ! -e /usr/local/bin/fleetd && test ! -e /etc/systemd/system/fleetd.service && sudo test ! -e /var/lib/fleetd
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: helper/go.mod
+          cache: false
+      - name: Vet and test
+        working-directory: helper
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+      - name: Build
+        shell: bash
+        run: helper/build.sh
+      - name: Readings, once
+        shell: pwsh
+        run: |
+          $status = & build/helper-windows/fleetd-windows-amd64.exe --once | ConvertFrom-Json
+          $status | Select-Object host, system, build | Format-List
+          $status.hardware, $status.memory, $status.disks, $status.power, $status.busiest, $status.network | ConvertTo-Json -Depth 5
+          if ($status.system -ne 'windows') { throw "system $($status.system)" }
+          foreach ($name in 'memory', 'disks', 'busiest') { if ($status.$name.state -ne 'ok') { throw "$name $($status.$name | ConvertTo-Json -Compress)" } }
+          if ($status.hardware.cores -lt 1 -or $status.hardware.memory_gb -le 0 -or -not $status.hardware.os) { throw 'hardware' }
+      - name: Install as a person would
+        shell: pwsh
+        run: |
+          $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+          $key = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+          Set-Content -NoNewline -Path build/key -Value $key
+          Copy-Item build/key build/helper-windows/key
+          powershell -ExecutionPolicy Bypass -File build/helper-windows/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 ended with $LASTEXITCODE" }
+          if (Test-Path build/helper-windows/key) { throw 'the key beside the script is still there' }
+          $task = Get-ScheduledTask -TaskName 'Fleet helper'
+          if ($task.Principal.UserId -notin 'S-1-5-18', 'SYSTEM') { throw "task runs as $($task.Principal.UserId)" }
+          $rule = Get-NetFirewallRule -DisplayName 'Fleet helper' | Get-NetFirewallAddressFilter
+          if ($rule.RemoteAddress -notcontains '100.64.0.0/255.192.0.0' -and $rule.RemoteAddress -notcontains '100.64.0.0/10') { throw "firewall $($rule.RemoteAddress)" }
+          $access = (Get-Acl "$env:ProgramData\Fleet\key").Access | ForEach-Object { $_.IdentityReference.Value }
+          $access
+          if ($access | Where-Object { $_ -match 'Users|Everyone' }) { throw 'the key is readable beyond administrators' }
+      - name: What the installed helper answers
+        shell: pwsh
+        run: |
+          $status = Invoke-RestMethod http://127.0.0.1:4790/status
+          $key = (Get-Content build/key -Raw).Trim()
+          $mark = (-join ([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key)) | ForEach-Object { $_.ToString('x2') })).Substring(0, 8)
+          if ($status.key -ne $mark) { throw "key mark $($status.key), want $mark" }
+          if ($status.commands -notcontains 'restart') { throw "commands $($status.commands)" }
+          $status.updates | ConvertTo-Json
+          $code = curl.exe -s -o NUL -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:4790/status
+          if ($code -ne '404') { throw "a page's own name got $code" }
+          $code = curl.exe -s -o NUL -w '%{http_code}' -X POST -H 'X-Fleet: 1' http://127.0.0.1:4790/power/restart
+          if ($code -ne '404') { throw "a command without the key got $code" }
+      - name: Remove
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File build/helper-windows/install.ps1 -Remove
+          if (Get-ScheduledTask -TaskName 'Fleet helper' -ErrorAction SilentlyContinue) { throw 'task still there' }
+          if (Get-NetFirewallRule -DisplayName 'Fleet helper' -ErrorAction SilentlyContinue) { throw 'rule still there' }
+          if (Test-Path "$env:ProgramFiles\Fleet") { throw 'program still there' }
+          if (Test-Path "$env:ProgramData\Fleet") { throw 'key still there' }

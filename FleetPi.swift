@@ -9,6 +9,7 @@ import SwiftUI
 let piImage: NSImage? = Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("raspberry-pi@3x.png")) }
 /// A Linux machine's picture, the iPhone app's drawing of a rack server (iOS/icon/server.svg), carried the same way.
 let serverImage: NSImage? = Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("server@3x.png")) }
+let desktopImage: NSImage? = Bundle.main.resourceURL.flatMap { NSImage(contentsOf: $0.appendingPathComponent("desktop@3x.png")) }
 
 struct PiPicture: View {
     var width: CGFloat

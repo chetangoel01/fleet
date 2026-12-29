@@ -36,7 +36,7 @@ struct Status: Decodable {
     var history: History?
     var remoteLogin: RemoteLogin?   // for setting up Terminal and Files, from 0.4.9
     var time: Date?                 // the helper's clock when it answered
-    /// What a helper on another system says it is: "linux" (helper/, from 0.5.0). A Mac's helper says nothing.
+    /// What a helper on another system says it is: "linux" or "windows" (helper/). A Mac's helper says nothing.
     var system: String?
     /// The commands a helper on another system takes, as "restart" and "containers": a Mac's helper says nothing, and
     /// its version says what it takes.
@@ -224,7 +224,7 @@ struct Machine {
     var lan: String?        // an ssh name that reaches it over its own network, for when its Tailscale is off
     var sleeps = false      // a Mac that is often asleep or away: being offline is normal, so it raises no warning
     var server = false      // always on and plugged in: running on battery is worth a warning
-    var system: String? = nil   // "linux" for a machine whose helper is helper/'s (the Mac app's Linux machines); nil for a Mac
+    var system: String? = nil   // "linux" or "windows" for a machine whose helper is helper/'s; nil for a Mac
 
     var isMac: Bool { system == nil }
 }
@@ -273,9 +273,12 @@ func fanProfile(_ cooling: Status.Cooling) -> String {
 
 /// What each app hands the Claude app as a new Code session's prompt, typed in and not sent. `place` says
 /// which Mac and how the session reaches it, which differs between a Mac and the iPhone.
-func cleanUpPrompt(_ place: String, linux: Bool = false) -> String {
-    let items = linux ? "the package manager's cache, old kernels, the journal's logs, Docker images and build cache, /tmp and home folders' caches"
-        : "caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash"
+func cleanUpPrompt(_ place: String, system: String? = nil) -> String {
+    let items = switch system {
+    case "linux": "the package manager's cache, old kernels, the journal's logs, Docker images and build cache, /tmp and home folders' caches"
+    case "windows": "temporary folders, Windows Update's downloads, old Windows installations, Docker images and build cache, Downloads, the Recycle Bin"
+    default: "caches, Xcode DerivedData and old simulators, Docker images and build cache, brew cache, Downloads, Trash"
+    }
     return """
     Free up disk space on \(place).
 
