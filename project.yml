@@ -47,7 +47,14 @@ targets:
       - path: FleetCurves.swift
       - path: FleetPi.swift
       - path: FleetDownloads.swift
+      - path: FleetSetup.swift
       - path: Shared
+      # The helper's launchd job, which the app registers on a Mac where Homebrew did not write one (FleetSetup.swift).
+      - path: LaunchAgents/com.chetangoel.fleetd.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
       # The Raspberry Pi's picture: the iPhone app's own, drawn from iOS/icon/raspberry-pi.svg.
       - path: iOS/Assets.xcassets/RaspberryPi.imageset/raspberry-pi@3x.png
         buildPhase: resources

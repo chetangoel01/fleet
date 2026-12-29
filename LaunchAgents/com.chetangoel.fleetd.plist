@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The helper's launchd job for a Mac where Fleet was opened from a download: the app registers it with
+     SMAppService (FleetSetup.swift's startHelper). The same job as the Homebrew cask writes (fleet.rb), with the
+     helper named inside the app, so the two are never both loaded. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.chetangoel.fleetd</string>
+    <key>BundleProgram</key><string>Contents/Helpers/fleetd</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>30</integer>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key><string>com.chetangoel.fleet</string>
+</dict>
+</plist>

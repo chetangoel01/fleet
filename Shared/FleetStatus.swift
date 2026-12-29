@@ -248,6 +248,8 @@ enum Action {
     case page(String)                       // the window, on the page of the Mac (or the Raspberry Pi) of that name
     case wake(String, command: String)      // sends the named Mac its wake packet, then asks after it as it wakes
     case key                                // makes the helpers' key if this Mac has none, saves it on the others and copies it for the iPhone
+    case forgetPhone(mark: String, name: String)    // takes an iPhone paired over the home network off this Mac's list, after asking
+    case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
     case window
     case login
     case quit
