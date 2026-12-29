@@ -72,6 +72,13 @@ jobs:
           fi
           launchctl print "gui/$(id -u)/com.chetangoel.fleetd" | grep -E "state|program|path" | head -5
           python3 -c "import json; s = json.load(open('status.json')); print({k: s.get(k) for k in ('host', 'build', 'commands', 'lan')})"
+          sleep 5
+          screencapture -x first-open.png             # what someone new sees once Fleet is open: no window of its own
+      - name: Opened again, its window
+        run: |
+          open /Applications/Fleet.app
+          sleep 8
+          screencapture -x opened-again.png
       - name: The helper keeps going once Fleet is quit
         run: |
           osascript -e 'quit app "Fleet"'
@@ -79,3 +86,10 @@ jobs:
           ! pgrep -x Fleet
           curl -sf http://127.0.0.1:4790/status > /dev/null
           echo "the helper still answers"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screens-${{ matrix.runner }}
+          path: "*.png"
+          retention-days: 3
+          if-no-files-found: ignore
