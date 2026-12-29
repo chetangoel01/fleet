@@ -851,7 +851,9 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(restart.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Sleep"].exists)
         keep("windows power")
-        app.buttons["Cancel"].firstMatch.tap()
+        // The dialog has no Cancel button on iOS 26: a tap away from it closes it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(restart.waitForNonExistence(timeout: 5))
 
         card.tap()
         XCTAssertTrue(app.staticTexts["Micro-Star MS-7E26"].waitForExistence(timeout: 5))
