@@ -1,12 +1,12 @@
 # Fleet
 
-**Your computers, on your iPhone.** See how your Macs, Linux machines and Windows PCs are doing, and restart one with a tap. Fleet works on your home Wi‑Fi with no account, and from anywhere once you add Tailscale. It's free and open source, with no ads and nothing collected.
+Fleet lets you check on your Macs, Linux machines and Windows PCs from your iPhone, and restart one with a tap. It works on your home Wi‑Fi without an account, and from anywhere once you add Tailscale. It's free and open source, has no ads, and collects nothing.
 
 <p align="center"><img src="docs/img/list.webp" width="300" alt="Fleet on an iPhone, listing four computers: studio, den, nas and gaming-pc, each with how busy it is and its temperature."></p>
 
 ## Get started
 
-1. **Get Fleet on your iPhone.** Free, from the App Store. <!-- DRAFT: the App Store link goes here once Fleet is approved. -->
+1. **Get Fleet on your iPhone.** It's free on the App Store. <!-- DRAFT: the App Store link goes here once Fleet is approved. -->
 2. **Put Fleet on each computer you want to see.**
    - **Mac** (Apple silicon, macOS 15 or later): [download Fleet](https://github.com/chetangoel01/fleet/releases/latest/download/Fleet.dmg), drag it into Applications and open it. With Homebrew: `brew install --cask chetangoel01/tap/fleet`.
    - **Linux** (64-bit, with systemd, Raspberry Pi included), in a terminal:

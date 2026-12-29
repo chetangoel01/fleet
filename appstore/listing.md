@@ -5,54 +5,48 @@ The words and answers for Fleet's App Store Connect record, kept here so they ch
 ## Name and subtitle
 
 - **Name** (30 characters at most): `Fleet`. App Store names are unique, and "Fleet: Mobile Fleet Management" already exists, so if `Fleet` is taken: `Fleet for Home Computers`.
-- **Subtitle** (30): `Your computers, on your iPhone`
+- **Subtitle** (30): `See and restart your computers`
 - **Category:** Utilities. Secondary: Developer Tools.
 - **Copyright:** `2026 Chetan Goel`
 - **Price:** Free. No in-app purchases.
 
 ## Promotional text (170)
 
-See how your Macs, Linux machines and Windows PCs are doing, and restart one with a tap. Works on your home Wi‑Fi with no account.
+See how your Macs, Linux machines and Windows PCs are doing, and restart one with a tap. Fleet works on your home Wi‑Fi without an account.
 
 ## Description (4,000)
 
-Fleet shows how each of your computers is doing, right on your iPhone: how busy it is, how much memory and disk it has left, its network, its battery and what's keeping it awake. When one needs it, restart it with a tap.
+Fleet shows how each of your computers is doing, right on your iPhone: how busy it is, how much memory and disk it has left, its network, its battery and what's keeping it awake. When one needs it, you can restart it with a tap.
 
-It works with Macs, Linux machines and Windows PCs. Put Fleet's small helper on each one, tap it on your iPhone, check that both show the same six digits, and click Allow. No account, and nothing to set up on a router.
+It works with Macs, Linux machines and Windows PCs. Put Fleet's small helper on each one, tap it on your iPhone, check that both show the same six digits, and click Allow. You don't need an account, and nothing on your router changes.
 
-AT HOME, WITH NO ACCOUNT
-Fleet finds your computers on your home Wi‑Fi. Matching six digits pair each one with your iPhone, and from then on only your iPhone can read it or send it commands.
+At home, Fleet finds your computers on your Wi‑Fi. The six digits pair each one with your iPhone, and after that only your iPhone can read it or send it commands.
 
-FROM ANYWHERE, WITH TAILSCALE
-Sign in to Tailscale inside Fleet, with a free personal account, and reach your computers from anywhere: from work, on mobile data, on holiday. Fleet carries its own Tailscale connection, so the Tailscale app isn't needed on your iPhone.
+To reach your computers from anywhere, sign in to Tailscale inside Fleet with a free personal account. Fleet carries its own Tailscale connection, so you don't need the Tailscale app on your iPhone.
 
-ON EACH COMPUTER'S PAGE
+Each computer's page shows:
 • CPU, memory and network over the last three hours
 • Drives and free space, battery and power
-• Containers, each started or restarted on its own
+• Containers, each of which you can start or restart on its own
 • Updates waiting, and what keeps a Mac awake
 • Restart, and on a Mac also Sleep, Lock and Keep Awake
 
-TERMINAL, FILES AND SCREEN
-Open a terminal on a Mac or Linux machine, browse and preview its files with code in colour, or see and control a Mac's screen. Face ID guards all three.
+You can also open a terminal on a Mac or Linux machine, browse and preview its files with code in colour, or see and control a Mac's screen. Face ID guards all three.
 
-YOUR COMPUTERS STAY YOURS
 Fleet has no servers and collects nothing. Your iPhone talks straight to your own computers, over your home network or your own Tailscale network. Fleet is open source under the MIT license.
 
-WHAT YOU NEED
-• An iPhone with iOS 26
-• Fleet's helper on each computer: Fleet for Mac (macOS 15 or later, Apple silicon), or the Linux or Windows helper, all free from the Fleet website
+You'll need an iPhone with iOS 26, and Fleet's helper on each computer: Fleet for Mac (macOS 15 or later, Apple silicon), or the Linux or Windows helper. They're all free from the Fleet website.
 
 ## Screenshots
 
-Six, in this order, each 1206 × 2622 (the size App Store Connect takes for an iPhone with Dynamic Island, medium display, checked 2026-12-29; Fleet is iPhone-only, so no iPad set). Each is a real screenshot of the sample computers, from the site's own simulator with `-hideSamplesNote YES` and the status bar at 9:41, set in a plain dark frame under one line of Inter Display on Fleet's light grey:
+Six, in this order, each 1206 × 2622 (the size App Store Connect takes for an iPhone with Dynamic Island, medium display, checked 2026-12-29; Fleet is iPhone-only, so no iPad set). Each is a real screenshot of the sample computers, from the site's own simulator with `-hideSamplesNote YES` and the status bar at 9:41, set in a plain dark frame that fills most of the picture, under one plain sentence in Inter Display on Fleet's light grey. No slogans or clipped phrases (chetan, 2026-12-29), and no mostly empty screens (the pairing screen was dropped for that).
 
-1. The list: "All your computers, at a glance." / "Macs, Linux machines and Windows PCs, on one screen."
-2. Restarting nas: "Restart one with a tap." / "Fleet asks first, then shows it coming back."
-3. studio's page: "See how each one is doing." / "CPU, memory and network over the last three hours."
-4. The pairing digits: "Six digits. No account." / "Pair each computer on your home Wi‑Fi."
-5. nas's containers: "Your server's apps, too." / "Restart one container without touching the rest."
-6. gaming-pc's page: "Windows PCs, too." / "Every computer gets its own page."
+1. The list: "See how all your computers are doing on one screen."
+2. Restarting nas: "Restart any computer from your iPhone."
+3. studio's page: "Check a Mac's CPU, memory and network."
+4. nas's page: "See when a server is low on memory or needs updates."
+5. nas's containers: "Restart one container without touching the rest."
+6. gaming-pc's page: "Check on your Windows PCs in the same app."
 
 The files are kept outside the repository, with the uncaptioned originals.
 
