@@ -1,4 +1,4 @@
-// Sample computers: three made-up ones (a Mac, a Linux server and a Windows PC) that someone new to Fleet can look
+// Sample computers: four made-up ones (two Macs, a Linux server and a Windows PC) that someone new to Fleet can look
 // around with before setting up their own, and that App Review can use without any computer of Fleet's. Their answers
 // are the files in iOS/Samples, brought up to now, and what is sent to them is acted out here and goes nowhere.
 
@@ -12,8 +12,10 @@ final class Samples {
     static let scheme = "fleet-sample"
     /// The key a sample computer takes, so that every command is offered. It opens nothing else.
     static let key = "fleet-sample-computers-take-this-key-and-no-other"
-    /// By the names they answer with, as the site's drawn phone shows them; the Mac and the Linux server always on.
-    static let computers: [(name: String, system: String?, alwaysOn: Bool)] = [("studio", nil, true), ("nas", "linux", true), ("gaming-pc", "windows", false)]
+    /// By the names they answer with, as the site shows them (den, a Mac mini, added for its shots); the PC alone sleeps.
+    static let computers: [(name: String, system: String?, alwaysOn: Bool)] = [
+        ("studio", nil, true), ("den", nil, true), ("nas", "linux", true), ("gaming-pc", "windows", false),
+    ]
 
     private var restarted: [String: Date] = [:]
     private var slept: [String: Date] = [:]

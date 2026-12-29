@@ -410,7 +410,7 @@ struct FirstRun: View {
                 Button("Look Around with Sample Computers") { withAnimation(.smooth(duration: 0.25)) { store.showSamples(true) } }
                     .accessibilityIdentifier("samples-show")
             } footer: {
-                Text("Three made-up computers, a Mac, a Linux server and a Windows PC, to see what Fleet shows before you set up your own.")
+                Text("Four made-up computers, two Macs, a Linux server and a Windows PC, to see what Fleet shows before you set up your own.")
             }
         }
         .onAppear { NearbyBrowser.shared.start() }

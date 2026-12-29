@@ -972,7 +972,7 @@ final class FleetPhoneUITests: XCTestCase {
         for _ in 0..<4 where !show.waitForExistence(timeout: 1) { app.swipeUp() }
         keep("first run with samples")
         show.tap()
-        for name in ["studio", "nas", "gaming-pc"] { XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10), "\(name) must answer") }
+        for name in ["studio", "den", "nas", "gaming-pc"] { XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10), "\(name) must answer") }
         XCTAssertTrue(app.otherElements["samples-note"].exists)
         XCTAssertTrue(app.staticTexts["Ubuntu 24.04.1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Windows 11 Pro 24H2"].exists)

@@ -1422,6 +1422,12 @@
     "relay": ""
    },
    {
+    "active": true,
+    "direct": true,
+    "name": "den",
+    "relay": ""
+   },
+   {
     "active": false,
     "direct": false,
     "name": "gaming-pc",

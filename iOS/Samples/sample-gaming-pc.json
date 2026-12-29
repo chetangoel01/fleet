@@ -1377,6 +1377,12 @@
    {
     "active": true,
     "direct": true,
+    "name": "den",
+    "relay": ""
+   },
+   {
+    "active": true,
+    "direct": true,
     "name": "nas",
     "relay": ""
    }

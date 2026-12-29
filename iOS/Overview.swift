@@ -78,7 +78,8 @@ struct Overview: View {
                 } else if store.cutOff {
                     OutOfReach().transition(.opacity)
                 }
-                if store.showingSamples {
+                // `-hideSamplesNote YES` leaves the card out, for the site's screenshots of the samples.
+                if store.showingSamples, !UserDefaults.standard.bool(forKey: "hideSamplesNote") {
                     SamplesNote().transition(.opacity)
                 }
                 if tailnet.joinedAt != nil, case .running(let name, _) = tailnet.state {

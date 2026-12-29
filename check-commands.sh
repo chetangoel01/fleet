@@ -282,8 +282,10 @@ check "restart: with the key, asked for once" "$(send $url/power/restart) $(rest
 # Restart turned off in the Fleet menu (a file beside the key): refused, nothing asked for, and the status says so.
 restartOff() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("restart_off"))'; }
 touch $dir/no-restart
+sleep 6  # requests closer than 5 s apart share one status
 check "restart turned off: refused, nothing asked for, and the status says so" "$(send $url/power/restart) $(restarts) $(restartOff)" "404 1 True"
 rm $dir/no-restart
+sleep 6
 check "restart turned on again: the status no longer says off" "$(restartOff)" "None"
 check "a header after the blank line that ends the headers is none: refused, and nothing asked for" \
     "$(raw "POST /power/restart HTTP/1.1${crlf}Host: 127.0.0.1:$port${crlf}X-Fleet-Key: $key${crlf}Content-Length: 12${crlf}${crlf}X-Fleet: 1${crlf}") $(restarts)" "404 1"
