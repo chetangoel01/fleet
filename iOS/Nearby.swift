@@ -56,7 +56,10 @@ final class NearbyBrowser {
                 return Nearby(name: name, kind: record["kind"] ?? "mac", model: record["model"], id: id, endpoint: result.endpoint)
             }
             MainActor.assumeIsolated {
-                self.found = list.sorted { ($0.kind != "mac", $0.name.lowercased()) < ($1.kind != "mac", $1.name.lowercased()) }
+                // Macs first, then the rest, each by name.
+                self.found = list.sorted { a, b in
+                    (a.kind == "mac") != (b.kind == "mac") ? a.kind == "mac" : a.name.lowercased() < b.name.lowercased()
+                }
                 self.looking = false
             }
         }
@@ -89,7 +92,7 @@ func address(of endpoint: NWEndpoint) async -> String? {
     let parameters = NWParameters.tcp
     (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
     let connection = NWConnection(to: endpoint, using: parameters)
-    final class Once: @unchecked Sendable { var done = false }
+    nonisolated final class Once: @unchecked Sendable { var done = false }
     let once = Once()
     return await withCheckedContinuation { continuation in
         // Every handler runs on the main queue, so `once` is only ever touched there.
