@@ -78,7 +78,7 @@ let phoneAppPage = URL(string: "https://github.com/chetangoel01/fleet#iphone")!
 func phonesRow(_ phones: [PairedPhone]) -> Row {
     guard !phones.isEmpty else {
         return Row(title: "iPhones", value: "none yet", symbol: "iphone",
-                   children: [Row(title: "Open Fleet on your iPhone, on this Wi‑Fi,"), Row(title: "and pick this Mac to pair it."),
+                   children: [Row(title: "Open Fleet on your iPhone"), Row(title: "on this Wi‑Fi and pick this Mac."),
                               .separator, Row(title: "Get Fleet for iPhone…", action: .open(phoneAppPage))])
     }
     let shown = ISO8601DateFormatter()
