@@ -61,8 +61,9 @@ struct Status: Decodable {
         var path: String? = nil     // where it is mounted: "/" for the startup disk
         /// Worth a warning: under a tenth free, or under 25 GB on a drive where that is also under a fifth. A drive of 125 GB
         /// or more, every Mac's, is low under 25 GB as before; a small one (a VPS's 40 GB, a Pi's SD card) only under its
-        /// tenth, since under 25 GB is where it always is (2026-12-29).
-        var low: Bool { freeGb < totalGb * 0.1 || (freeGb < 25 && freeGb < totalGb * 0.2) }
+        /// tenth, since under 25 GB is where it always is (2026-12-29). The tenth stops at 50 GB: m5-macbook's 87 GB free
+        /// of 926 GB warned as low, with room for years of updates (2026-12-29).
+        var low: Bool { freeGb < min(totalGb * 0.1, 50) || (freeGb < 25 && freeGb < totalGb * 0.2) }
         /// The share of it free, rounded down as the warning's figure is: "3%". Beside a low drive's free space, it says why
         /// one drive is orange and another with as much free is not: 34 GB of m5-macbook's 994 GB is 3%, while 33 GB of
         /// mini's 245 GB is 13% (2026-12-23).
@@ -79,7 +80,16 @@ struct Status: Decodable {
         var batteryPct: Double?; var charging: Bool?; var onAdapter: Bool?; var wattsIn: Double?; var wattsLoad: Double?
     }
     struct Containers: Decodable { var state: String; var error: String?; var engine: String?; var items: [Container]? }
-    struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]? }
+    struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]?
+        var running: Bool { state == "running" }
+        /// Done rather than down: it ended with exit code 0, as a setup job does once its work is done (a deploy's database
+        /// migration, a bucket made at first start), or as a service does when it is stopped by hand and shuts down cleanly.
+        /// Neither is a warning: the VPS's two finished setup jobs and one service stopped by hand were 3 of the 12 warnings
+        /// beside the icon (2026-12-29). Grey, with Start still there. A crash ends with another code and still warns.
+        var finished: Bool { state == "exited" && status.hasPrefix("Exited (0)") }
+        /// Stopped, and not finished: worth a warning.
+        var down: Bool { !running && !finished }
+    }
     struct Jobs: Decodable { var state: String; var error: String?; var failed: [Job]? }
     /// A background job that last exited badly. `app` is the app it is part of, where its program is inside one (AltTab's
     /// own agent, inside AltTab.app), from a helper of 0.4.8 on.
@@ -622,7 +632,7 @@ struct Problem { var subject: String; var detail: String; var level: Level; var 
 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     var found: [Problem] = []
-    for container in status.containers.items ?? [] where container.state != "running" {
+    for container in status.containers.items ?? [] where container.down {
         found.append(Problem(subject: container.name, detail: container.state, level: .bad))
     }
     if status.containers.state == "unknown" {

@@ -203,7 +203,7 @@ struct FleetWindow: View {
                 // The tag goes last: a row whose badge is added after its tag cannot be selected by a click.
                 Section("All Macs") {
                     Label("Services", systemImage: "shippingbox")
-                        .badge(statuses.reduce(0) { $0 + ($1.containers.items ?? []).filter { $0.state != "running" }.count })
+                        .badge(statuses.reduce(0) { $0 + ($1.containers.items ?? []).filter(\.down).count })
                         .tag(Page.services)
                     // Downloads that are fetching or waiting their turn, not paused ones, which the badge counted too.
                     Label("Downloads", systemImage: "arrow.down.circle")
@@ -448,7 +448,7 @@ struct MacPage: View {
             let found = blamingPi(problems(status, on: mac.machine, now: mac.stale ? mac.seen?.at ?? now : now), on: mac.machine, pi: fleet.pi)
             let disks = status.disks.items ?? []
             let containers = status.containers.items ?? []
-            let stopped = containers.filter { $0.state != "running" }.count
+            let stopped = containers.filter(\.down).count
             let jobs = jobRows(status, on: mac.machine, now: now)
             // Each lesser reading goes beside what it qualifies: swap with memory, uptime with the Mac, the last backup with its drive.
             let swap = groups.more.first { $0.title == "Swap" }
@@ -545,7 +545,7 @@ struct MacPage: View {
                         }
                     }
                     if !containers.isEmpty {
-                        Box(title: "Containers", symbol: "shippingbox", value: stopped == 0 ? "\(containers.count) running" : "\(stopped) of \(containers.count) stopped", level: stopped == 0 ? nil : .bad) {
+                        Box(title: "Containers", symbol: "shippingbox", value: stopped == 0 ? "\(containers.filter(\.running).count) running" : "\(stopped) of \(containers.count) stopped", level: stopped == 0 ? nil : .bad) {
                             Rows(rows: containerRows(containers, on: mac.machine), sideBySide: true).tile()
                         }
                     }
