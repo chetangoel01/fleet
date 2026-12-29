@@ -2332,7 +2332,7 @@ let parameters = NWParameters.tcp
 parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
 parameters.allowLocalEndpointReuse = true
 let listener = try NWListener(using: parameters)
-listener.newConnectionHandler = handle
+listener.newConnectionHandler = { handle($0) }
 listener.stateUpdateHandler = { state in
     if case .failed(let error) = state {
         FileHandle.standardError.write(Data("fleetd: cannot listen on 127.0.0.1:\(port): \(error)\n".utf8))
