@@ -36,16 +36,18 @@ final class NearbyBrowser {
     private(set) var looking = false
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var users = 0
-    /// A UI test's scratch helper, at an address in place of Bonjour (`-nearbyHelper 127.0.0.1:4798`).
+    /// A UI test's scratch helper, at an address in place of Bonjour (`-nearbyHelper 127.0.0.1:4798`), a Mac's or, with
+    /// `-nearbyKind linux`, a Linux machine's.
     @ObservationIgnored private let standIn = UserDefaults.standard.string(forKey: "nearbyHelper")
+    @ObservationIgnored private let standInKind = UserDefaults.standard.string(forKey: "nearbyKind") ?? "mac"
 
     func start() {
         users += 1
         guard browser == nil else { return }
         looking = true
         if let standIn, let colon = standIn.lastIndex(of: ":"), let port = NWEndpoint.Port(String(standIn[standIn.index(after: colon)...])) {
-            found = [Nearby(name: "scratch-mac", kind: "mac", model: "Mac16,10", id: "scratch",
-                            endpoint: .hostPort(host: NWEndpoint.Host(String(standIn[..<colon])), port: port))]
+            found = [Nearby(name: "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
+                            id: "scratch", endpoint: .hostPort(host: NWEndpoint.Host(String(standIn[..<colon])), port: port))]
             return
         }
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_fleet._tcp", domain: "local."), using: .tcp)

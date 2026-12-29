@@ -16,6 +16,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -389,8 +390,10 @@ func pairFromTerminal() int {
 		return 1
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
+	// The helper on this machine: where --listen puts it, for checks, or 127.0.0.1:4790.
+	helper := cmp.Or(*listenAt, "127.0.0.1:"+localPort)
 	ask := func(path string, headers map[string]string) (int, map[string]string) {
-		request, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+localPort+path, nil)
+		request, _ := http.NewRequest(http.MethodPost, "http://"+helper+path, nil)
 		request.Header.Set("X-Fleet", "1")
 		request.Header.Set("X-Fleet-Token", token)
 		for name, value := range headers {

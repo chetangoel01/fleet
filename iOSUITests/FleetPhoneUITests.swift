@@ -775,6 +775,41 @@ final class FleetPhoneUITests: XCTestCase {
     /// A Linux machine's card, power button and page, from the real helper answering a saved VPS's status
     /// (iOSUITests/linux-helper.sh start DIR, then TEST_RUNNER_FLEET_LINUX=DIR), and the offer to put the helper on a Linux
     /// machine that does not answer. Restart goes to the scratch helper, whose restart only leaves DIR/restarted.
+    /// Pairing with a Linux machine on the home network, against the real Go helper of `iOSUITests/linux-helper.sh start DIR
+    /// pair` (TEST_RUNNER_FLEET_LINUX_PAIR=DIR) at 127.0.0.1:4799, given in place of Bonjour: with nobody at its terminal
+    /// the phone shows what to run there; once someone runs it (DIR/pair-now has the driver do it, answering y), the
+    /// terminal asks with the digits the phone shows, and the machine's card takes this iPhone's own key.
+    func testLinuxPairing() throws {
+        guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX_PAIR"] else { throw XCTSkip("FLEET_LINUX_PAIR is not set") }
+        let dir = URL(fileURLWithPath: stand)
+        let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4799", "-nearbyKind", "linux", "-faceIDLock", "NO"]
+        app.launch()
+
+        let row = app.buttons["nearby scratch-linux"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the Linux machine")
+        row.tap()
+        let command = app.staticTexts["pair-command"]
+        XCTAssertTrue(command.waitForExistence(timeout: 10), "with nobody at its terminal, the phone must say what to run there")
+        XCTAssertEqual(command.label, "sudo fleetd --pair")
+        keep("run this")
+
+        try "".write(to: dir.appendingPathComponent("pair-now"), atomically: true, encoding: .utf8)
+        let digits = app.staticTexts["pair-digits"]
+        XCTAssertTrue(digits.waitForExistence(timeout: 20), "the phone must go on by itself once `fleetd --pair` runs")
+        let shown = digits.label
+        keep("six digits, linux")
+        XCTAssertTrue(app.staticTexts["pair-added"].waitForExistence(timeout: 20))
+        let asked = (try? String(contentsOf: dir.appendingPathComponent("pair.log"), encoding: .utf8)) ?? ""
+        XCTAssertTrue(asked.contains("    \(shown.prefix(3)) \(shown.suffix(3))"), "the terminal must ask with the digits the phone shows, \(shown):\n\(asked)")
+
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
+        XCTAssertTrue(power.waitForExistence(timeout: 20), "the paired helper must answer with the key made for it")
+        keep("linux card, paired")
+        XCTAssertEqual(phones(), 1)
+    }
+
     func testLinuxMachine() throws {
         guard let stand = ProcessInfo.processInfo.environment["FLEET_LINUX"] else { throw XCTSkip("FLEET_LINUX is not set") }
         let dir = URL(fileURLWithPath: stand)
