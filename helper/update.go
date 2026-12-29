@@ -34,13 +34,13 @@ import (
 	"time"
 )
 
-// releaseKey is the public half of Fleet's release key (Ed25519, in base64). Its private half is in the keychain of the
-// Mac releases are made on, and release.sh signs each release's SHA256SUMS with it (helper/releasesign). While it is
-// empty, this helper takes no updates. releaseSource is where releases are: VERSION's files are at
+// releaseKey is the public half of Fleet's release key (Ed25519, in base64), made on 2026-12-29 with chetan's yes. Its
+// private half is in the login keychain of the Mac releases are made on (m5-macbook), with no other copy, and release.sh
+// signs each release's SHA256SUMS with it (helper/releasesign). While it is empty, a helper takes no updates. releaseSource is where releases are: VERSION's files are at
 // releaseSource + "v" + VERSION + "/" + name. Both can be changed only when the helper is built (-ldflags -X), which the
 // checks do to update a helper from a release of their own, signed with a key of their own.
 var (
-	releaseKey    = ""
+	releaseKey    = "B0+S/3ocwg3CU65I+plnaJzq+K/G2b91nFZu8++rYSg="
 	releaseSource = "https://github.com/chetangoel01/fleet/releases/download/"
 )
 
