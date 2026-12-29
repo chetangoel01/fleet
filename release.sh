@@ -115,6 +115,13 @@ if (( notarize )); then
     xcrun stapler staple $dmg
 fi
 
+print "==> Packing the helpers for Linux and Windows"
+# What a Linux machine's or Windows PC's owner downloads from the release: the helper with its installer (helper/).
+helper/build.sh
+helpers=($out/Fleet-helper-linux.tar.gz $out/Fleet-helper-windows.zip)
+tar -czf $helpers[1] -C build helper
+(cd build/helper-windows && zip -q -X $helpers[2] fleetd-windows-amd64.exe fleetd-windows-arm64.exe install.ps1)
+
 if (( publish )); then
     # The checksum first, and checked: taken inside sed's argument, a shasum that failed went unnoticed by set -e
     # and would have published the cask with an empty sha256.
@@ -124,7 +131,7 @@ if (( publish )); then
     print "==> Publishing $tag"
     git tag $tag
     git push --atomic origin HEAD:main $tag
-    gh release create $tag $dmg --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
+    gh release create $tag $dmg $helpers --repo chetangoel01/fleet --title "Fleet $version" --generate-notes
 
     print "==> Updating the Homebrew tap"
     tap=$out/homebrew-tap

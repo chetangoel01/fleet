@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +33,7 @@ var version = "dev"
 var (
 	keyFile       = flag.String("key-file", defaultKeyFile(), "where the key a command must carry is kept")
 	listenAt      = flag.String("listen", "", "answer only on this address (host:port) in place of the Tailscale address and 127.0.0.1:4790")
-	tailscaleTool = flag.String("tailscale", "tailscale", "Tailscale's command-line tool")
+	tailscaleTool = flag.String("tailscale", defaultTailscale(), "Tailscale's command-line tool")
 	dockerSocket  = flag.String("docker-socket", "", "the container engine's socket (default: Docker's or Podman's, where one answers)")
 	restartTool   = flag.String("restart-tool", defaultRestartTool, "what Restart runs, a second after its answer is out")
 	statusFile    = flag.String("status-file", "", "answer this saved status in place of the readings, as now, for the apps' tests (samples/linux-vps.json)")
@@ -48,12 +50,25 @@ const (
 )
 
 // defaultKeyFile is where systemd keeps the helper's state (StateDirectory=fleetd sets STATE_DIRECTORY), or the
-// same place by hand.
+// same place by hand; on Windows, Fleet's folder in ProgramData, which install.ps1 keeps to the system and
+// administrators.
 func defaultKeyFile() string {
 	if dir := os.Getenv("STATE_DIRECTORY"); dir != "" {
 		return filepath.Join(strings.Split(dir, ":")[0], "key")
 	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(cmp.Or(os.Getenv("ProgramData"), `C:\ProgramData`), "Fleet", "key")
+	}
 	return "/var/lib/fleetd/key"
+}
+
+// defaultTailscale is Tailscale's tool where the system's path finds it, or where Tailscale's Windows installer puts
+// it, which a task started by the system may not have on its path.
+func defaultTailscale() string {
+	if runtime.GOOS == "windows" && !lookPath("tailscale") {
+		return filepath.Join(cmp.Or(os.Getenv("ProgramFiles"), `C:\Program Files`), "Tailscale", "tailscale.exe")
+	}
+	return "tailscale"
 }
 
 func main() {
@@ -379,8 +394,6 @@ func lookPath(tool string) bool {
 	_, err := exec.LookPath(tool)
 	return err == nil
 }
-
-const defaultRestartTool = "systemctl reboot"
 
 // canRestart says whether Restart can work here: the tool is there and, for systemd's own, the system lets the helper
 // use it (on Linux, the helper runs as root). A stand-in tool given with --restart-tool counts on any system.

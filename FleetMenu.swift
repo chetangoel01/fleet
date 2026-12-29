@@ -43,18 +43,21 @@ var machines: [Machine] = {
             : Machine(name: name, url: URL(string: "http://\(addresses[name] ?? name):4791/status")!, ssh: name, lan: name == "m1-server" ? "m1-server-lan" : nil,
                       sleeps: name != "m1-server", server: name == "m1-server")
     }
-    // After the Macs, the Linux machines whose helper has answered this Mac before (`Fleet.discover` finds them).
-    let linux = (UserDefaults.standard.stringArray(forKey: linuxKey) ?? []).filter { name in name != piName && !macs.contains { $0.name == name } }
-    return macs + linux.map { linuxMachine($0, address: addresses[$0]) }
+    // After the Macs, the Linux machines and Windows PCs whose helper has answered this Mac before (`Fleet.discover` finds them).
+    let kept = { (key: String) in (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { name in name != piName && !macs.contains { $0.name == name } } }
+    return macs + kept(linuxKey).map { helperMachine($0, address: addresses[$0], system: "linux") }
+        + kept(windowsKey).map { helperMachine($0, address: addresses[$0], system: "windows") }
 }()
 
-/// Where the names of the Linux machines with Fleet's helper are kept, once one has answered this Mac.
+/// Where the names of the Linux machines and Windows PCs with Fleet's helper are kept, once one has answered this Mac.
 let linuxKey = "linuxMachines"
+let windowsKey = "windowsMachines"
 
-/// A Linux machine with Fleet's helper (helper/), asked at its Tailscale address on port 4791, where the helper answers by
-/// itself, and reached over ssh by its name on the tailnet. Always on, as a server is: not answering is worth a warning.
-func linuxMachine(_ name: String, address: String?) -> Machine {
-    Machine(name: name, url: URL(string: "http://\(address ?? name):4791/status")!, ssh: name, server: true, system: "linux")
+/// A Linux machine or Windows PC with Fleet's helper (helper/), asked at its Tailscale address on port 4791, where the
+/// helper answers by itself, and reached over ssh by its name on the tailnet (a Windows PC with OpenSSH's server on).
+/// Always on, as a server is: not answering is worth a warning.
+func helperMachine(_ name: String, address: String?, system: String) -> Machine {
+    Machine(name: name, url: URL(string: "http://\(address ?? name):4791/status")!, ssh: name, server: true, system: system)
 }
 
 /// What this Mac's Tailscale said when the app started, and each device's address in it, for the Macs and the Pi alike.
@@ -486,7 +489,7 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
     for stopped in status.containers.items ?? [] where stopped.state != "running" {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))
     }
-    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine), linux: !machine.isMac))))
+    groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine), system: machine.system))))
     groups.actions.append(Row(title: "Free Up Memory…", action: .claude(prompt: memoryPrompt(place(machine)))))
     if let outdated = status.brew.outdated, outdated > 0 {
         groups.actions.append(Row(title: "Upgrade \(outdated) Brew Package\(outdated == 1 ? "" : "s")",
@@ -1148,14 +1151,15 @@ final class Fleet {
     /// What this Mac's Tailscale says of the machines that do not answer, and whether this Mac is off the tailnet.
     var reach: Reach { Reach(tailnet: tailnet, fetched: Array(zip(machines, answers)), pi: watcher) }
 
-    /// Puts a machine on the list, after the others, with the answer that found it, and keeps the Linux machines' names
+    /// Puts a machine on the list, after the others, with the answer that found it, and keeps the other systems' names
     /// for the next start. Every list that follows `machines` grows with it, in the same turn.
     func adopt(_ machine: Machine, answer: Status) {
         machines.append(machine)
         answers.append(.status(answer))
         seen.append(Seen(status: answer, at: Date()))
         asked.append(0)
-        UserDefaults.standard.set(machines.filter { !$0.isMac }.map(\.name), forKey: linuxKey)
+        UserDefaults.standard.set(machines.filter { $0.system == "linux" }.map(\.name), forKey: linuxKey)
+        UserDefaults.standard.set(machines.filter { $0.system == "windows" }.map(\.name), forKey: windowsKey)
         answeredAt = Date()
         changed()
     }
@@ -1228,19 +1232,20 @@ final class Fleet {
 }
 
 extension Fleet {
-    /// Finds the Linux machines on the tailnet that run Fleet's helper (helper/) and are not on the list yet: each is asked
-    /// once while Fleet runs, at its Tailscale address, and one that answers as a Linux machine's helper joins the list
+    /// Finds the Linux machines and Windows PCs on the tailnet that run Fleet's helper (helper/) and are not on the list yet:
+    /// each is asked once while Fleet runs, at its Tailscale address, and one whose helper answers for its system joins the list
     /// after the Macs, under the name its helper gives (its name on the tailnet), and is kept for the next start. Tailscale
     /// lists a machine under two names where its own differs from its tailnet name, so it is asked by its address, once.
     func discover(_ read: Tailnet) {
-        for peer in read.peers.values where peer.os == "linux" && peer.online {
+        for peer in read.peers.values where (peer.os == "linux" || peer.os == "windows") && peer.online {
             guard let address = peer.address, read.peers[piName]?.address != address, !probed.contains(address),
                   !machines.contains(where: { $0.url.host == address }) else { continue }
             probed.insert(address)
             Task {
-                guard case .status(let status) = await fetch(linuxMachine(address, address: address)), status.system == "linux",
+                guard case .status(let status) = await fetch(helperMachine(address, address: address, system: peer.os ?? "linux")),
+                      let system = status.system, system == peer.os,
                       !machines.contains(where: { $0.url.host == address || $0.name == status.host }) else { return }
-                adopt(linuxMachine(status.host, address: address), answer: status)
+                adopt(helperMachine(status.host, address: address, system: system), answer: status)
             }
         }
     }

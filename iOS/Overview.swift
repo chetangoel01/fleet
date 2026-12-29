@@ -606,7 +606,7 @@ struct SystemCaption: View {
 
     var body: some View {
         if let os = status.hardware?.os {
-            Label(shortSystem(os), systemImage: "server.rack")
+            Label(shortSystem(os), systemImage: status.system == "windows" ? "pc" : "server.rack")
                 .labelStyle(.titleAndIcon)
                 .font(.footnote)
                 .foregroundStyle(.secondary)

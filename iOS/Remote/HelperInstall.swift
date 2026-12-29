@@ -34,6 +34,7 @@ enum CarriedHelper {
 func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
     guard !mac.isMac, mac.changing == nil else { return nil }
     let name = mac.machine.name
+    if mac.isWindows { return windowsOffer(mac, key: key) }
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
         return mac.saved.seen == nil
@@ -50,7 +51,26 @@ func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
     return nil
 }
 
-/// The button on a Linux machine's page, with why, while `helperOffer` has one.
+/// A Windows PC's offer: the same three reasons, though the helper goes on from the PC itself (`WindowsHelperSteps`).
+private func windowsOffer(_ mac: Mac, key: String?) -> (title: String, why: String)? {
+    let name = mac.machine.name
+    guard let status = mac.status else {
+        guard mac.failure != nil else { return nil }
+        return mac.saved.seen == nil
+            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on from \(name) itself, in a minute.")
+            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Running its installer again on \(name) starts it.")
+    }
+    if !status.takes(key) {
+        return ("Give the Helper This iPhone's Key", "Restart needs \(name)'s helper to have this iPhone's key. Running the installer again on \(name) puts it there.")
+    }
+    if let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
+       build.compare(carried, options: .numeric) == .orderedAscending {
+        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(carried).")
+    }
+    return nil
+}
+
+/// The button on a Linux machine's or Windows PC's page, with why, while `helperOffer` has one.
 struct HelperButton: View {
     var mac: Mac
     var prominent = false
@@ -73,7 +93,9 @@ struct HelperButton: View {
             }
             .frame(maxWidth: 340)
             .frame(maxWidth: .infinity)
-            .sheet(isPresented: $installing) { HelperInstall(mac: mac, title: offer.title) }
+            .sheet(isPresented: $installing) {
+                if mac.isWindows { WindowsHelperSteps(mac: mac, title: offer.title) } else { HelperInstall(mac: mac, title: offer.title) }
+            }
         }
     }
 }
@@ -284,7 +306,101 @@ private func quoted(_ text: String) -> String {
 
 /// A key for the helpers' commands, made on this iPhone when it has none: 32 random bytes as 64 hexadecimal characters,
 /// as Fleet on a Mac makes one.
-private func newKey() -> String {
+func newKey() -> String {
     var generator = SystemRandomNumberGenerator()
     return (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
+}
+
+/// How the helper goes on a Windows PC, which this iPhone does not reach the way it reaches a Linux machine: from the PC
+/// itself, with the installer from Fleet's releases (helper/install.ps1 and the helper, as Fleet-helper-windows.zip),
+/// and this iPhone's key typed when the installer asks for it.
+struct WindowsHelperSteps: View {
+    var mac: Mac
+    var title: String
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied: String?
+
+    static let releases = URL(string: "https://github.com/chetangoel01/fleet/releases/latest")!
+    static let command = "powershell -ExecutionPolicy Bypass -File install.ps1"
+
+    private var name: String { mac.machine.name }
+
+    var body: some View {
+        let key = store.key ?? ""
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 6) {
+                        Picture(mac: mac, width: 170)
+                        Text(name).font(.title3.weight(.semibold))
+                        Text(mac.status?.hardware?.os ?? (mac.status == nil ? "Not answering Fleet" : "Windows"))
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                }
+                Section {
+                    Step(number: 1, title: "Download the helper for Windows",
+                         detail: "On \(name), get Fleet-helper-windows.zip from Fleet's releases on GitHub, and unzip it.") {
+                        ShareLink(item: Self.releases) { Label("Send the Link to \(name)", systemImage: "square.and.arrow.up") }
+                    }
+                    Step(number: 2, title: "Run its installer as administrator",
+                         detail: "Open PowerShell as administrator in the unzipped folder, and run:") {
+                        Text(Self.command).font(.footnote.monospaced()).textSelection(.enabled)
+                        copyButton(Self.command, what: "command")
+                    }
+                    Step(number: 3, title: "Type this iPhone's key when it asks",
+                         detail: "Restart from this iPhone needs it. The spaces are only there to help; type them or not.") {
+                        Text(grouped(key)).font(.callout.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-key")
+                        copyButton(key, what: "key")
+                    }
+                } footer: {
+                    Text("The helper starts with Windows, answers only on the tailnet at port 4791, and only reads; Restart is the one thing it does, and only with this key. To take it off: install.ps1 -Remove.")
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { if store.key == nil { store.key = newKey() } }
+        }
+    }
+
+    private func copyButton(_ text: String, what: String) -> some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = what
+        } label: {
+            Label(copied == what ? "Copied" : "Copy", systemImage: copied == what ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    /// A key in groups of four, easier to type across: "3f2a 91c0 …".
+    private func grouped(_ key: String) -> String {
+        stride(from: 0, to: key.count, by: 4).map { start in
+            let from = key.index(key.startIndex, offsetBy: start)
+            return String(key[from..<(key.index(from, offsetBy: 4, limitedBy: key.endIndex) ?? key.endIndex)])
+        }.joined(separator: " ")
+    }
+}
+
+/// One numbered step: what to do, a line on how, and what helps with it.
+private struct Step<Extra: View>: View {
+    var number: Int
+    var title: String
+    var detail: String
+    @ViewBuilder var extra: Extra
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("\(number)").font(.headline.monospacedDigit()).foregroundStyle(.tint).frame(width: 18)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                extra
+            }
+        }
+        .padding(.vertical, 4)
+    }
 }

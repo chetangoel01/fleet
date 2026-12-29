@@ -60,7 +60,8 @@ cat > $dir/listing/peers <<'JSON'
  "d": {"HostName": "iPhone", "DNSName": "iphone.tail-check.ts.net.", "OS": "iOS", "Online": true, "TailscaleIPs": ["100.64.0.14"]},
  "e": {"HostName": "six", "DNSName": "six.tail-check.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["fd7a:115c:a1e0::6"]},
  "f": {"HostName": "localhost", "DNSName": "", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.16"]},
- "g": {"HostName": "outside", "DNSName": "outside.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["192.0.2.1"]}}
+ "g": {"HostName": "outside", "DNSName": "outside.tail-check.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["192.0.2.1"]},
+ "h": {"HostName": "desk", "DNSName": "desk.tail-check.ts.net.", "OS": "windows", "Online": false, "TailscaleIPs": ["100.64.0.17"]}}
 JSON
 start listing 4806
 
@@ -81,5 +82,5 @@ check "unready: Tailscale's tool unreadable at first, then stopped, is started" 
 check "refused: one refusal is not the end" "$(ups refused) $(state refused)" "2 Running"
 check "listing: the tailnet's Macs and Linux machines, offline ones too, by IPv4 address, and nothing else" \
     "$(curl -s -m 8 http://127.0.0.1:4806/status | /usr/bin/python3 -I -c 'import json,sys; print(" ".join("%s|%s|%s|%s|%s" % (d["name"], d["address"], d["os"], d["online"], d.get("dns")) for d in json.load(sys.stdin)["tailnet"]["devices"]))')" \
-    "Air|100.64.0.12|macOS|False|air.tail-check.ts.net raspberrypi|100.64.0.13|linux|True|raspberrypi.tail-check.ts.net studio|100.64.0.11|macOS|True|studio.tail-check.ts.net"
+    "Air|100.64.0.12|macOS|False|air.tail-check.ts.net desk|100.64.0.17|windows|False|desk.tail-check.ts.net raspberrypi|100.64.0.13|linux|True|raspberrypi.tail-check.ts.net studio|100.64.0.11|macOS|True|studio.tail-check.ts.net"
 exit $failed

@@ -24,6 +24,8 @@ import (
 // clockTicks is the kernel's unit for a process's CPU time in /proc: 100 a second on every Linux Fleet meets.
 const clockTicks = 100
 
+// listProcesses is every process's name, CPU time (in clockTicks) and resident memory, by its id.
+
 func readFile(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -382,20 +384,6 @@ func osName() string {
 	return "Linux"
 }
 
-// Processes: each one's CPU time and memory, which the sampler counts every 20 s, so the busiest is the one that used
-// the most since then.
-
-type processTimes struct {
-	at    time.Time
-	ticks map[int]uint64
-}
-
-type process struct {
-	name     string
-	ticks    uint64
-	resident uint64
-}
-
 func listProcesses() map[int]process {
 	found := map[int]process{}
 	entries, _ := os.ReadDir("/proc")
@@ -422,48 +410,6 @@ func listProcesses() map[int]process {
 		found[pid] = process{name: name, ticks: number(fields[11]) + number(fields[12]), resident: number(fields[21]) * page}
 	}
 	return found
-}
-
-func readProcesses() processTimes {
-	times := processTimes{at: time.Now(), ticks: map[int]uint64{}}
-	for pid, each := range listProcesses() {
-		times.ticks[pid] = each.ticks
-	}
-	return times
-}
-
-// busiest is the process that used the most CPU since the sampler's last count (as a share of one core, as a Mac's
-// ps gives it), and the one holding the most memory.
-func busiest() reading {
-	sampled.Lock()
-	before := sampled.processes
-	sampled.Unlock()
-	if before.ticks == nil || time.Since(before.at) < 500*time.Millisecond {
-		before = readProcesses()
-		time.Sleep(500 * time.Millisecond)
-	}
-	now := listProcesses()
-	seconds := math.Max(time.Since(before.at).Seconds(), 0.001)
-	topCPU, topCPUValue := "", -1.0
-	topMemory, topMemoryValue := "", uint64(0)
-	for pid, each := range now {
-		used := each.ticks
-		if earlier, ok := before.ticks[pid]; ok && earlier <= used {
-			used -= earlier
-		}
-		if pct := float64(used) / clockTicks / seconds * 100; pct > topCPUValue {
-			topCPU, topCPUValue = each.name, pct
-		}
-		if each.resident > topMemoryValue {
-			topMemory, topMemoryValue = each.name, each.resident
-		}
-	}
-	if topCPU == "" {
-		return unknown("/proc unreadable")
-	}
-	return reading{"state": "ok",
-		"cpu":    reading{"name": topCPU, "pct": oneDecimal(topCPUValue)},
-		"memory": reading{"name": topMemory, "mb": topMemoryValue / 1_048_576}}
 }
 
 // jobs is systemd's units that failed, each with how its program last ended.
@@ -558,6 +504,9 @@ func updates() reading {
 	result["checked"] = iso(time.Now())
 	return result
 }
+
+// defaultRestartTool is systemd's Restart.
+const defaultRestartTool = "systemctl reboot"
 
 // systemRestarts says whether systemd's own Restart can work: the helper runs as root, as systemd starts it.
 func systemRestarts() bool { return os.Geteuid() == 0 }

@@ -76,7 +76,7 @@ struct Picture: View {
         // has Fleet's own drawing: a Pi's board, or a rack server (iOS/icon/server.svg), and nothing to ask for.
         Group {
             if !mac.isMac {
-                Image(mac.isPi ? "RaspberryPi" : "Server").resizable().interpolation(.high).scaledToFit()
+                Image(mac.isPi ? "RaspberryPi" : mac.isWindows ? "Desktop" : "Server").resizable().interpolation(.high).scaledToFit()
             } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
