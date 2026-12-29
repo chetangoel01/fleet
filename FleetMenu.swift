@@ -1553,12 +1553,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// "--open": the menu on its own, near the top right below the menu bar, with room around it for its shadow, rather
-    /// than from the menu bar item. A second copy's item is often hidden behind the camera on a full menu bar, and its
-    /// menu then opened partly off the screen, where a picture of it could not be taken whole.
+    /// "--open": the menu on its own, under the menu bar 80 points from the right, rather than from the menu bar item.
+    /// A second copy's item is often hidden behind the camera on a full menu bar, and its menu then opened partly off
+    /// the screen, where a picture of it could not be taken whole. (macOS 27 puts the menu against the menu bar
+    /// whatever height it is asked for, so only the across is chosen here.)
     @objc private func openMenuForChecking() {
         guard let screen = NSScreen.main?.visibleFrame else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: screen.maxX - menu.size.width - 80, y: screen.maxY - 80), in: nil)
+        menu.popUp(positioning: nil, at: NSPoint(x: screen.maxX - menu.size.width - 80, y: screen.maxY), in: nil)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
