@@ -31,7 +31,12 @@ start)
     print "the helper did not start: $(cat $dir/fleetd.log)"; exit 1
     ;;
 stop)
-    [[ -f $dir/fleetd.pid ]] && kill $(cat $dir/fleetd.pid) 2>/dev/null || true
+    # Waits for it to be gone, so a helper started next can have the port at once.
+    if [[ -f $dir/fleetd.pid ]]; then
+        pid=$(cat $dir/fleetd.pid)
+        kill $pid 2>/dev/null || true
+        for _ in {1..40}; do kill -0 $pid 2>/dev/null || break; sleep 0.25; done
+    fi
     rm -f $dir/fleetd.pid
     ;;
 esac
