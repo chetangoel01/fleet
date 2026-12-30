@@ -599,6 +599,44 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
+    /// A computer with a second way to it, against the same scratch helper: added by a name nothing answers at (the
+    /// helpers' port here is one nothing listens on), with the home address and certificate its answers over Tailscale
+    /// teach Fleet. It answers the home way, once the key is there, as that way takes the key and checks the certificate
+    /// first. A second, whose certificate is not the helper's, gets no answer that way.
+    func testBackupAddress() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["FLEET_REMOTE"] != nil, let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        continueAfterFailure = false
+        // FLEET_HELPER_PORT and FLEET_LAN_PORT where the scratch helper is on other ports than remote-test-servers.sh's.
+        let port = environment["FLEET_HELPER_PORT"] ?? "4796", lanPort = environment["FLEET_LAN_PORT"] ?? "4798"
+        let answer = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/status")!)) as? [String: Any]
+        let fingerprint = try XCTUnwrap((answer?["lan"] as? [String: Any])?["fingerprint"] as? String, "the scratch helper must answer on the home network's port")
+        let macs: [[String: Any]] = [
+            ["name": "localhost", "alwaysOn": false, "home": "127.0.0.1:\(lanPort)", "cert": fingerprint],
+            ["name": "127.0.0.1", "alwaysOn": false, "home": "localhost:\(lanPort)", "cert": String(repeating: "0", count: fingerprint.count)],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: macs)
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4797", "-faceIDLock", "NO"]
+        app.launch()
+
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(helperKey)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '"))
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20), "the first must answer on its home network's port")
+        sleep(5)        // the second's ask, which must come to nothing
+        XCTAssertEqual(power.count, 1, "a certificate that is not the helper's must get no answer")
+        keep("backup address")
+    }
+
     /// Adding a Mac from the tailnet's list, against the same scratch helper, whose Tailscale is a stand-in listing a
     /// made-up tailnet: studio (a Mac, online), Air (a Mac, offline), raspberrypi (Linux) and an iPhone, which is left out.
     func testTailnetList() throws {
