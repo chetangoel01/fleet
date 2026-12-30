@@ -1,8 +1,9 @@
 #!/bin/bash
 # Two tailnets of the UI tests' own, on this Mac's loopback, for testTailnetTwoAccounts: two headscale servers (alpha at
 # http://127.0.0.1:8090, beta at http://localhost:8091), each with one stand-in Mac (studio in alpha, den in beta) that answers Fleet's helper
-# port on its tailnet with the scratch helper already running here (tailnet-standin). Fleet in the simulator joins both
-# with keys, so no Tailscale account of anyone's is used, and nothing leaves this Mac but Tailscale's public relays.
+# port on its tailnet with the scratch helper already running here (tailnet-standin), and one relay for both (the
+# stand-in again, at 127.0.0.1:8092). Fleet in the simulator joins both with keys, so no Tailscale account of anyone's is
+# used, and the stand-ins send Tailscale no logs (TS_NO_LOGS_NO_SUPPORT; the test sets it for Fleet too).
 #
 #   iOSUITests/two-tailnets.sh start DIR [HELPER]   # HELPER: the scratch helper's status port, default http://127.0.0.1:4806
 #   iOSUITests/two-tailnets.sh stop DIR
@@ -14,6 +15,7 @@ action=$1
 dir=$(mkdir -p "$2" && cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 headscale_version=v0.29.9
+export TS_NO_LOGS_NO_SUPPORT=true
 
 stop() {
     for pid in "$dir"/*.pid; do [ -f "$pid" ] && kill "$(cat "$pid")" 2>/dev/null || true; rm -f "$pid"; done
@@ -27,22 +29,27 @@ start)
     (cd "$here/tailnet-standin" && go build -o "$dir/bin/tailnet-standin" .)
     helper=${3:-http://127.0.0.1:4806}
     : > "$dir/env"
-    # A relay map with one relay that is never reached (a closed port on this Mac), as headscale wants one: the devices
-    # are all on this Mac and reach each other directly.
+    # The relay, as Tailscale's own carry a device's first packets to another until they find a direct path (without
+    # one, that took Fleet's first asks 20 s). Its certificate is made as it starts, so the map says not to check it.
+    nohup "$dir/bin/tailnet-standin" -relay 127.0.0.1:8092 > "$dir/relay.log" 2>&1 < /dev/null &
+    echo $! > "$dir/relay.pid"
     cat > "$dir/derp.yaml" <<YAML
 regions:
   900:
     regionid: 900
     regioncode: local
-    regionname: Nowhere
+    regionname: This Mac
     nodes:
       - name: 900a
         regionid: 900
         hostname: 127.0.0.1
         ipv4: 127.0.0.1
+        ipv6: none
         stunport: -1
-        derpport: 9
+        derpport: 8092
+        insecurefortests: true
 YAML
+    for _ in $(seq 40); do grep -q "relay at" "$dir/relay.log" 2>/dev/null && break; sleep 0.25; done
     port=8090
     for net in alpha beta; do
         n=$((port - 8090))

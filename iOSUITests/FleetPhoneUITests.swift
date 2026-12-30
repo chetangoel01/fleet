@@ -853,8 +853,9 @@ final class FleetPhoneUITests: XCTestCase {
     }
 
     /// Fleet in two Tailscale accounts at once, against two tailnets of the test's own: two headscale servers on this Mac,
-    /// each with a stand-in Mac that answers as the scratch helper under a name of its own (iOSUITests/two-tailnets.sh,
-    /// which gives TEST_RUNNER_FLEET_TAILNET_CONTROL, _KEY, _CONTROL2 and _KEY2, and a fresh _FOLDER). Nobody signs in:
+    /// each with a stand-in Mac that answers as the scratch helper under a name of its own, and a relay for both
+    /// (iOSUITests/two-tailnets.sh, which gives TEST_RUNNER_FLEET_TAILNET_CONTROL, _KEY, _CONTROL2 and _KEY2, and a fresh
+    /// _FOLDER). Nobody signs in:
     /// each account joins with its key. From an empty list, Sign In to List Them must bring the first account's Mac into
     /// Add Computer; Add Account must bring the second's, with its account's name; Settings must show both accounts on; and
     /// each Mac, added there, must answer through its own account, as its page says.
@@ -868,6 +869,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO", "-tailnetFolder", environment["FLEET_TAILNET_FOLDER"] ?? "tailnet-two",
                                "-tailnetHost", "fleet-ui-two", "-tailnetControl", control, "-tailnetAuthKey", key,
                                "-tailnetControl2", control2, "-tailnetAuthKey2", key2]
+        app.launchEnvironment["TS_NO_LOGS_NO_SUPPORT"] = "true"     // test devices: no logs to Tailscale
         app.launch()
         let open = app.buttons["Add by Tailscale Address"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
