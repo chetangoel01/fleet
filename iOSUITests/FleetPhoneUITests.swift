@@ -852,6 +852,68 @@ final class FleetPhoneUITests: XCTestCase {
         keep("second account given up")
     }
 
+    /// Fleet in two Tailscale accounts at once. Needs the simulator's Fleet signed in to both by hand, in its own folders
+    /// (no -tailnetFolder): Settings, Sign In to Tailscale, then Add Account. Runs with TEST_RUNNER_FLEET_TAILNET_TWO=1.
+    /// From an empty list, Add Computer must list the first account's computers (from Fleet's own connection) and the
+    /// second's with its account's name; Settings must show both accounts on; an online Mac from each, added there, must
+    /// answer, one of them through the second account, as its page says.
+    func testTailnetTwoAccounts() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_TWO"] != nil else { throw XCTSkip("FLEET_TAILNET_TWO is not set") }
+        continueAfterFailure = false
+        app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO"]
+        app.launch()
+        let open = app.buttons["Add by Tailscale Address"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 5))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tailnet ' AND label CONTAINS 'Mac, online'"))
+        let first = rows.matching(NSPredicate(format: "NOT (label CONTAINS ', in ')")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 30), "the first account's Macs, from Fleet's own connection")
+        let firstName = first.identifier
+        let second = rows.matching(NSPredicate(format: "label CONTAINS ', in ' AND identifier != %@", firstName)).firstMatch
+        XCTAssertTrue(scrolledTo(second, within: 30), "the second account's Macs, with its name")
+        let account = String(second.label.components(separatedBy: ", in ").last ?? "")
+        keep("both accounts listed")
+
+        // Settings: both accounts on, each by the name Fleet has there.
+        app.navigationBars.buttons["BackButton"].tap()
+        let waiting = NSPredicate(format: "NOT (label CONTAINS 'Connecting' OR label CONTAINS 'Signing' OR label CONTAINS 'Off' OR label CONTAINS 'Signed out')")
+        for id in ["tailnet-state", "tailnet-state-2"] {
+            let row = app.descendants(matching: .any)[id]
+            XCTAssertTrue(scrolledTo(row, within: 10), "\(id) is listed")
+            XCTAssertTrue(waiting.evaluate(with: row), "\(id) is on: \(row.label)")
+        }
+        keep("two accounts on")
+
+        // One Mac from each, added from Add Computer, which goes back to Settings after each.
+        for row in [app.buttons[firstName], second] {
+            let page = app.buttons["add-computer"]
+            for _ in 0..<6 where !page.isHittable { app.swipeDown() }
+            page.tap()
+            XCTAssertTrue(scrolledTo(row, within: 10))
+            row.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        }
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        let awake = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'awake '"))
+        expectation(for: NSPredicate(format: "count >= 2"), evaluatedWith: awake)
+        waitForExpectations(timeout: 45)
+        keep("both answer")
+        // Each page says how it was reached: over Tailscale, with the account's name now that Fleet is in two (or at home).
+        var lines: [String] = []
+        for name in awake.allElementsBoundByIndex.map({ String($0.identifier.dropFirst("awake ".count)) }) {
+            app.buttons[name].tap()
+            let line = app.buttons["ways-in"]
+            XCTAssertTrue(line.waitForExistence(timeout: 10), "\(name)'s page")
+            lines.append(line.label)
+            keep("page \(name)")
+            app.navigationBars.buttons["BackButton"].tap()
+            sleep(1)
+        }
+        XCTAssertTrue(lines.contains { $0.contains("Tailscale \u{00B7} \(account)") }, "one reached through the second account, \(account): \(lines)")
+        XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("Over Tailscale") || $0.hasPrefix("At home") }, "\(lines)")
+    }
+
     /// Once Tailscale has signed Fleet out (its key expired, or the device was removed), here a device of the test's own
     /// that Fleet takes to have been on the tailnet (-tailnetPretendSignedOut): the card says so with Sign In Again, the
     /// Macs sheet too, and Sign Out there forgets it, with the card put off until tomorrow. Asks Tailscale's servers too
