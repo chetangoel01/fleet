@@ -852,23 +852,43 @@ final class FleetPhoneUITests: XCTestCase {
         keep("second account given up")
     }
 
-    /// Fleet in two Tailscale accounts at once. Needs the simulator's Fleet signed in to both by hand, in its own folders
-    /// (no -tailnetFolder): Settings, Sign In to Tailscale, then Add Account. Runs with TEST_RUNNER_FLEET_TAILNET_TWO=1.
-    /// From an empty list, Add Computer must list the first account's computers (from Fleet's own connection) and the
-    /// second's with its account's name; Settings must show both accounts on; an online Mac from each, added there, must
-    /// answer, one of them through the second account, as its page says.
+    /// Fleet in two Tailscale accounts at once, against two tailnets of the test's own: two headscale servers on this Mac,
+    /// each with a stand-in Mac that answers as the scratch helper under a name of its own (iOSUITests/two-tailnets.sh,
+    /// which gives TEST_RUNNER_FLEET_TAILNET_CONTROL, _KEY, _CONTROL2 and _KEY2, and a fresh _FOLDER). Nobody signs in:
+    /// each account joins with its key. From an empty list, Sign In to List Them must bring the first account's Mac into
+    /// Add Computer; Add Account must bring the second's, with its account's name; Settings must show both accounts on; and
+    /// each Mac, added there, must answer through its own account, as its page says.
     func testTailnetTwoAccounts() throws {
-        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_TWO"] != nil else { throw XCTSkip("FLEET_TAILNET_TWO is not set") }
+        let environment = ProcessInfo.processInfo.environment
+        guard let control = environment["FLEET_TAILNET_CONTROL"], let key = environment["FLEET_TAILNET_KEY"],
+              let control2 = environment["FLEET_TAILNET_CONTROL2"], let key2 = environment["FLEET_TAILNET_KEY2"] else {
+            throw XCTSkip("FLEET_TAILNET_CONTROL is not set")
+        }
         continueAfterFailure = false
-        app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO"]
+        app.launchArguments = ["-macs", "<5b5d>", "-faceIDLock", "NO", "-tailnetFolder", environment["FLEET_TAILNET_FOLDER"] ?? "tailnet-two",
+                               "-tailnetHost", "fleet-ui-two", "-tailnetControl", control, "-tailnetAuthKey", key,
+                               "-tailnetControl2", control2, "-tailnetAuthKey2", key2]
         app.launch()
         let open = app.buttons["Add by Tailscale Address"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         open.tap()
         XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 5))
+        let signIn = app.buttons["add-sign-in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 5), "nothing listed yet: Add Computer offers Fleet's own sign-in")
+        signIn.tap()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tailnet ' AND label CONTAINS 'Mac, online'"))
         let first = rows.matching(NSPredicate(format: "NOT (label CONTAINS ', in ')")).firstMatch
-        XCTAssertTrue(first.waitForExistence(timeout: 30), "the first account's Macs, from Fleet's own connection")
+        XCTAssertTrue(first.waitForExistence(timeout: 45), "the first account's Mac, from Fleet's own connection")
+        keep("first account listed")
+        app.navigationBars.buttons["BackButton"].tap()
+        let addAccount = app.buttons["tailnet-add-account"]
+        XCTAssertTrue(scrolledTo(addAccount, within: 10), "signed in to one: Settings offers another")
+        addAccount.tap()
+        let second2 = app.descendants(matching: .any)["tailnet-state-2"]
+        XCTAssertTrue(second2.waitForExistence(timeout: 45), "the second account comes up")
+        app.buttons["add-computer"].tap()
+        XCTAssertTrue(app.navigationBars["Add Computer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
         let firstName = first.identifier
         let second = rows.matching(NSPredicate(format: "label CONTAINS ', in ' AND identifier != %@", firstName)).firstMatch
         XCTAssertTrue(scrolledTo(second, within: 30), "the second account's Macs, with its name")

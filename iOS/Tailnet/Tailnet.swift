@@ -123,12 +123,19 @@ final class Tailnet {
         Self.log.notice("start (\(why, privacy: .public))")
         set(joined ? .starting : .signingIn(nil))
         let folder = self.folder, host = hostName, link = self.link, started = Date()
+        // UI tests: a control server of the test's own (a headscale on this Mac) and a key that joins without a sign-in,
+        // per account: -tailnetControl and -tailnetAuthKey, -tailnetControl2 and -tailnetAuthKey2.
+        let suffix = slot == 0 ? "" : "2"
+        let control = UserDefaults.standard.string(forKey: "tailnetControl" + suffix)
+        let authKey = UserDefaults.standard.string(forKey: "tailnetAuthKey" + suffix)
         watching = Task {
             let opened = await Task.detached { () -> Result<Int32, TailnetError> in
                 let sd = tailscale_new()
                 guard sd >= 0 else { return .failure(.message("Tailscale did not start.")) }
                 tailscale_set_dir(sd, folder.path)
                 tailscale_set_hostname(sd, host)
+                if let control { tailscale_set_control_url(sd, control) }
+                if let authKey { tailscale_set_authkey(sd, authKey) }
                 // Tailscale's own log goes to a file beside its state, the last launch's only.
                 let fd = open(folder.appending(path: "tailscale.log").path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
                 if fd >= 0 { tailscale_set_logfd(sd, fd) }
