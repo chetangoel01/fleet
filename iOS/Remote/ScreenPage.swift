@@ -167,9 +167,7 @@ private struct TrackpadHint: View {
                 Image(systemName: controls.pointerMode == .trackpad ? "rectangle.and.hand.point.up.left" : "hand.point.up.left")
                     .font(.title2)
                 Text(controls.pointerMode == .trackpad ? "Trackpad" : "Touch").font(.subheadline.weight(.semibold))
-                Text(controls.pointerMode == .trackpad
-                     ? "Drag anywhere to move the pointer, tap to click, two fingers to scroll."
-                     : "Tap on the screen where you want to click.")
+                Text(controls.pointerMode == .trackpad ? "Drag to move · Tap to click · Two fingers to scroll" : "Tap where you want to click")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
             }
@@ -225,7 +223,7 @@ private struct ScreenPassword: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "lock.display").font(.largeTitle).foregroundStyle(.secondary)
-            Text("Screen Sharing signs in with the password of \(user) on \(name).").multilineTextAlignment(.center)
+            Text("\(user) on \(name)").font(.headline).multilineTextAlignment(.center)
             SecureField("Password", text: $password)
                 .textContentType(.password)
                 .focused($typing)
@@ -234,7 +232,6 @@ private struct ScreenPassword: View {
                 .padding(12)
                 .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityIdentifier("screen-password")
-            Text("Kept in this iPhone's Keychain with the rest of the sign-in.").font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 12) {
                 Button("Cancel", action: close).buttonStyle(.bordered)
                 Button("Sign In") { signIn(password) }.buttonStyle(.borderedProminent).disabled(password.isEmpty)

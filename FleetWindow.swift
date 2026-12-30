@@ -660,11 +660,7 @@ struct CutOffBanner: View {
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: here == .noNetwork ? "wifi.slash" : "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(here.sentence).font(.headline)
-                Text("Fleet cannot reach your computers over Tailscale until it is back, so they show as out of reach, not as down.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            Text(here.sentence).font(.headline)
             Spacer(minLength: 12)
             if row.action != nil { Act(row: Row(title: row.title, note: row.note, action: row.action)) }
         }

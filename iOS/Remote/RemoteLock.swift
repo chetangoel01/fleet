@@ -255,24 +255,24 @@ private struct LockCoverView: View {
     }
 }
 
-/// The Macs sheet's switch.
+/// The Macs sheet's switch: Face ID (or the passcode) before Terminal, Files or Screen opens. Readings, alerts, Restart and
+/// Sleep never ask. With no passcode on the iPhone there is nothing to ask with, and the row says so in place of the switch.
 struct RemoteLockSection: View {
     var lock = RemoteLock.shared
 
     var body: some View {
         let method = lock.method
         Section {
-            Toggle("Terminal, Files and Screen", isOn: Binding(get: { lock.on }, set: { on in Task { await lock.set(on) } }))
-                .disabled(method == nil || lock.asking)
-                .accessibilityIdentifier("face-id-lock")
+            if method == nil {
+                LabeledContent("Lock Terminal, Files & Screen") { Text("Needs a passcode") }
+                    .accessibilityIdentifier("face-id-lock")
+            } else {
+                Toggle("Lock Terminal, Files & Screen", isOn: Binding(get: { lock.on }, set: { on in Task { await lock.set(on) } }))
+                    .disabled(lock.asking)
+                    .accessibilityIdentifier("face-id-lock")
+            }
         } header: {
             Text(method.map { $0 == .passcode ? "Passcode" : $0.name } ?? "Face ID")
-        } footer: {
-            if method == nil {
-                Text("Set a passcode on this iPhone to have Terminal, Files and Screen ask before they open.")
-            } else {
-                Text("\(method?.name ?? "Face ID") before Terminal, Files or Screen opens on any Mac or the Pi. Once you unlock, they stay open until you've been away from Fleet for a minute. Your Macs' readings, alerts, Restart and Sleep never ask.")
-            }
         }
     }
 }

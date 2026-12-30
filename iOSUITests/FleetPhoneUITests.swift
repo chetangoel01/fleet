@@ -227,6 +227,7 @@ final class FleetPhoneUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Sign In to \(address)"].waitForExistence(timeout: 5))
             // At the form's end, which a list makes only once it is scrolled to.
             let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
+            openAdvanced()
             for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
             if forget.exists { forget.tap() }
             out.tap()
@@ -239,6 +240,7 @@ final class FleetPhoneUITests: XCTestCase {
         name.typeText(user)
         app.secureTextFields["password"].tap()
         app.secureTextFields["password"].typeText("stand-in")       // the screen's stand-in takes no password, but one is needed
+        openAdvanced()
         for (field, port) in [("ssh-port", "2222"), ("screen-port", "5959")] {
             let input = app.textFields[field]
             for _ in 0..<4 where !input.isHittable { app.swipeUp() }
@@ -247,9 +249,13 @@ final class FleetPhoneUITests: XCTestCase {
             input.typeText(port)          // over the number, which the tap selects
             XCTAssertEqual(input.value as? String, port)
         }
-        let key = app.staticTexts["phone-key"]
+        // The key's line rides on its Copy button, for VoiceOver.
+        let key = app.buttons["copy-key"]
+        for _ in 0..<4 where !key.exists { app.swipeDown() }
         XCTAssertTrue(key.waitForExistence(timeout: 5))
-        try (key.label + "\n").write(to: dir.appendingPathComponent("authorized_keys"), atomically: true, encoding: .utf8)
+        let line = try XCTUnwrap(key.value as? String)
+        XCTAssertTrue(line.hasPrefix("ecdsa-sha2-nistp256 "), "the Copy button carries the key: \(line)")
+        try (line + "\n").write(to: dir.appendingPathComponent("authorized_keys"), atomically: true, encoding: .utf8)
         keep("sign in")
         app.navigationBars.buttons["Save"].tap()
 
@@ -538,6 +544,7 @@ final class FleetPhoneUITests: XCTestCase {
             app.buttons["Sign-In Details…"].tap()
             XCTAssertTrue(app.navigationBars["Sign In to \(name)"].waitForExistence(timeout: 5))
             let forget = app.buttons["Forget SSH Identity"], out = app.buttons["Sign Out"]
+            openAdvanced()
             for _ in 0..<5 where !(out.exists && out.isHittable) { app.swipeUp() }
             if forget.exists { forget.tap() }
             out.tap()
@@ -547,6 +554,7 @@ final class FleetPhoneUITests: XCTestCase {
             XCTAssertTrue(setUp.waitForExistence(timeout: 5), "a Mac whose helper answers sets up with it")
         }
         XCTAssertTrue(app.staticTexts["Account"].exists, "the sheet must name the account")
+        openAdvanced()
         for (field, port) in [("ssh-port", "2222"), ("screen-port", "5959")] {
             let input = app.textFields[field]
             for _ in 0..<4 where !input.isHittable { app.swipeUp() }
@@ -1119,7 +1127,7 @@ final class FleetPhoneUITests: XCTestCase {
         card.tap()
         let update = app.buttons["install-helper"]
         XCTAssertTrue(update.waitForExistence(timeout: 5))
-        XCTAssertEqual(update.label, "Update Fleet's Helper")
+        XCTAssertEqual(update.label, "Update Helper to \(version)")
         sleep(1)
         keep("update on the page")
 
@@ -1283,6 +1291,15 @@ final class FleetPhoneUITests: XCTestCase {
         leave.tap()
         XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["studio"].exists)
+    }
+
+    /// Opens the Advanced row of a sign-in or set-up sheet (ports, SSH identity), where it is closed.
+    private func openAdvanced() {
+        let advanced = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Advanced'")).firstMatch
+        for _ in 0..<4 where !(advanced.exists && advanced.isHittable) { app.swipeUp() }
+        guard advanced.exists, !app.textFields["ssh-port"].exists else { return }
+        advanced.tap()
+        _ = app.textFields["ssh-port"].waitForExistence(timeout: 3)
     }
 
     private func add(_ name: String) {

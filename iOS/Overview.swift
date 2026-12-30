@@ -170,7 +170,7 @@ private struct OutOfReach: View {
             Image(systemName: "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(store.saved.contains { $0.watcher == true } ? "Can’t reach your Macs or the Pi" : "Can’t reach your Macs").font(.headline)
-                Text(hint + " Until something answers, they show as out of reach, not as down.")
+                Text(hint)
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { Task { await store.refresh() } } label: {
                     // The words keep the button's width while it asks, so it does not shrink to the spinner.
@@ -191,9 +191,9 @@ private struct OutOfReach: View {
     /// Where the trouble likelier is, by the way Fleet goes to the tailnet.
     private var hint: String {
         switch Tailnet.shared.state {
-        case .running: "Fleet is on your tailnet, so is this iPhone online?"
-        case .starting: "Fleet's Tailscale connection is still coming up."
-        default: "Is Tailscale on on this iPhone?"
+        case .running: "Is this iPhone online?"
+        case .starting: "Tailscale is still connecting."
+        default: "Is Tailscale on?"
         }
     }
 }
@@ -210,11 +210,11 @@ private struct SamplesNote: View {
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Sample computers").font(.headline)
-                    Text("Made up, to look around with. What you do here reaches no real computer, and they go once you add one of your own.")
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Made up").font(.subheadline).foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 34)
             }
             Button { withAnimation(.smooth(duration: 0.25)) { store.showSamples(false) } } label: {
                 Text("Set Up Your Own").frame(maxWidth: .infinity)
@@ -248,9 +248,7 @@ private struct TailnetAsk: View {
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(again ? "Tailscale signed Fleet out" : "Reach your Macs from anywhere").font(.headline)
-                    Text(again ? "Tailscale ends a device's sign-in after 180 days, unless key expiry is off for it. Until Fleet signs in again, it goes through the Tailscale app on this iPhone."
-                               : "Fleet can join your Tailscale by itself, so your Macs answer even when the Tailscale app on this iPhone is off.")
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 34, alignment: .leading)
                     if case .failed(let reason) = tailnet.state {
                         Text(reason).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("tailnet-failed")
