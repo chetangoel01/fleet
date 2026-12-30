@@ -364,7 +364,7 @@ private struct TailscaleSection: View {
                             .frame(width: 30)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Sign In to Tailscale").foregroundStyle(.tint)
-                            Text("To reach your computers from anywhere").font(.caption).foregroundStyle(.secondary)
+                            Text("To reach your computers from anywhere").font(.caption).foregroundStyle(Color(.secondaryLabel))
                         }
                         Spacer()
                         if first.signing { ProgressView() }
@@ -499,7 +499,7 @@ private extension Tailnet {
     var signedOut: Bool { if case .signedOut = state { true } else { false } }
 
     /// Its tailnet's name once on it; until then which account it is.
-    var title: String { account ?? (slot == 0 ? "Tailscale" : "Second Account") }
+    var title: String { account ?? (slot == 0 ? "Account" : "Second Account") }
 
     /// How Fleet shows up in it, or what it is waiting on.
     var stateWords: String {
