@@ -476,7 +476,8 @@ private struct AccountPage: View {
             }
             if tailnet.isOn {
                 Section {
-                    Button("Sign Out", role: .destructive) { confirming = true }
+                    // Named apart from the question's own Sign Out button.
+                    Button("Sign Out of \(tailnet.account ?? "Tailscale")", role: .destructive) { confirming = true }
                         .accessibilityIdentifier(first ? "tailnet-sign-out" : "tailnet-sign-out-2")
                         .confirmationDialog("Sign Fleet out of \(tailnet.title)?", isPresented: $confirming, titleVisibility: .visible) {
                             Button("Sign Out", role: .destructive) { Task { await tailnet.signOut() } }
