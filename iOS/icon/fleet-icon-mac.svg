@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Fleet for Mac: the iPhone icon inside macOS's rounded square (824 of 1024, corners 185) with its drop shadow. Drawn into Assets.xcassets/AppIcon.appiconset. -->
+<defs>
+<linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="1024">
+<stop offset="0" stop-color="#FFFFFF"/>
+<stop offset="1" stop-color="#E6E9EE"/>
+</linearGradient>
+<linearGradient id="sl" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="150">
+<stop offset="0" stop-color="#4A4C52"/>
+<stop offset="1" stop-color="#1C1D21"/>
+</linearGradient>
+<linearGradient id="ed" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="150">
+<stop offset="0" stop-color="#FFFFFF" stop-opacity=".26"/>
+<stop offset=".55" stop-color="#FFFFFF" stop-opacity="0"/>
+<stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+</linearGradient>
+<filter id="drop" x="-10%" y="-30%" width="120%" height="170%">
+<feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#0B1020" flood-opacity=".16"/>
+</filter>
+<clipPath id="mclip">
+<path d="M285 100 H739 A185 185 0 0 1 924 285 V739 A185 185 0 0 1 739 924 H285 A185 185 0 0 1 100 739 V285 A185 185 0 0 1 285 100 Z"/>
+</clipPath>
+<filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
+<feDropShadow dx="0" dy="12" stdDeviation="14" flood-opacity=".28"/>
+</filter>
+</defs>
+<path d="M285 100 H739 A185 185 0 0 1 924 285 V739 A185 185 0 0 1 739 924 H285 A185 185 0 0 1 100 739 V285 A185 185 0 0 1 285 100 Z" fill="#000" filter="url(#sh)" opacity=".9"/>
+<g clip-path="url(#mclip)">
+<g transform="translate(512 512) scale(0.8046875) translate(-512 -512)">
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<g transform="translate(188 243)">
+<rect x="0" y="0" width="648" height="150" rx="46" fill="url(#sl)" filter="url(#drop)"/>
+<rect x="1.5" y="1.5" width="645" height="147" rx="44.5" fill="none" stroke="url(#ed)" stroke-width="3"/>
+<rect x="70" y="67.0" width="190" height="16" rx="8" fill="#000000" opacity=".5"/>
+</g>
+<defs>
+<radialGradient id="lg756318" cx="756.0" cy="312.6" r="31.049999999999997" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#9BFFB6"/>
+<stop offset=".45" stop-color="#3FE173"/>
+<stop offset="1" stop-color="#1FB449"/>
+</radialGradient>
+<radialGradient id="lg756318h" cx="756.0" cy="318.0" r="70.2" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#3FE173" stop-opacity=".55"/>
+<stop offset="1" stop-color="#3FE173" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<circle cx="756.0" cy="318.0" r="70.2" fill="url(#lg756318h)"/>
+<circle cx="756.0" cy="318.0" r="27" fill="url(#lg756318)"/>
+<ellipse cx="750.06" cy="306.66" rx="8.1" ry="4.590000000000001" fill="#fff" opacity=".55"/>
+<g transform="translate(188 437)">
+<rect x="0" y="0" width="648" height="150" rx="46" fill="url(#sl)" filter="url(#drop)"/>
+<rect x="1.5" y="1.5" width="645" height="147" rx="44.5" fill="none" stroke="url(#ed)" stroke-width="3"/>
+<rect x="70" y="67.0" width="190" height="16" rx="8" fill="#000000" opacity=".5"/>
+</g>
+<defs>
+<radialGradient id="lg756512" cx="756.0" cy="506.6" r="31.049999999999997" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#9BFFB6"/>
+<stop offset=".45" stop-color="#3FE173"/>
+<stop offset="1" stop-color="#1FB449"/>
+</radialGradient>
+<radialGradient id="lg756512h" cx="756.0" cy="512.0" r="70.2" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#3FE173" stop-opacity=".55"/>
+<stop offset="1" stop-color="#3FE173" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<circle cx="756.0" cy="512.0" r="70.2" fill="url(#lg756512h)"/>
+<circle cx="756.0" cy="512.0" r="27" fill="url(#lg756512)"/>
+<ellipse cx="750.06" cy="500.66" rx="8.1" ry="4.590000000000001" fill="#fff" opacity=".55"/>
+<g transform="translate(188 631)">
+<rect x="0" y="0" width="648" height="150" rx="46" fill="url(#sl)" filter="url(#drop)"/>
+<rect x="1.5" y="1.5" width="645" height="147" rx="44.5" fill="none" stroke="url(#ed)" stroke-width="3"/>
+<rect x="70" y="67.0" width="190" height="16" rx="8" fill="#000000" opacity=".5"/>
+</g>
+<defs>
+<radialGradient id="lg756706" cx="756.0" cy="700.6" r="31.049999999999997" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#9BFFB6"/>
+<stop offset=".45" stop-color="#3FE173"/>
+<stop offset="1" stop-color="#1FB449"/>
+</radialGradient>
+<radialGradient id="lg756706h" cx="756.0" cy="706.0" r="70.2" gradientUnits="userSpaceOnUse">
+<stop offset="0" stop-color="#3FE173" stop-opacity=".55"/>
+<stop offset="1" stop-color="#3FE173" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<circle cx="756.0" cy="706.0" r="70.2" fill="url(#lg756706h)"/>
+<circle cx="756.0" cy="706.0" r="27" fill="url(#lg756706)"/>
+<ellipse cx="750.06" cy="694.66" rx="8.1" ry="4.590000000000001" fill="#fff" opacity=".55"/>
+</g>
+</g>
+<path d="M285 100 H739 A185 185 0 0 1 924 285 V739 A185 185 0 0 1 739 924 H285 A185 185 0 0 1 100 739 V285 A185 185 0 0 1 285 100 Z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="2"/>
+</svg>
