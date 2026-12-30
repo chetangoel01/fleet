@@ -102,7 +102,7 @@ struct Saved: Codable, Hashable, Identifiable {
     var tailscale: String?
     /// Addresses typed in for it (Add Address…), beyond the one it was added by.
     var typed: [String]?
-    /// The address it last answered at, which its commands, pictures, Terminal, Files and Screen then go to.
+    /// The way it last answered (its `Way.url`), which its commands, pictures, Terminal, Files and Screen then go.
     var via: String?
     var id: String { name }
     /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
@@ -146,20 +146,20 @@ struct Saved: Codable, Hashable, Identifiable {
         var ways: [Way] = []
         func add(_ host: String, port: Int, secure: Bool, home: Bool) {
             let host = Self.host(host)
-            guard !host.isEmpty, !ways.contains(where: { $0.host == host }),
-                  let url = URL(string: "\(secure ? "https" : "http")://\(Self.bracketed(host)):\(port)/status") else { return }
+            guard !host.isEmpty, let url = URL(string: "\(secure ? "https" : "http")://\(Self.bracketed(host)):\(port)/status"),
+                  !ways.contains(where: { $0.url == url }) else { return }
             ways.append(Way(host: host, url: url, home: home, needsKey: secure && pin == nil))
         }
         let homePort = (lan ?? home).flatMap(Self.port) ?? Self.lanPort
         if pin != nil {
             if let lan { add(lan, port: homePort, secure: true, home: true) }
-            for host in [tailscale].compactMap({ $0 }) + (typed ?? []) { add(host, port: homePort, secure: true, home: Self.isHomeAddress(Self.host(host))) }
+            for host in [tailscale].compactMap({ $0 }) + (typed ?? []) { add(host, port: homePort, secure: true, home: isHomeAddress(Self.host(host))) }
         } else {
             if cert != nil, let home { add(home, port: homePort, secure: true, home: true) }
             add(name, port: Self.helperPort, secure: false, home: false)
             if let tailscale { add(tailscale, port: Self.helperPort, secure: false, home: false) }
             for host in typed ?? [] {
-                let home = Self.isHomeAddress(Self.host(host))
+                let home = isHomeAddress(Self.host(host))
                 if !home || cert != nil { add(host, port: home ? homePort : Self.helperPort, secure: home, home: home) }
             }
         }
@@ -170,7 +170,7 @@ struct Saved: Codable, Hashable, Identifiable {
     }
 
     /// The way it last answered, else its first.
-    var way: Way { ways.first { $0.host == via } ?? ways[0] }
+    var way: Way { ways.first { $0.url.absoluteString == via } ?? ways[0] }
 
     /// Where Terminal, Files and Screen reach it now: the address it last answered at. Its login and SSH identity stay kept
     /// by `remoteAddress`, so a change of way keeps both.
@@ -185,10 +185,10 @@ struct Saved: Codable, Hashable, Identifiable {
     /// Wi‑Fi and Ethernet). Says whether anything changed.
     mutating func learn(_ status: Status, over way: Way?) -> Bool {
         let before = self
-        if let tailnet = status.network?.tailscale, Self.isTailscaleAddress(tailnet), tailnet != name { tailscale = tailnet }
+        if let tailnet = status.network?.tailscale, isTailscaleAddress(tailnet), tailnet != name { tailscale = tailnet }
         if pin == nil, let lan = status.lan {
             cert = lan.fingerprint
-            if way?.home != true, let address = status.network?.address, Self.isHomeAddress(address) { home = "\(address):\(lan.port)" }
+            if way?.home != true, let address = status.network?.address, isHomeAddress(address) { home = "\(address):\(lan.port)" }
         }
         return self != before
     }
@@ -212,24 +212,6 @@ struct Saved: Codable, Hashable, Identifiable {
     }
 
     static func bracketed(_ host: String) -> String { host.contains(":") ? "[\(host)]" : host }
-
-    /// Whether an address is a home network's: private (10/8, 172.16/12, 192.168/16) or link-local, never a tailnet's.
-    static func isHomeAddress(_ host: String) -> Bool {
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        if parts.count == 4 {
-            return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
-                || (parts[0] == 169 && parts[1] == 254)
-        }
-        let lower = host.lowercased()
-        guard lower.contains(":") else { return false }
-        return lower.hasPrefix("fe80:") || lower.hasPrefix("fc") || lower.hasPrefix("fd") && !lower.hasPrefix("fd7a:115c:a1e0:")
-    }
-
-    /// Whether an address is a tailnet's: 100.64.0.0/10.
-    static func isTailscaleAddress(_ host: String) -> Bool {
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
-    }
 
     static func isAddress(_ name: String) -> Bool { name.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) != nil }
 
@@ -603,7 +585,7 @@ final class Store {
                         updated.system = status.system
                         if let subnet = status.network?.subnet { updated.subnet = subnet }
                         _ = updated.learn(status, over: way)
-                        if let way { updated.via = way.host }
+                        if let way { updated.via = way.url.absoluteString }
                         saved[index] = updated
                     }
                 } else if case .watcher = answer, let index = saved.firstIndex(where: { $0.name == name }) {
@@ -620,63 +602,22 @@ final class Store {
         await Task { _ = await watching() }.value
     }
 
-    /// Asks a computer at every way it has at once (`Saved.ways`), and says what came back and which way. The first answer
-    /// with readings is taken, but one over Tailscale waits a moment for the home network's, which is quicker for what
-    /// follows and up while Tailscale is not: a home way still asking gets `homeGrace` more. With no answer anywhere, the
-    /// failure is the way it last answered's, which says the most (a helper that has taken this iPhone off, say). A home
-    /// way to a computer added by Tailscale needs the key for the helpers' commands, and is left out without it.
+    /// Asks a computer at every way it has at once (`Saved.ways`, `fetchFirst`), and says what came back and which way. A
+    /// home way to a computer added by Tailscale needs the key for the helpers' commands, and is left out without it.
     func ask(_ mac: Saved) async -> (Fetched, Saved.Way?) {
         let key = self.key
         guard mac.sample == nil else { return (await fetch(mac.machine, key: key), nil) }
         let ways = mac.ways.filter { !$0.needsKey || key != nil }
-        guard ways.count > 1 else {
-            let way = ways.first ?? mac.way
-            return (await fetch(mac.machine(way), key: key), way)
-        }
-        let last = ways.firstIndex { $0.host == mac.via } ?? 0
-        return await withTaskGroup(of: (Int, Fetched).self) { group in
-            for (index, way) in ways.enumerated() {
-                let machine = mac.machine(way)
-                group.addTask { (index, await fetch(machine, key: key)) }
-            }
-            var failures: [Int: Fetched] = [:]
-            var taken: (Int, Fetched)?
-            var waiting = false
-            asking: while let (index, answer) = await group.next() {
-                if index < 0 {                              // the home way's moment is up
-                    if taken != nil { break asking }
-                    continue
-                }
-                switch answer {
-                case .status, .watcher:
-                    if ways[index].home { group.cancelAll(); return (answer, ways[index]) }
-                    if taken == nil { taken = (index, answer) }
-                    let homeAsking = ways.indices.contains { ways[$0].home && failures[$0] == nil && $0 != index }
-                    if !homeAsking { group.cancelAll(); return (answer, ways[index]) }
-                    if !waiting {
-                        waiting = true
-                        group.addTask { try? await Task.sleep(for: Self.homeGrace); return (-1, .waiting) }
-                    }
-                default:
-                    failures[index] = answer
-                    if taken != nil, !ways.indices.contains(where: { ways[$0].home && failures[$0] == nil }) { break asking }
-                }
-            }
-            group.cancelAll()
-            if let (index, answer) = taken { return (answer, ways[index]) }
-            // A helper's own refusal says more than a way that is not there from here.
-            let said = failures.values.first { if case .failed(let why) = $0 { why == notPaired || why == keyNeeded } else { false } }
-            return (said ?? failures[last] ?? failures.values.first ?? .failed("no answer"), nil)
-        }
+        guard !ways.isEmpty else { return (.failed(keyNeeded), nil) }
+        let (answer, index) = await fetchFirst(ways.map { (mac.machine($0), $0.home) }, key: key,
+                                               last: ways.firstIndex { $0.url.absoluteString == mac.via } ?? 0)
+        return (answer, index.map { ways[$0] })
     }
-
-    /// How long an answer over Tailscale waits for the home network's.
-    static let homeGrace = Duration.milliseconds(400)
 
     /// Keeps a Mac awake or lets it sleep, then asks that Mac again so the page shows the hold.
     /// Only that one: a Mac that is off would hold the button up until it timed out.
     func hold(_ mac: Mac, minutes: Int?) async -> Bool {
-        let worked = await keepAwake(mac.machine, minutes: minutes)
+        let worked = await keepAwake(mac.machine, minutes: minutes, key: key)
         if worked { await refresh(named: mac.id) }
         return worked
     }

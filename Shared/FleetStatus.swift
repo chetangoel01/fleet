@@ -393,10 +393,80 @@ func fetch(_ machine: Machine, key: String? = nil) async -> Fetched {
     }
 }
 
+/// Asks a machine every way there is to it at once (`ways`: as asked that way, and whether that is over its home network),
+/// and says what came back and which way, by its place in `ways`. The first answer with readings is taken, but one over
+/// Tailscale waits a moment for the home network's, which is quicker for what follows and up while Tailscale is not: a
+/// home way still asking gets `homeGrace` more. With no answer anywhere, the failure is the `last` way's, the one that
+/// answered before, which says the most; a helper's own refusal (`notPaired`, `keyNeeded`) says more than either.
+func fetchFirst(_ ways: [(machine: Machine, home: Bool)], key: String?, last: Int = 0) async -> (Fetched, Int?) {
+    guard ways.count > 1 else {
+        guard let way = ways.first else { return (.failed("no address"), nil) }
+        let answer = await fetch(way.machine, key: key)
+        if case .failed = answer { return (answer, nil) }
+        return (answer, 0)
+    }
+    return await withTaskGroup(of: (Int, Fetched).self) { group in
+        for (index, way) in ways.enumerated() {
+            let machine = way.machine
+            group.addTask { (index, await fetch(machine, key: key)) }
+        }
+        var failures: [Int: Fetched] = [:]
+        var taken: (Int, Fetched)?
+        var waiting = false
+        let homeAsking = { (but: Int) in ways.indices.contains { ways[$0].home && failures[$0] == nil && $0 != but } }
+        asking: while let (index, answer) = await group.next() {
+            if index < 0 {                              // the home way's moment is up
+                if taken != nil { break asking }
+                continue
+            }
+            switch answer {
+            case .status, .watcher:
+                if ways[index].home || !homeAsking(index) { group.cancelAll(); return (answer, index) }
+                if taken == nil { taken = (index, answer) }
+                if !waiting {
+                    waiting = true
+                    group.addTask { try? await Task.sleep(for: homeGrace); return (-1, .waiting) }
+                }
+            default:
+                failures[index] = answer
+                if taken != nil, !homeAsking(-1) { break asking }
+            }
+        }
+        group.cancelAll()
+        if let (index, answer) = taken { return (answer, index) }
+        let said = failures.values.first { if case .failed(let why) = $0 { why == notPaired || why == keyNeeded } else { false } }
+        return (said ?? failures[last] ?? failures.values.first ?? .failed("no answer"), nil)
+    }
+}
+
+/// How long an answer over Tailscale waits for the home network's (`fetchFirst`).
+let homeGrace = Duration.milliseconds(400)
+
+/// Whether an address is a home network's: private IPv4 (10/8, 172.16/12, 192.168/16) or link-local, or IPv6's unique
+/// local or link-local, never a tailnet's.
+func isHomeAddress(_ host: String) -> Bool {
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    if parts.count == 4 {
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
+            || (parts[0] == 169 && parts[1] == 254)
+    }
+    let lower = host.lowercased()
+    guard lower.contains(":") else { return false }
+    return lower.hasPrefix("fe80:") || lower.hasPrefix("fc") || lower.hasPrefix("fd") && !lower.hasPrefix("fd7a:115c:a1e0:")
+}
+
+/// Whether an address is a tailnet's: 100.64.0.0/10.
+func isTailscaleAddress(_ host: String) -> Bool {
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+}
+
 /// Keeps a Mac awake (`minutes` 0 is until told otherwise) or, with nil, lets it sleep again. Says whether
-/// the helper took it; the next status shows the hold.
-func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
-    await command(machine, minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off")
+/// the helper took it; the next status shows the hold. Over Tailscale no key goes with it; on a helper's home network
+/// port (https), which takes nothing without one, `key` does.
+func keepAwake(_ machine: Machine, minutes: Int?, key: String? = nil) async -> Bool {
+    await command(machine, minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off",
+                  key: machine.url.scheme == "https" ? key : nil)
 }
 
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.

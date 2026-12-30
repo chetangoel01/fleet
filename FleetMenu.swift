@@ -624,6 +624,43 @@ func links() -> [String: [String: String]] {
     do { try process.run() } catch { learning.remove(machine.name) }
 }
 
+/// Where each other machine's helper answers on its home network, and the fingerprint of the certificate it shows there,
+/// by the machine's name: `["host": "192.168.1.20", "port": "4792", "cert": …]`, from its answers over Tailscale (helpers
+/// 0.4.10 on). It is asked there too, so a machine at home answers while Tailscale is off on either side.
+func homeWays() -> [String: [String: String]] {
+    UserDefaults.standard.dictionary(forKey: "homeWays") as? [String: [String: String]] ?? [:]
+}
+
+/// Another machine as asked on its home network's port (https), which checks the certificate kept for it before the key
+/// goes, while one is known.
+func homeWay(of machine: Machine) -> Machine? {
+    guard machine.ssh != nil, let way = homeWays()[machine.name], let host = way["host"], let port = way["port"], way["cert"] != nil,
+          let url = URL(string: "https://\(host.contains(":") ? "[\(host)]" : host):\(port)/status") else { return nil }
+    var home = machine
+    home.url = url
+    return home
+}
+
+/// Takes the home network's address and certificate an answer over Tailscale gives. One that came over the home network
+/// changes nothing: the address that answered stays, though the helper names another (a Mac on Wi‑Fi and Ethernet both).
+/// A machine whose address is on no home network (a server's, on the open internet) has no home way.
+@MainActor func learnHomeWay(of machine: Machine, from status: Status, overHome: Bool) {
+    guard machine.ssh != nil, !overHome, let lan = status.lan, let host = status.network?.address, isHomeAddress(host) else { return }
+    let way = ["host": host, "port": String(lan.port), "cert": lan.fingerprint]
+    var all = homeWays()
+    guard all[machine.name] != way else { return }
+    all[machine.name] = way
+    UserDefaults.standard.set(all, forKey: "homeWays")
+    pinHomeWays()
+}
+
+/// Tells the helpers' sessions which certificate each home way must show (`Pins`).
+func pinHomeWays() {
+    Pins.shared.set(Dictionary(homeWays().values.compactMap { way in
+        way["host"].flatMap { host in way["port"].flatMap { port in way["cert"].map { ("\(host):\(port)", $0) } } }
+    }) { first, _ in first })
+}
+
 /// Offered for a Mac that is not answering when its hardware address is remembered and a Mac that
 /// does answer is on the network it was last on: only from there can the wake packet reach it.
 func wakeRow(_ machine: Machine, among fetched: [(Machine, Fetched)], why: Silence) -> Row? {
@@ -1205,6 +1242,7 @@ final class Fleet {
     private(set) var answers = [Fetched](repeating: .waiting, count: machines.count)
     private(set) var seen = [Seen?](repeating: nil, count: machines.count)    // each Mac's last answer with readings
     private(set) var pending: Set<Int> = []              // asked and not yet heard from
+    private(set) var atHome: Set<String> = []            // the machines that last answered on their home network (`homeWay`)
     private(set) var answeredAt: Date?                   // when the latest answer landed
     private(set) var watcher: PiState? = watcherURL == nil ? nil : PiState()      // the Raspberry Pi, where there is one
     private(set) var tailnet: Tailnet? = readsTailnet ? launchTailnet : nil      // what this Mac's Tailscale last said
@@ -1217,6 +1255,10 @@ final class Fleet {
 
     /// What this Mac's Tailscale says of the machines that do not answer, and whether this Mac is off the tailnet.
     var reach: Reach { Reach(tailnet: tailnet, fetched: Array(zip(machines, answers)), pi: watcher) }
+
+    /// Each machine as it last answered: on its home network, where it did, else by Tailscale. Keep Awake and its picture
+    /// go that way.
+    var reached: [Machine] { machines.map { machine in atHome.contains(machine.name) ? homeWay(of: machine) ?? machine : machine } }
 
     /// Puts a machine on the list, after the others, with the answer that found it, and keeps the other systems' names
     /// for the next start. Every list that follows `machines` grows with it, in the same turn.
@@ -1239,7 +1281,7 @@ final class Fleet {
     }
 
     var contents: Contents {
-        menuRows(Array(zip(machines, answers)), pi: watcher, reach: reach, pending: Set(pending.map { machines[$0].name }), now: Date())
+        menuRows(Array(zip(reached, answers)), pi: watcher, reach: reach, pending: Set(pending.map { machines[$0].name }), now: Date())
     }
 
     /// Asks every Mac at once. Until a Mac answers, its last readings stay, dimmed. Each answer
@@ -1263,15 +1305,28 @@ final class Fleet {
                 changed()
             }
         }
+        pinHomeWays()
         for index in machines.indices {
             asked[index] += 1
             let ask = asked[index]
             pending.insert(index)
             Task {
-                let answer = await fetch(machines[index], key: helperKey())
+                // Another machine whose home network is known is asked there too, and its answer there taken first.
+                let machine = machines[index], key = helperKey()
+                let answer: Fetched, home: Bool
+                if let way = homeWay(of: machine) {
+                    let (fetched, which) = await fetchFirst([(way, true), (machine, false)], key: key, last: atHome.contains(machine.name) ? 0 : 1)
+                    answer = fetched
+                    home = which == 0
+                } else {
+                    answer = await fetch(machine, key: key)
+                    home = false
+                }
                 guard asked[index] == ask else { return }      // asked again since: that answer is the one to show
                 answers[index] = answer
                 if case .status(let status) = answer {
+                    if home { atHome.insert(machine.name) } else { atHome.remove(machine.name) }
+                    learnHomeWay(of: machine, from: status, overHome: home)
                     learnLink(of: machines[index], from: status)
                     seen[index] = Seen(status: status, at: Date())
                     notices.heard(from: machines[index].name, found: byKey(problems(status, on: machines[index], now: Date())))
@@ -1405,7 +1460,7 @@ func carryOut(_ action: Action) {
     switch action {
     case .awake(let machine, let minutes):
         Task {
-            if await keepAwake(machine, minutes: minutes) { fleet.refresh() } else { NSSound.beep() }
+            if await keepAwake(machine, minutes: minutes, key: helperKey()) { fleet.refresh() } else { NSSound.beep() }
         }
     case .quit:
         NSApp.terminate(nil)

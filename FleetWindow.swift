@@ -72,6 +72,7 @@ struct Mac: Identifiable {
     var pending: Bool       // asked again and not yet heard from: what is shown may be old
     var seen: Seen? = nil   // its last answer with readings since Fleet opened
     var why = Silence.unknown   // while it does not answer, what this Mac's Tailscale says of it
+    var atHome = false          // it last answered on its home network, not by Tailscale
 
     var id: String { machine.name }
     var status: Status? { if case .status(let status) = fetched { status } else { nil } }
@@ -102,9 +103,10 @@ struct Mac: Identifiable {
 
 extension Fleet {
     var macs: [Mac] {
-        let reach = self.reach
+        let reach = self.reach, reached = self.reached
         return machines.indices.map {
-            Mac(machine: machines[$0], fetched: answers[$0], pending: pending.contains($0), seen: seen[$0], why: reach.silence(of: machines[$0]))
+            Mac(machine: reached[$0], fetched: answers[$0], pending: pending.contains($0), seen: seen[$0], why: reach.silence(of: machines[$0]),
+                atHome: atHome.contains(machines[$0].name))
         }
     }
 }
@@ -155,7 +157,9 @@ struct MacPicture: View {
                 let drawn = mac.shown?.hardware?.model?.hasPrefix("Raspberry Pi") == true ? piImage
                     : mac.machine.system == "windows" ? desktopImage : serverImage
                 if let drawn { Image(nsImage: drawn).resizable().interpolation(.high).scaledToFit() } else { Image(systemName: "server.rack").resizable().scaledToFit().padding(size * 0.2) }
-            } else if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
+            } else if mac.machine.ssh != nil, deviceType(mac.shown?.hardware) == nil, mac.machine.url.scheme == "http",
+                      let url = URL(string: "picture", relativeTo: mac.machine.url)?.absoluteURL {
+                // Not on its home network's port, whose certificate AsyncImage's session would not take.
                 AsyncImage(url: url) { image in image.resizable().interpolation(.high) } placeholder: { known }
             } else {
                 known
@@ -592,12 +596,15 @@ struct MacPage: View {
     private func about(_ hardware: Status.Hardware?, battery: Bool, up: String?) -> String {
         // A Linux machine or Windows PC: "Virtual machine · Ubuntu 24.04.1 LTS · 2 cores · up 7 days".
         if !mac.machine.isMac {
-            return [hardware?.model, hardware?.os, hardware?.cores.map { "\($0) cores" }, up.map { "up \($0)" }].compactMap { $0 }.joined(separator: " · ")
+            return [hardware?.model, hardware?.os, hardware?.cores.map { "\($0) cores" }, up.map { "up \($0)" }, via].compactMap { $0 }.joined(separator: " · ")
         }
         let model = hardware?.model.map { code in deviceType(hardware)?.localizedDescription.map { "\($0) (\(code))" } ?? (battery ? "MacBook (\(code))" : code) }
-        return [model, hardware?.os.map { "macOS \($0)" }, up.map { "up \($0)" }, mac.machine.ssh == nil ? "This Mac" : nil]
+        return [model, hardware?.os.map { "macOS \($0)" }, up.map { "up \($0)" }, mac.machine.ssh == nil ? "This Mac" : nil, via]
             .compactMap { $0 }.joined(separator: " · ")
     }
+
+    /// How this Mac reached it, when that was not by Tailscale.
+    private var via: String? { mac.atHome && mac.status != nil ? "over the home network" : nil }
 
     /// A reading that is a share of something gets a ring: charge left in the battery, memory in use.
     /// Power and temperature have no ceiling to be a share of.
