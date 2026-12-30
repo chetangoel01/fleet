@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fleet: check on your computers from your iPhone</title>
+<meta name="description" content="See how your Macs, Linux machines and Windows PCs are doing, and restart one from your iPhone. Fleet is free and open source, and needs no account.">
+<meta property="og:title" content="Fleet: check on your computers from your iPhone">
+<meta property="og:description" content="See how your Macs, Linux machines and Windows PCs are doing, and restart one from your iPhone. Fleet is free and open source, and needs no account.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./"><picture><source srcset="img/icon-dark.svg" media="(prefers-color-scheme: dark)"><img src="img/icon.svg" alt=""></picture>Fleet</a>
+    <nav aria-label="Site">
+      <a href="#how">How it works</a>
+      <a href="#download">Download</a>
+      <a class="wide" href="support.html">Support</a>
+      <a class="wide" href="https://github.com/chetangoel01/fleet">Source</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <picture><source srcset="img/icon-dark.svg" media="(prefers-color-scheme: dark)"><img class="icon" src="img/icon.svg" alt=""></picture>
+    <h1>Check on your computers<br>from your iPhone.</h1>
+    <p class="lede">See how your Macs, Linux machines and Windows PCs are doing, and restart one with a tap. Fleet works on your home Wi‑Fi without an account, and from anywhere with Tailscale.</p>
+    <div class="buttons">
+      <!-- The App Store link goes here once Fleet is approved. -->
+      <span class="btn soon">Coming soon to the App Store</span>
+      <a class="more" href="#download">Put it on your computers</a>
+    </div>
+    <p class="fine">Fleet is free and open source. It has no account and no ads, and it collects nothing.</p>
+    <div class="shots">
+      <img class="phone" src="img/nas.webp" width="600" height="1305" alt="A Linux server's page in Fleet: CPU over the last three hours, memory at 91 percent, network, and one security update waiting">
+      <img class="phone big" src="img/list.webp" width="600" height="1305" alt="Fleet's list of computers: a MacBook Pro, a Mac mini and a Linux server, each with CPU, memory and free space">
+      <img class="phone" src="img/gaming-pc.webp" width="600" height="1305" alt="A Windows PC's page in Fleet: Windows 11, 16 cores, CPU over the last three hours and memory">
+    </div>
+  </div>
+</section>
+
+<section class="band" id="how">
+  <div class="wrap center">
+    <h2>Setting up takes a minute,<br><span class="soft">and you don't need an account.</span></h2>
+    <div class="steps">
+      <div><b>1</b><h3>Get Fleet on your iPhone</h3><p>It's free, and coming soon to the App Store.</p></div>
+      <div><b>2</b><h3>Put Fleet on each computer</h3><p>Install the Mac app, or run one command on Linux or Windows. Your iPhone finds it on your Wi‑Fi.</p></div>
+      <div><b>3</b><h3>Check the digits, then allow</h3><p>Tap the computer on your iPhone. When both show the same six digits, allow it on the computer. Only your iPhone can ask it anything after that.</p></div>
+    </div>
+    <div class="pairshots">
+      <figure><img class="phone" src="img/pair-phone.webp" width="600" height="1305" alt="Fleet on the iPhone, pairing: Check studio, 120 407, click Allow on studio if it shows the same number"><figcaption>Your iPhone</figcaption></figure>
+      <figure><img class="alert" src="img/pair-mac.webp" width="522" height="578" alt="The Mac asking: Allow “iPhone”? It asks to see how this Mac is doing and use Fleet’s controls on it, like restart and sleep. Allow it only if Fleet on that iPhone shows 120 407"><figcaption>Your Mac</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <div class="row">
+      <div>
+        <h2>Restart it from anywhere in the house.</h2>
+        <p>Restart any computer, and put a Mac to sleep, lock it or keep it awake. Fleet asks before it does anything, and shows the computer coming back.</p>
+      </div>
+      <img class="phone" src="img/restart.webp" width="600" height="1305" alt="Fleet asking “Restart nas?”: it stops answering while it starts again, usually for a minute or two">
+    </div>
+    <div class="row flip">
+      <div>
+        <h2>Restart your server's apps one at a time.</h2>
+        <p>On a Linux machine with Docker or Podman, Fleet lists the containers and restarts one by itself, without touching the rest. It also shows the updates waiting, the drives and how each computer reaches the others.</p>
+      </div>
+      <img class="phone" src="img/nas-2.webp" width="600" height="1305" alt="The rest of a Linux server's page: updates waiting, storage, Tailscale, and its containers jellyfin, immich, home-assistant and syncthing, each with a restart button">
+    </div>
+    <div class="remote">
+      <h2>Use a computer's terminal, files and screen from your iPhone.</h2>
+      <p>On a Mac or a Linux machine, open a terminal, or browse its files and read them with the code highlighted. On a Mac you can also see the screen and control it, with your finger or as a trackpad. Face ID guards all three.</p>
+      <div class="shots">
+        <img class="phone" src="img/code.webp" width="600" height="1304" alt="A JavaScript file open in Fleet, its code highlighted in color, with line numbers and buttons for the files before and after it">
+        <img class="phone big" src="img/terminal.webp" width="600" height="1304" alt="Fleet's terminal on a Mac called studio: ls, a git log and git status in a project folder, with esc, tab, ctrl and arrow keys over the keyboard">
+        <img class="phone" src="img/screen.webp" width="600" height="1304" alt="A Mac's screen in Fleet: the desktop at the top with Fleet's menu open, and a trackpad under it for moving the pointer">
+      </div>
+    </div>
+    <div class="macblock">
+      <h2>Fleet for Mac keeps them all in your menu bar.</h2>
+      <p>It also has a window for a closer look, and it's the helper your iPhone talks to on that Mac.</p>
+      <img class="mac" src="img/mac-window.webp" width="1400" height="1410" alt="Fleet's window on a Mac: a MacBook Pro, a Mac mini, a Linux server and a Windows PC, with the two that have a security update waiting at the top, and the services running on them">
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap center">
+    <h2>To reach them away from home,<br><span class="soft">add Tailscale.</span></h2>
+    <p class="lede">At home Fleet needs nothing else. To reach your computers from anywhere, sign in to Tailscale inside Fleet and put Tailscale on the computers. Its personal plan is free, Fleet brings its own connection, and nothing on your router changes.</p>
+  </div>
+</section>
+
+<section class="band alt" id="download">
+  <div class="wrap center">
+    <h2>Download</h2>
+    <p class="lede">Fleet for iPhone is coming soon to the App Store. Then put Fleet on each computer you want to see.</p>
+    <div class="downloads">
+      <div>
+        <div><h3>Mac</h3><p>The menu bar app and the helper, for Apple silicon Macs on macOS 15 or later.</p></div>
+        <a class="btn" href="https://github.com/chetangoel01/fleet/releases/latest/download/Fleet.dmg">Download for Mac</a>
+      </div>
+      <div>
+        <div><h3>Linux</h3><p>It runs on any 64-bit machine with systemd, Raspberry Pi included. Paste this into a terminal, or let Fleet on your iPhone put it there over SSH.</p></div>
+        <pre><code>curl -fsSL https://github.com/chetangoel01/fleet/releases/latest/download/Fleet-helper-linux.tar.gz | tar -xz
+sudo sh helper/install.sh</code></pre>
+      </div>
+      <div>
+        <div><h3>Windows</h3><p>It runs on Windows 10 or 11, except for now on PCs with Smart App Control turned on. Paste this into PowerShell, run as administrator.</p></div>
+        <pre><code>Set-ExecutionPolicy Bypass -Scope Process -Force
+$ProgressPreference = 'SilentlyContinue'
+iwr https://github.com/chetangoel01/fleet/releases/latest/download/Fleet-helper-windows.zip -OutFile $env:TEMP\fleet.zip
+Expand-Archive $env:TEMP\fleet.zip $env:TEMP\fleet -Force
+&amp; $env:TEMP\fleet\install.ps1</code></pre>
+      </div>
+    </div>
+    <p class="check">Each command installs the helper as a service, then waits for your iPhone to pair. Every release lists a SHA-256 checksum for each download in <code>SHA256SUMS</code>, on the <a href="https://github.com/chetangoel01/fleet/releases/latest">releases page</a>, and all of Fleet's source is <a href="https://github.com/chetangoel01/fleet">on GitHub</a>.</p>
+  </div>
+</section>
+
+<section class="band" id="questions">
+  <div class="wrap center">
+    <h2>Questions</h2>
+    <div class="faq">
+      <details>
+        <summary>Does Fleet cost anything?</summary>
+        <p>No. Fleet is free and open source under the MIT license, with no ads, no in-app purchases and no account. Tailscale, if you add it to reach your computers from away, has a free personal plan.</p>
+      </details>
+      <details>
+        <summary>What can the helper do to my computer?</summary>
+        <p>It reads how the computer is doing, and does a short, fixed list of things when an iPhone you allowed asks: restart; on a Mac also sleep, lock, keep awake and back up now; and on Linux start or restart a container. It never runs a command it's sent, and you can turn Restart off for any computer.</p>
+      </details>
+      <details>
+        <summary>Can someone else on my Wi‑Fi use it?</summary>
+        <p>No. A computer answers only the iPhones you allowed on it, over an encrypted connection. Someone else on the network can see that the computer runs Fleet, and nothing more.</p>
+      </details>
+      <details>
+        <summary>Do I need Tailscale?</summary>
+        <p>Not at home: Fleet finds your computers on your Wi‑Fi by itself. Tailscale is only for reaching them from somewhere else.</p>
+      </details>
+      <details>
+        <summary>Which computers work?</summary>
+        <p>Macs with Apple silicon on macOS 15 or later, 64-bit Linux machines that use systemd (Ubuntu, Debian, Fedora, Raspberry Pi OS and most others), and Windows 10 and 11 PCs. The iPhone app needs iOS 26.</p>
+      </details>
+      <details>
+        <summary>Does it work on every Windows PC?</summary>
+        <p>Not yet. Fleet's Windows helper isn't signed, because signing costs money, and a Windows 11 PC with Smart App Control turned on won't run unsigned programs, so the helper doesn't run there for now. Please leave Smart App Control on: it protects the whole PC. Other Windows 10 and 11 PCs run the helper from the command above.</p>
+      </details>
+      <details>
+        <summary>How do I take it off a computer?</summary>
+        <p>On Linux, <code>sudo sh helper/install.sh --remove</code>. On Windows, the same command with <code>install.ps1 -Remove</code> at the end. On a Mac, quit Fleet and move it to the Trash. Each takes its key with it.</p>
+      </details>
+      <details>
+        <summary>Something isn't working.</summary>
+        <p>The <a href="support.html">support page</a> has the usual fixes, and how to ask for help.</p>
+      </details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="grow">Fleet is free and open source under the MIT license. Not affiliated with Apple, Microsoft or Tailscale.</span>
+    <a href="privacy.html">Privacy</a>
+    <a href="support.html">Support</a>
+    <a href="https://github.com/chetangoel01/fleet/security/policy">Security</a>
+    <a href="https://github.com/chetangoel01/fleet">Source on GitHub</a>
+  </div>
+</footer>
+</body>
+</html>

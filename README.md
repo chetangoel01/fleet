@@ -1,5 +1,37 @@
 # Fleet
 
+Fleet lets you check on your Macs, Linux machines and Windows PCs from your iPhone, and restart one with a tap. It works on your home Wi‑Fi without an account, and from anywhere once you add Tailscale. It's free and open source, has no ads, and collects nothing.
+
+<p align="center"><img src="docs/img/list.webp" width="300" alt="Fleet on an iPhone, listing four computers: studio, den, nas and gaming-pc, each with how busy it is and its temperature."></p>
+
+## Get started
+
+1. **Get Fleet on your iPhone.** It's free, and coming soon to the App Store. <!-- The App Store link goes here once Fleet is approved. -->
+2. **Put Fleet on each computer you want to see.**
+   - **Mac** (Apple silicon, macOS 15 or later): [download Fleet](https://github.com/chetangoel01/fleet/releases/latest/download/Fleet.dmg), drag it into Applications and open it. With Homebrew: `brew install --cask chetangoel01/tap/fleet`.
+   - **Linux** (64-bit, with systemd, Raspberry Pi included), in a terminal:
+     ```sh
+     curl -fsSL https://github.com/chetangoel01/fleet/releases/latest/download/Fleet-helper-linux.tar.gz | tar -xz
+     sudo sh helper/install.sh
+     ```
+   - **Windows 10 or 11**, in PowerShell run as administrator. It doesn't run yet on PCs with Smart App Control turned on, because the helper isn't signed. Please leave that setting on.
+     ```powershell
+     Set-ExecutionPolicy Bypass -Scope Process -Force
+     $ProgressPreference = 'SilentlyContinue'
+     iwr https://github.com/chetangoel01/fleet/releases/latest/download/Fleet-helper-windows.zip -OutFile $env:TEMP\fleet.zip
+     Expand-Archive $env:TEMP\fleet.zip $env:TEMP\fleet -Force
+     & $env:TEMP\fleet\install.ps1
+     ```
+3. **Check the digits, then allow.** Your iPhone finds the computer on your Wi‑Fi. Tap it, and when both show the same six digits, allow it on the computer. From then on only the iPhones you allowed can ask it anything.
+
+To reach your computers away from home, sign in to Tailscale inside Fleet on your iPhone and put Tailscale on the computers. Its personal plan is free, and nothing on your router changes.
+
+[Website](https://chetangoel01.github.io/fleet/) · [Support](https://chetangoel01.github.io/fleet/support.html) · [Privacy](https://chetangoel01.github.io/fleet/privacy.html) · [Security](SECURITY.md) · [License](LICENSE)
+
+## How it's built
+
+The rest of this file is the detailed notes for working on Fleet: what each part does, how it's checked, and why it's done that way.
+
 Two programs, and an iPhone app:
 
 - **fleetd**, a small background program that answers one question about the Mac it runs on: how is this machine doing?
@@ -411,6 +443,7 @@ python3 cooler/e2e.py       # the fan controller's 38 replay checks, on build/co
 - The version is `MARKETING_VERSION` in `project.yml`. To release: raise it, commit on `main`, run `./release.sh` and type the version when it asks, then `brew upgrade --cask fleet` on each Mac and `./check.sh`.
 - `release.sh` publishes `main` only. It stops on another branch, on changes not committed and on a `main` that does not build on `origin/main`, and before asking it lists the commits it will push that `origin/main` lacks. Where nothing can be typed, as from a script, `--confirm=VERSION` stands in for the typing; any other version stops it. One runs at a time: a second, started while the first builds, stops at once (`build/release.lock`).
 - `fleet.rb` is the cask. `release.sh` copies it into `chetangoel01/homebrew-tap` with the release's version and checksum filled in.
+- Each release also carries the disk image a second time as `Fleet.dmg`, a name that never changes, so the site's Download for Mac can point at `releases/latest/download/Fleet.dmg` (the cask keeps the versioned name), and `SHA256SUMS`, one SHA-256 line for each disk image and each helper download, and `SHA256SUMS.sig`, its signature with Fleet's release key (see *Updating a helper*). A download can be checked with `shasum -a 256 -c SHA256SUMS --ignore-missing`. The checksums are taken from the files `release.sh` built on the Mac it runs on; GitHub's build attestations would need the builds to run in GitHub Actions, which they don't.
 - `build` in the status output is that version, read from the helper's own binary, so `./check.sh` can show the three Macs run the same release.
 - `fleetd --once` prints one status document and exits, without listening. `fleetd --wake aa:bb:cc:dd:ee:ff` sends that hardware address its wake packet and exits; see *Waking a sleeping Mac*.
 - Started by launchd, the helper writes to `~/Library/Logs/fleetd.log` only when it cannot start.
@@ -507,6 +540,14 @@ Edge tests that night (`soak/edge-log.txt`): 70 passed and 1 failed on the build
 `stuck-tool` passes on the build that crashed too, so it does not guard that fix. The evidence for the fix is the 29 consecutive tool timeouts under m1-server's backup load with no crash.
 
 The edge tests (`soak/edge.sh`) are: `burst` (300 requests in a row), `flood` (200 requests, 50 at a time), `silent` (150 connections that send nothing), `garbage` (malformed and hostile requests), `freeze` (helper suspended, then resumed), `kill` (killed outright), `cold` (restarted and asked at once), `conflict` (a second copy on the same port), `hung-docker` (a Docker socket that never answers), `stuck-tool` (the helper's tools frozen past their deadline), `fd-limit` (a copy allowed 20 open files, then flooded) and `cpu-load` (every core busy). The last four use a throwaway copy on another port or add load, so they are not run on m1-server. On build `b0021c57c935` (new readings, a shorter sample, `ProcessType Interactive`) five of them were run, on m5-macbook only, on 2026-11-18: `burst`, `flood`, `garbage`, `kill` and `cold` all passed (the last entries in `soak/edge-log.txt`). On build `fdaa40d1790e` (the history timer) `kill`, `cold` and `burst` passed on m5-macbook the same day. The other tests, and every test on mini and m1-server, have not been rerun on either build.
+
+## Launch drafts
+
+Fleet is being prepared for a public launch (planned 2026-12-29, nothing published yet). Drafts kept here so they change with the app:
+
+- `docs/`: the site, for GitHub Pages from this folder: `index.html`, `privacy.html` (the privacy policy the App Store asks for) and `support.html`, one stylesheet, and screenshots of the real apps showing the sample computers (studio, den, nas and gaming-pc). The iPhone ones come from a simulator of the site's own, in the light appearance with the status bar at 9:41 and `-hideSamplesNote YES`, and the Mac window from `Fleet --samples --light`; each is a WebP, the iPhone ones 600 px wide. The rules for the site: pictures of the real apps and no drawings, and nothing on it costs money (no domain, no paid signing: the Windows helper goes out unsigned, with one PowerShell command, and the site says plainly that it doesn't run yet on PCs with Smart App Control on, without telling anyone to turn that off). Live on GitHub Pages from 2026-12-30. Until App Review approves the iPhone app, the site and this README say it's coming soon to the App Store; a comment marks where its link goes. The Mac download links point at `releases/latest/download/Fleet.dmg`, which every release carries from 0.4.12. The opening of this README is for someone new to Fleet and follows the site.
+- `appstore/listing.md`: the App Store name, subtitle, description, keywords, privacy answers and notes for App Review.
+- `SECURITY.md`: how to report a security problem privately, and what the helpers can do.
 
 ## License
 
