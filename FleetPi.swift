@@ -169,10 +169,11 @@ struct PiPage: View {
                 // Its readings, faded while they are its last answer and not now, as a Mac's are.
                 Group {
                     if !found.isEmpty {
-                        Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                            // With what a warning counts beside it (the Macs it does not watch), and why in the tooltip.
-                            Rows(rows: found.map { Row(title: $0.whole.prefix(1).uppercased() + $0.whole.dropFirst(), level: $0.level, dot: $0.level, note: $0.note) }).tile()
-                        }
+                        // With what a warning counts beside it (the Macs it does not watch), and why in the tooltip.
+                        let rows = found.map { Row(title: $0.whole.prefix(1).uppercased() + $0.whole.dropFirst(), level: $0.level, dot: $0.level, note: $0.note,
+                                                   notice: noticeKey(piName, $0.id)) }
+                        NeedsAttention(rows: rows.filter { !notices.isHidden($0.notice, level: $0.level) },
+                                       hidden: rows.filter { notices.isHidden($0.notice, level: $0.level) })
                     }
                     Spread(minimum: 160) {        // across the width, as a Mac's tiles
                         ForEach(Array(tiles(pi).enumerated()), id: \.offset) { _, tile in

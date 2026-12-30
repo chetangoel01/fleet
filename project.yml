@@ -48,6 +48,7 @@ targets:
       - path: FleetPi.swift
       - path: FleetDownloads.swift
       - path: FleetSetup.swift
+      - path: FleetNotices.swift
       - path: Shared
       # The helper's launchd job, which the app registers on a Mac where Homebrew did not write one (FleetSetup.swift).
       - path: LaunchAgents/com.chetangoel.fleetd.plist
