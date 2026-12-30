@@ -41,14 +41,14 @@ You'll need an iPhone with iOS 26, and Fleet's helper on each computer: Fleet fo
 
 Nine, in this order, each 1206 × 2622 (the size App Store Connect takes for an iPhone with Dynamic Island, medium display, checked 2026-12-29; Fleet is iPhone-only, so no iPad set). Each is a real screenshot of Fleet from main, taken in Fleet's own simulator with the status bar at 9:41, set in a plain dark frame that fills most of the picture, under one plain sentence in Inter Display on Fleet's light grey. No slogans or clipped phrases (chetan, 2026-12-29), and no mostly empty screens. Retaken on 2026-12-30 to show Terminal, Files and Screen, after qBittorrent left Fleet.
 
-The list, Restart, the containers and the Windows PC are the sample computers (`-hideSamplesNote YES`). Terminal, Files, the code, Screen and the Mac's page are a made-up Mac, "studio": stand-ins on the build Mac's own loopback for its SSH (a home of its own, with a made-up account, alex, and a small photo-site project), its screen (a made-up desktop with Fleet's menu open) and its helper (the studio sample's status). Nothing in them is anyone's real computer, name or address.
+The list, Restart, the containers and the Windows PC are the sample computers (`-hideSamplesNote YES`). Terminal, Files, the document, Screen and the Mac's page are a made-up Mac, "studio": stand-ins on the build Mac's own loopback for its SSH (a home of its own, with a made-up account, alex, a small photo-site project and a recipe in Documents, a PDF made for these pictures), its screen (a made-up desktop with Fleet's menu open) and its helper (the studio sample's status). Nothing in them is anyone's real computer, name or address.
 
 1. The list: "See how all your computers are doing on one screen."
 2. Restarting nas: "Restart any computer from your iPhone."
 3. Terminal on studio: "Open a terminal on any Mac or Linux machine."
-4. Screen on studio, the phone turned sideways: "See and control a Mac's screen."
+4. Screen on studio, upright, with the trackpad under it: "See and control a Mac's screen." (Upright rather than turned sideways: chetan, 2026-12-30.)
 5. Files on studio: "Browse a computer's files from your iPhone."
-6. A file of code open: "Open a file to read it, with its code highlighted."
+6. The recipe PDF open from studio's Documents: "Open your computer's documents on your iPhone." (It replaced a file of code, which chetan found weak, 2026-12-30.)
 7. studio's page, with Terminal, Files and Screen: "Check a Mac's CPU, memory and network."
 8. nas's containers: "Restart one container without touching the rest."
 9. gaming-pc's page: "Check on your Windows PCs in the same app."
