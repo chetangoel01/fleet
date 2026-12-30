@@ -4,23 +4,27 @@
 import SwiftUI
 
 extension Saved.Way {
-    /// What the way is, in a word or two: the home network, Tailscale, or an address typed for it on the open internet.
+    /// What the way is, in a word or two: the home network, Tailscale (with the account's name while Fleet is in two), or an
+    /// address typed for it on the open internet.
     var kind: String {
         if home { return "Home Wi\u{2011}Fi" }
-        let lower = host.lowercased()
-        if isTailscaleAddress(host) || lower.hasPrefix("fd7a:115c:a1e0:") || lower.hasSuffix(".ts.net") || !lower.contains(".") && !lower.contains(":") {
-            return "Tailscale"
-        }
-        return "Internet"
+        guard overTailscale else { return "Internet" }
+        return Tailnet.account(of: host).map { "Tailscale · \($0)" } ?? "Tailscale"
     }
 
-    /// "At home, over Wi‑Fi", "Over Tailscale": how Fleet reached the computer, for its page.
+    /// A Tailscale address or name, which only a tailnet reaches.
+    var overTailscale: Bool {
+        let lower = host.lowercased()
+        return isTailscaleAddress(host) || lower.hasPrefix("fd7a:115c:a1e0:") || lower.hasSuffix(".ts.net") || !lower.contains(".") && !lower.contains(":")
+    }
+
+    /// "At home, over Wi‑Fi", "Over Tailscale", "Over Tailscale · Work": how Fleet reached the computer, for its page.
     var reached: String {
         if home { return "At home, over Wi\u{2011}Fi" }
-        return kind == "Tailscale" ? "Over Tailscale" : "Over the internet"
+        return overTailscale ? "Over \(kind)" : "Over the internet"
     }
 
-    var symbol: String { home ? "house.fill" : kind == "Tailscale" ? "point.3.connected.trianglepath.dotted" : "globe" }
+    var symbol: String { home ? "house.fill" : overTailscale ? "point.3.connected.trianglepath.dotted" : "globe" }
 }
 
 /// Under a computer's name on its page, while it answers: how Fleet reached it this time. A tap opens every way to it.
@@ -80,7 +84,7 @@ struct WaysSheet: View {
                     let waiting = (saved.typed ?? []).filter { typed in !ways.contains { $0.host == Saved.host(typed) } }
                     Section {
                         ForEach(ways, id: \.url) { way in
-                            row(way, used: way == used && saved.via != nil, typed: isTyped(way, saved))
+                            row(way, used: way == used && saved.via != nil)
                                 .deleteDisabled(!isTyped(way, saved))
                         }
                         .onDelete { offsets in remove(offsets.map { ways[$0].host }) }
@@ -129,12 +133,12 @@ struct WaysSheet: View {
         }
     }
 
-    private func row(_ way: Saved.Way, used: Bool, typed: Bool) -> some View {
+    private func row(_ way: Saved.Way, used: Bool) -> some View {
         let probe = heard[way.url]
         return HStack(spacing: 10) {
             if let probe { Dot(level: probe.answered ? .ok : .off) } else { ProgressView().controlSize(.mini).frame(width: 8) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(typed && !way.home ? "\(way.kind) · added" : way.kind)
+                Text(way.kind)
                 Text(way.host).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 12)

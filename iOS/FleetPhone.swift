@@ -21,7 +21,7 @@ struct FleetPhone: App {
         // The helpers' and the Pi's http go across Fleet's own Tailscale once it is signed in (iOS/Tailnet).
         routedSession = { @Sendable url in await Tailnet.session(for: url) }
         pinnedRoute = { @Sendable url, pin in await Tailnet.pinnedSession(for: url, pin: pin) }
-        Tailnet.shared.start("launch")
+        for account in Tailnet.accounts { account.start("launch") }
     }
 
     var body: some Scene {
@@ -39,7 +39,7 @@ struct FleetPhone: App {
                 .task(id: phase) {
                     notifications.store = store
                     if phase == .active {
-                        await Tailnet.shared.resume()
+                        for account in Tailnet.accounts { await account.resume() }
                         await store.refresh(unlessWithin: 5)
                         await store.alerts()
                         await store.follow()
