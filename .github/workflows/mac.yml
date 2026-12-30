@@ -6,10 +6,10 @@ name: Mac
 
 on:
   pull_request:
-    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "project.yml", ".github/workflows/mac.yml"]
+    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "Assets.xcassets/**", "project.yml", ".github/workflows/mac.yml"]
   push:
     branches: [main]
-    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "project.yml", ".github/workflows/mac.yml"]
+    paths: ["*.swift", "Shared/**", "LaunchAgents/**", "fleetd/**", "Info.plist", "Assets.xcassets/**", "project.yml", ".github/workflows/mac.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,8 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= -quiet build
           codesign --verify --deep --strict build/Fleet.app
           ls build/Fleet.app/Contents/Library/LaunchAgents build/Fleet.app/Contents/Helpers
+          test -s build/Fleet.app/Contents/Resources/AppIcon.icns     # the icon Finder shows and fleetd's pairing question uses
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIconName" build/Fleet.app/Contents/Info.plist
           ditto -c -k --keepParent build/Fleet.app Fleet.zip
       - uses: actions/upload-artifact@v6
         with:
