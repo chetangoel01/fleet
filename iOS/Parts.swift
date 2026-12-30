@@ -143,9 +143,9 @@ func history(_ status: Status) -> [[Double]] {
     return points.filter { $0[0] >= until - 3 * 3600 && $0[0] <= until }
 }
 
-/// An item of a list with an id of its own, for a list whose items can say the same (two downloads of one name, two
-/// warnings alike): keyed by what they say alone they shared a row, and keyed by place a row that went handed its
-/// place to the next, whose words then changed in it.
+/// An item of a list with an id of its own, for a list whose items can say the same (two warnings alike): keyed by
+/// what they say alone they shared a row, and keyed by place a row that went handed its place to the next, whose
+/// words then changed in it.
 struct Keyed<Item>: Identifiable {
     var id: String
     var item: Item
@@ -289,7 +289,6 @@ struct ServiceIcon: View {
     var name: String
     var url: URL?
     var size: CGFloat = 22
-    var symbol: String? = nil       // in place of the one its name suggests, for what is not a service (a shelf of downloads)
     @State private var image: UIImage?
     @Environment(\.displayScale) private var displayScale
 
@@ -307,7 +306,7 @@ struct ServiceIcon: View {
                         .background(.white)
                 }
             } else {
-                Image(systemName: symbol ?? serviceSymbol(name))
+                Image(systemName: serviceSymbol(name))
                     .font(.system(size: size * 0.46, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

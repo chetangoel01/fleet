@@ -46,7 +46,6 @@ targets:
       - path: FleetWindow.swift
       - path: FleetCurves.swift
       - path: FleetPi.swift
-      - path: FleetDownloads.swift
       - path: FleetSetup.swift
       - path: FleetNotices.swift
       - path: Shared

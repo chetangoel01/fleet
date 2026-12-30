@@ -9,15 +9,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Page: Hashable {
-    case overview, machine(String), pi, services, downloads, scheduled
+    case overview, machine(String), pi, services, scheduled
 
-    /// The names `--window` takes: overview, pi, services, downloads, scheduled, or a Mac's name.
+    /// The names `--window` takes: overview, pi, services, scheduled, or a Mac's name.
     init?(named name: String) {
         switch name {
         case "overview": self = .overview
         case "pi", piName: self = .pi
         case "services": self = .services
-        case "downloads": self = .downloads
         case "scheduled": self = .scheduled
         default:
             guard machines.contains(where: { $0.name == name }) else { return nil }
@@ -200,17 +199,12 @@ struct FleetWindow: View {
                         Label { Text("Raspberry Pi") } icon: { Dot(level: pi.level) }.tag(Page.pi)
                     }
                 }
-                // A badge only for what is out of the ordinary: stopped containers, running downloads, failed jobs.
+                // A badge only for what is out of the ordinary: stopped containers, failed jobs.
                 // The tag goes last: a row whose badge is added after its tag cannot be selected by a click.
                 Section("All Macs") {
                     Label("Services", systemImage: "shippingbox")
                         .badge(statuses.reduce(0) { $0 + ($1.containers.items ?? []).filter(\.down).count })
                         .tag(Page.services)
-                    // Downloads that are fetching or waiting their turn, not paused ones, which the badge counted too.
-                    Label("Downloads", systemImage: "arrow.down.circle")
-                        .badge(statuses.reduce(0) { $0 + ($1.downloads.map { downloads in
-                            downloads.paused == true ? 0 : (downloads.items ?? []).filter { $0.state != "paused" }.count } ?? 0) })
-                        .tag(Page.downloads)
                     // Another app's own agent counts for nothing, as in the menu (`jobRows`).
                     Label("Scheduled jobs", systemImage: "clock")
                         .badge(statuses.reduce(0) { $0 + ($1.jobs.failed ?? []).filter { !$0.running && $0.app == nil }.count })
@@ -266,8 +260,6 @@ struct FleetWindow: View {
             if let pi = fleet.pi { PiPage(state: pi) }
         case .services:
             listed("Services", in: contents, none: "No containers", why: "No Mac answered with a running Docker or OrbStack.", symbol: "shippingbox")
-        case .downloads:
-            DownloadsPage(contents: contents)
         case .scheduled:
             listed("Scheduled jobs", in: contents, none: "No scheduled jobs", why: "Neither Claude nor Codex has a job switched on, and no background job failed.", symbol: "clock")
         }
@@ -321,14 +313,11 @@ struct Overview: View {
                         .help(pi.failure.map { pi.why.sentence("the Raspberry Pi", "watcher") + "\n" + $0 } ?? "")
                 }
             }
-            // What runs across the Macs, from the same rows as the menu: every container, and downloads while there are any.
+            // What runs across the Macs, from the same rows as the menu: every container.
             if let services = contents.rows.first(where: { $0.title == "Services" }) {
                 Box(title: "Services", symbol: "shippingbox", value: services.value, level: services.level) {
                     Rows(rows: services.children, sideBySide: true).tile()
                 }
-            }
-            if let downloads = contents.rows.first(where: { $0.title == "Downloads" }) {
-                Box(title: "Downloads", symbol: "arrow.down.circle", value: downloads.value) { Rows(rows: downloads.children).tile() }
             }
         }
         // The cards slide down for a warning that arrives, and back up when it clears, in place of a jump.
@@ -891,7 +880,7 @@ struct Act: View {
                         } else if choice.isHeader {
                             Text(choice.title)        // a heading over the choices under it: drawn greyed, as it does nothing
                         } else if choice.symbol == "checkmark.circle" || choice.symbol == "circle" {
-                            // One of a set, the one in force checked, as in the menu bar's menu and the Speed Cap menu: a
+                            // One of a set, the one in force checked, as in the menu bar's menu: a
                             // window menu drops the circles, and showed no profile as the current one (2026-12-09).
                             Toggle(isOn: Binding(get: { choice.symbol == "checkmark.circle" }, set: { _ in choice.action.map(carryOut) })) { Text(choice.title) }
                         } else {
