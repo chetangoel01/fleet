@@ -186,7 +186,9 @@ targets:
   FleetPhoneUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [iOSUITests]
+    sources:
+      - path: iOSUITests
+        excludes: ["tailnet-standin/**"]     # Go, built by two-tailnets.sh
     dependencies:
       - target: FleetPhone
     settings:
