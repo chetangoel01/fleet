@@ -46,6 +46,7 @@ code, pre { font: 14px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 .nav .wrap { display: flex; align-items: center; gap: 28px; height: 52px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 17px; color: var(--ink); }
 .brand:hover { text-decoration: none; }
+.brand picture { display: flex; }
 .brand img { width: 24px; height: 24px; border-radius: 6px; }
 .nav nav { margin-left: auto; display: flex; gap: 24px; font-size: 13px; }
 .nav nav a { color: var(--ink); opacity: .8; }
