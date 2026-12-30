@@ -654,6 +654,15 @@ func homeWay(of machine: Machine) -> Machine? {
     pinHomeWays()
 }
 
+/// Asks a machine for its status, with the key: another one whose home network is known, there and by Tailscale at once,
+/// its answer there taken first (`fetchFirst`). Says whether the answer came over the home network. `wasHome`: its last did.
+func askWays(_ machine: Machine, wasHome: Bool = false) async -> (Fetched, home: Bool) {
+    let key = helperKey()
+    guard let way = homeWay(of: machine) else { return (await fetch(machine, key: key), false) }
+    let (answer, which) = await fetchFirst([(way, true), (machine, false)], key: key, last: wasHome ? 0 : 1)
+    return (answer, which == 0)
+}
+
 /// Tells the helpers' sessions which certificate each home way must show (`Pins`).
 func pinHomeWays() {
     Pins.shared.set(Dictionary(homeWays().values.compactMap { way in
@@ -1311,17 +1320,8 @@ final class Fleet {
             let ask = asked[index]
             pending.insert(index)
             Task {
-                // Another machine whose home network is known is asked there too, and its answer there taken first.
-                let machine = machines[index], key = helperKey()
-                let answer: Fetched, home: Bool
-                if let way = homeWay(of: machine) {
-                    let (fetched, which) = await fetchFirst([(way, true), (machine, false)], key: key, last: atHome.contains(machine.name) ? 0 : 1)
-                    answer = fetched
-                    home = which == 0
-                } else {
-                    answer = await fetch(machine, key: key)
-                    home = false
-                }
+                let machine = machines[index]
+                let (answer, home) = await askWays(machine, wasHome: atHome.contains(machine.name))
                 guard asked[index] == ask else { return }      // asked again since: that answer is the one to show
                 answers[index] = answer
                 if case .status(let status) = answer {
@@ -1576,8 +1576,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sync(menu, with: contents.rows, target: nil, action: nil)       // also proves every icon exists
                 let drawn = Int(Date().timeIntervalSince(began) * 1000)
                 let beside = contents.alerts.isEmpty ? "nothing" : "\(contents.alerts.count), needs attention"
+                let home = fetched.filter { $0.0.url.scheme == "https" }.map(\.0.name)
                 let here = reach.tailnet.map { "\($0.here)" + (reach.cutOff == nil ? "" : ", cut off") } ?? "not asked"
-                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nthis Mac's Tailscale: \(here)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms")
+                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nthis Mac's Tailscale: \(here)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms"
+                      + (home.isEmpty ? "" : "\nanswered on the home network: \(home.joined(separator: ", "))"))
                 exit(0)
             }
             dispatchMain()
@@ -1589,15 +1591,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.run()
     }
 
-    /// Every Mac's answer, asked at once. For `--dump`; the menu and the window use `fleet`.
+    /// Every Mac's answer, asked at once, each as it answered: on its home network, where it did (`askWays`). For `--dump`;
+    /// the menu and the window use `fleet`.
     static func fetchAll() async -> [(Machine, Fetched)] {
-        await withTaskGroup(of: (Int, Fetched).self) { group in
+        pinHomeWays()
+        return await withTaskGroup(of: (Int, Fetched, Bool).self) { group in
             for (index, machine) in machines.enumerated() {
-                group.addTask { (index, await fetch(machine, key: helperKey())) }
+                group.addTask { let (answer, home) = await askWays(machine); return (index, answer, home) }
             }
-            var results = [Fetched?](repeating: nil, count: machines.count)
-            for await (index, fetched) in group { results[index] = fetched }
-            return zip(machines, results).map { ($0, $1 ?? .failed("no answer")) }
+            var results = [(Fetched, Bool)?](repeating: nil, count: machines.count)
+            for await (index, fetched, home) in group { results[index] = (fetched, home) }
+            return zip(machines, results).map { machine, result in
+                (result?.1 == true ? homeWay(of: machine) ?? machine : machine, result?.0 ?? .failed("no answer"))
+            }
         }
     }
 
