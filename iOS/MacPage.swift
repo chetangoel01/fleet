@@ -11,6 +11,7 @@ struct MacPage: View {
     @Environment(Store.self) private var store
     @State private var refreshed = 0
     @State private var remote = RemoteRoute()
+    @State private var ways = false             // the sheet of every way to it (WaysSheet)
 
     var body: some View {
         let mac = store.macs.first { $0.id == name }
@@ -19,7 +20,9 @@ struct MacPage: View {
                 // While it does not answer, its last answer since the app opened, faded, under why: until 2026-12-23 the
                 // page dropped every reading for the error its ask got ("The request timed out."), as the Mac app does not.
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) { Readings(mac: mac, status: status, silent: mac.status == nil, remote: remote, refreshed: refreshed) }
+                    VStack(alignment: .leading, spacing: 24) {
+                        Readings(mac: mac, status: status, silent: mac.status == nil, remote: remote, refreshed: refreshed) { ways = true }
+                    }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 24)
                 }
@@ -31,7 +34,7 @@ struct MacPage: View {
                 } description: {
                     Text(silence(mac))
                 } actions: {
-                    SilentActions(mac: mac)
+                    SilentActions(mac: mac) { ways = true }
                     // A Linux machine whose helper does not answer may have none yet: it can go on from here.
                     HelperButton(mac: mac, prominent: true).padding(.top, 16)
                     // A Mac whose helper is silent may still take SSH and Screen Sharing: the helper may be what stopped.
@@ -44,6 +47,8 @@ struct MacPage: View {
                 ProgressView()
             }
         }
+        // On the page, not on the line that opens it, which goes while the computer does not answer.
+        .sheet(isPresented: $ways) { WaysSheet(name: name) }
         .animation(.easeOut(duration: 0.25), value: mac?.status == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
@@ -121,6 +126,7 @@ func silence(_ mac: Mac) -> String {
 /// error its ask got, under Details, which tells a Mac that is off from a helper that is not running or a wrong name.
 private struct SilentActions: View {
     var mac: Mac
+    var ways: () -> Void = {}
     @Environment(Store.self) private var store
     @State private var details = false
 
@@ -136,8 +142,12 @@ private struct SilentActions: View {
                 .disabled(mac.pending)
             }
             if let failure = mac.failure, mac.changing == nil {
-                Button(details ? "Hide Details" : "Details") { withAnimation(.smooth(duration: 0.25)) { details.toggle() } }
-                    .font(.footnote)
+                HStack(spacing: 20) {
+                    Button(details ? "Hide Details" : "Details") { withAnimation(.smooth(duration: 0.25)) { details.toggle() } }
+                    // Every way to it, and which of them answer from here.
+                    if mac.saved.sample == nil { Button("Ways In", action: ways).accessibilityIdentifier("ways-in") }
+                }
+                .font(.footnote)
                 if details {
                     Text(failure).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).transition(.opacity)
                 }
@@ -152,6 +162,7 @@ private struct Readings: View {
     var silent = false          // its last answer, faded under why it does not answer now
     var remote: RemoteRoute
     var refreshed = 0
+    var ways: () -> Void = {}
     @Environment(Store.self) private var store
 
     var body: some View {
@@ -176,7 +187,7 @@ private struct Readings: View {
         // The Mac's own problems; its stopped containers are red at the top of Services. While it does not answer, those of
         // its last answer as of then, faded with it, as the Pi's page keeps its own: they were dropped (2026-12-24).
         let own = (silent ? problems(status, on: mac.machine, now: mac.heard?.at ?? now) : mac.found).filter { $0.subject == mac.machine.name }
-        let containers = (status.containers.items ?? []).sorted { ($0.state == "running" ? 1 : 0) < ($1.state == "running" ? 1 : 0) }
+        let containers = (status.containers.items ?? []).sorted { serviceOrder($0) < serviceOrder($1) }
         let jobs = jobRows(status, on: mac.machine, now: now)
 
         // What the Mac is, under its name: its picture, Apple's name for the model, macOS and uptime. While it does not
@@ -193,6 +204,8 @@ private struct Readings: View {
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+            // How Fleet reached it this time; a tap shows every way.
+            if !silent, mac.saved.sample == nil { WaysLine(mac: mac, open: ways).padding(.top, 6) }
             if silent {
                 VStack(spacing: 4) {
                     Text(mac.changing ?? (mac.cutOff ? "Out of reach" : "Not answering")).font(.headline)
@@ -200,7 +213,7 @@ private struct Readings: View {
                     Text(silence(mac)).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .padding(.top, 10)
-                SilentActions(mac: mac).padding(.top, 10)
+                SilentActions(mac: mac, ways: ways).padding(.top, 10)
             }
             if !own.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -272,7 +285,7 @@ private struct Readings: View {
                 ? "\(mac.machine.name), one of my Macs. Connect to it, or to another of my Macs and work over ssh (ssh \(mac.machine.name))"
                 : "\(mac.machine.name), one of my \(mac.isWindows ? "Windows PCs" : "Linux machines") (\(status.hardware?.os ?? (mac.isWindows ? "Windows" : "Linux"))). Connect to one of my Macs and work over ssh (ssh \(mac.machine.name))"
             Panel(title: "Ask Claude") {
-                ForEach(containers.filter { $0.state != "running" }, id: \.name) {
+                ForEach(containers.filter(\.down), id: \.name) {
                     Ask(title: "Find Out Why \($0.name) Stopped…", prompt: stoppedPrompt($0.name, place))
                 }
                 Ask(title: "Clean Up Disk…", prompt: cleanUpPrompt(place, system: mac.status?.system ?? mac.saved.system))
@@ -281,6 +294,9 @@ private struct Readings: View {
         }
     }
 }
+
+/// Where a container goes in a Mac's Services: a down one first, where it is seen, then the running ones, then the finished.
+private func serviceOrder(_ item: Status.Container) -> Int { item.down ? 0 : item.running ? 1 : 2 }
 
 /// A container with no page of its own, such as immich_postgres, shows the icon of the one that has a page and
 /// shares its first word (immich_server).
@@ -522,13 +538,13 @@ struct ContainerLine: View {
     var icon: URL?                 // the page whose icon it shows: its own, or a sibling's
 
     var body: some View {
-        let up = item.state == "running"
+        let up = item.running
         let url = link(item, on: mac)
         let line = HStack(spacing: 12) {
             ServiceIcon(name: item.name, url: icon ?? url, size: 28).opacity(up ? 1 : 0.5)
             Text(item.name).lineLimit(1)
             Spacer(minLength: 12)
-            if !up { Text(item.state).foregroundStyle(.red) }
+            if item.finished { Text("finished").foregroundStyle(.secondary) } else if !up { Text(item.state).foregroundStyle(.red) }
             if url != nil { Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

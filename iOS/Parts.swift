@@ -67,9 +67,9 @@ struct Picture: View {
     var off = false
     @State private var loaded: UIImage?
     @State private var attempt = 0
-    /// The pictures loaded since the app opened, so a Mac that stops answering keeps its own.
-    private static var kept: [URL: UIImage] = [:]
-    private var image: UIImage? { loaded ?? mac.picture.flatMap { Self.kept[$0] } }
+    /// The pictures loaded since the app opened, by Mac, so a Mac that stops answering, or answers another way, keeps its own.
+    private static var kept: [String: UIImage] = [:]
+    private var image: UIImage? { loaded ?? Self.kept[mac.id] }
 
     var body: some View {
         // Asked through helperSession, as the Mac's status is, so it comes across Fleet's own Tailscale too. A Linux machine
@@ -83,12 +83,12 @@ struct Picture: View {
                 Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
             }
         }
-        .task(id: "\(mac.picture?.absoluteString ?? "")#\(attempt)") {
+        .task(id: "\(mac.id)#\(attempt)") {
             guard mac.isMac, image == nil, let url = mac.picture,
                   let (data, response) = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 6)),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             loaded = UIImage(data: data)
-            if let loaded { Self.kept[url] = loaded }
+            if let loaded { Self.kept[mac.id] = loaded }
         }
         // A picture that did not load is asked for again when its Mac next answers.
         .onChange(of: mac.status?.time) { if image == nil { attempt += 1 } }
@@ -143,9 +143,9 @@ func history(_ status: Status) -> [[Double]] {
     return points.filter { $0[0] >= until - 3 * 3600 && $0[0] <= until }
 }
 
-/// An item of a list with an id of its own, for a list whose items can say the same (two downloads of one name, two
-/// warnings alike): keyed by what they say alone they shared a row, and keyed by place a row that went handed its
-/// place to the next, whose words then changed in it.
+/// An item of a list with an id of its own, for a list whose items can say the same (two warnings alike): keyed by
+/// what they say alone they shared a row, and keyed by place a row that went handed its place to the next, whose
+/// words then changed in it.
 struct Keyed<Item>: Identifiable {
     var id: String
     var item: Item
@@ -289,7 +289,6 @@ struct ServiceIcon: View {
     var name: String
     var url: URL?
     var size: CGFloat = 22
-    var symbol: String? = nil       // in place of the one its name suggests, for what is not a service (a shelf of downloads)
     @State private var image: UIImage?
     @Environment(\.displayScale) private var displayScale
 
@@ -307,7 +306,7 @@ struct ServiceIcon: View {
                         .background(.white)
                 }
             } else {
-                Image(systemName: symbol ?? serviceSymbol(name))
+                Image(systemName: serviceSymbol(name))
                     .font(.system(size: size * 0.46, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

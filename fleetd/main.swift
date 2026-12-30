@@ -396,200 +396,6 @@ func containers() -> [String: Any] {
     }
 }
 
-/// Runs one fixed command inside a running container, through the engine, and returns what it printed and how it
-/// ended (nil when the engine did not say). The container is named by the helper, never by a request. Creating and
-/// inspecting the command get 2 s each; running it gets `timeout`.
-func inContainer(_ container: String, _ command: [String], timeout: Double) throws -> (output: Data, exit: Int?) {
-    guard let socketPath = dockerSocketPath() else { throw Failure(message: "no container engine") }
-    let create = try JSONSerialization.data(withJSONObject: ["AttachStdout": true, "Tty": true, "Cmd": command])
-    let created = try unixRequest(socketPath: socketPath, path: "/containers/\(container)/exec", body: create, timeout: 2)
-    guard let id = (try JSONSerialization.jsonObject(with: created) as? [String: Any])?["Id"] as? String,
-          !id.isEmpty, id.allSatisfy(\.isHexDigit) else {
-        throw Failure(message: "engine did not start the command")
-    }
-    let start = try JSONSerialization.data(withJSONObject: ["Detach": false, "Tty": true])
-    let output = try unixRequest(socketPath: socketPath, path: "/exec/\(id)/start", body: start, timeout: timeout)
-    let inspected = (try? unixRequest(socketPath: socketPath, path: "/exec/\(id)/json", timeout: 2))
-        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-    return (output, inspected?["ExitCode"] as? Int)
-}
-
-/// qBittorrent's web interface as seen from inside its container, where it answers without a password.
-let qbittorrentAPI = "http://127.0.0.1:8080/api/v2"
-
-/// What qBittorrent says of its unfinished downloads and of its transfers: one command in its container that prints
-/// both as one document. `wget -T` gives each question its own limit, so a hung qBittorrent cannot leave one running
-/// per status. "downloading" is qBittorrent's word for every unfinished download, paused, stalled and queued ones too.
-func askQBittorrent() throws -> (torrents: [[String: Any]], transfer: [String: Any]?) {
-    let script = """
-        printf '{"torrents":'; wget -T 2 -qO- '\(qbittorrentAPI)/torrents/info?filter=downloading' || printf null
-        printf ',"transfer":'; wget -T 2 -qO- '\(qbittorrentAPI)/transfer/info' || printf null; printf '}'
-        """
-    let (output, _) = try inContainer("qbittorrent", ["sh", "-c", script], timeout: 3)
-    guard let answer = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
-          let torrents = answer["torrents"] as? [[String: Any]] else {
-        throw Failure(message: "qBittorrent did not answer with a list")
-    }
-    // The media selector on m1-server adds probe downloads under `selector-probe` and removes them itself; its
-    // SwiftBar menu leaves them out, and so do the status and Pause All.
-    return (torrents.filter { $0["category"] as? String != "selector-probe" }, answer["transfer"] as? [String: Any])
-}
-
-/// qBittorrent's state for an unfinished download, in fewer words. qBittorrent 5 says stopped where 4 said paused.
-func downloadState(_ state: String?) -> String {
-    switch state ?? "" {
-    case "stalledDL": "stalled"         // no one to fetch from
-    case "pausedDL", "stoppedDL": "paused"
-    case "queuedDL": "queued"
-    case "checkingDL", "checkingResumeData", "allocating", "moving": "checking"
-    case "error", "missingFiles": "error"
-    default: "downloading"              // downloading, metaDL, forcedDL, forcedMetaDL
-    }
-}
-
-/// Downloads in progress. qBittorrent's web interface answers without a password only from inside its own
-/// container, so the question is put there, through Docker. Each download's category is qBittorrent's own (the one
-/// Radarr, Sonarr or whoever added it gave it), which the apps sort into movies, TV and books. With them come the
-/// speed of all of them, the download limit in force (0 for none) and what Radarr and Sonarr have yet to import.
-func downloads(_ containers: [String: Any]) -> [String: Any] {
-    // With the containers unread, whether qBittorrent runs is not known either, which is not the same as no downloads.
-    if containers["state"] as? String == "unknown" { return unknown("the containers could not be read") }
-    let running = (containers["items"] as? [[String: Any]])?.contains {
-        $0["name"] as? String == "qbittorrent" && $0["state"] as? String == "running"
-    }
-    guard running == true, dockerSocketPath() != nil else { return ["state": "none"] }
-    do {
-        let (torrents, transfer) = try askQBittorrent()
-        let items = torrents.map { torrent -> [String: Any] in
-            var item: [String: Any] = [
-                "name": torrent["name"] as? String ?? "?",
-                "pct": Int(((torrent["progress"] as? Double ?? 0) * 100).rounded(.down)),
-                "bytes_per_s": torrent["dlspeed"] as? Int ?? 0,
-                "state": downloadState(torrent["state"] as? String),
-                "category": torrent["category"] as? String ?? "",
-            ]
-            if let size = torrent["size"] as? Int, size > 0 { item["size_bytes"] = size }
-            // qBittorrent reports 100 days when it cannot estimate.
-            if let eta = torrent["eta"] as? Int, eta < 8_640_000 { item["eta_s"] = eta }
-            return item
-        }
-        var result: [String: Any] = [
-            "state": "ok", "items": items.sorted { ($0["pct"] as? Int ?? 0) > ($1["pct"] as? Int ?? 0) },
-            // Paused when every unfinished download is, which is what Pause All leaves.
-            "paused": !items.isEmpty && items.allSatisfy { $0["state"] as? String == "paused" },
-            "imports": slowImports.current(),
-        ]
-        // A helper that reports the limit takes the commands below; without qBittorrent's transfers it reports neither.
-        if let transfer {
-            result["bytes_per_s"] = transfer["dl_info_speed"] as? Int ?? 0
-            result["cap_bytes_per_s"] = transfer["dl_rate_limit"] as? Int ?? 0
-        }
-        return result
-    } catch let failure as Failure {
-        return unknown(failure.message)
-    } catch {
-        return unknown(error.localizedDescription)
-    }
-}
-
-/// The apps whose queues say what is waiting to be imported: each container's name, the port it listens on by
-/// default and its interface's version. The app's own settings, read inside its container, give the port, the URL
-/// base and the API key, which never leaves the container.
-let importers = [("radarr", 7878, "v3"), ("sonarr", 8989, "v3")]
-
-/// What Radarr and Sonarr have downloaded and not yet imported: waiting, importing, blocked (it needs a
-/// person, such as a release that matched nothing) or failed, with the app's first reason. A path in a reason is
-/// left out, as the Syncthing reading leaves out paths. Read at most every 30 s (`slowImports`): a queue changes
-/// slowly, and each app is one more command run in a container.
-func imports() -> [String: Any] {
-    let list = containers()
-    if list["state"] as? String == "unknown" { return unknown("the containers could not be read") }
-    let running = Set(((list["items"] as? [[String: Any]]) ?? []).filter { $0["state"] as? String == "running" }
-        .compactMap { $0["name"] as? String })
-    let present = importers.filter { running.contains($0.0) }
-    guard !present.isEmpty else { return ["state": "none"] }
-    let words = ["importPending": "waiting", "importing": "importing", "importBlocked": "blocked", "failedPending": "failed"]
-    let path = try! NSRegularExpression(pattern: #"(^|\s)/\S+"#)
-    var items: [[String: Any]] = [], failed: [String] = []
-    for (name, port, version) in present {
-        let script = """
-            c=/config/config.xml; v() { sed -n "s:.*<$1>\\(.*\\)</$1>.*:\\1:p" "$c" | head -n 1; }
-            p=$(v Port); u="http://127.0.0.1:${p:-\(port)}$(v UrlBase)/api/\(version)/queue?pageSize=100&apikey=$(v ApiKey)"
-            wget -T 2 -qO- "$u" 2>/dev/null || curl -fsS -m 2 "$u"
-            """
-        guard let output = try? inContainer(name, ["sh", "-c", script], timeout: 3).output,
-              let page = try? JSONSerialization.jsonObject(with: output) as? [String: Any],
-              let records = page["records"] as? [[String: Any]] else {
-            failed.append(name)
-            continue
-        }
-        for record in records {
-            guard let state = (record["trackedDownloadState"] as? String).flatMap({ words[$0] }) else { continue }
-            var item: [String: Any] = ["app": name, "title": record["title"] as? String ?? "?", "state": state]
-            let reasons = ((record["statusMessages"] as? [[String: Any]]) ?? []).flatMap { $0["messages"] as? [String] ?? [] }
-            if let reason = reasons.first ?? record["errorMessage"] as? String, !reason.isEmpty {
-                let range = NSRange(reason.startIndex..., in: reason)
-                item["reason"] = path.stringByReplacingMatches(in: reason, range: range, withTemplate: "$1…")
-            }
-            items.append(item)
-        }
-    }
-    if failed.count == present.count { return unknown("\(failed.joined(separator: ", ")) did not answer with a queue") }
-    var result: [String: Any] = ["state": "ok", "items": Array(items.prefix(20))]
-    if !failed.isEmpty { result["error"] = "\(failed.joined(separator: ", ")) did not answer with a queue" }
-    return result
-}
-
-let slowImports = Slow(maxAge: 30, read: imports)
-
-/// The download limits Fleet for iPhone offers, in MB a second (a million bytes, as the apps show speeds); 0 is none.
-let downloadCaps = [0, 1, 2, 5, 10, 25]
-
-/// POSTs one form to qBittorrent's interface from inside its container, trying each of `paths` in turn until one is
-/// taken. The form is the helper's own: a number from `downloadCaps`, or ids qBittorrent gave.
-func qbittorrentPost(_ paths: [String], _ form: String) -> Bool {
-    paths.contains { path in
-        (try? inContainer("qbittorrent", ["wget", "-T", "4", "-qO-", "--post-data", form, "\(qbittorrentAPI)/\(path)"], timeout: 6))?.exit == 0
-    }
-}
-
-/// "/downloads/pause", "/downloads/resume" or "/downloads/cap/<MB a second>" as the work to do, or nil when the command
-/// is none of them. Pause and resume touch only unfinished downloads, by the ids qBittorrent gave them, so a finished
-/// one that qBittorrent stopped once it had seeded enough stays stopped. The cap is qBittorrent's download limit for
-/// all of them, the one in force (the alternative limit while that is switched on), from a fixed list. Only the
-/// command's name and one of those numbers come from the request.
-func downloadCommand(_ target: String) -> (() -> Bool)? {
-    let capPrefix = "/downloads/cap/"
-    if target.hasPrefix(capPrefix) {
-        let given = String(target.dropFirst(capPrefix.count))
-        guard let cap = Int(given), String(cap) == given, downloadCaps.contains(cap) else { return nil }
-        return { qbittorrentPost(["transfer/setDownloadLimit"], "limit=\(cap * 1_000_000)") }
-    }
-    guard target == "/downloads/pause" || target == "/downloads/resume" else { return nil }
-    let pause = target == "/downloads/pause"
-    return {
-        guard let torrents = try? askQBittorrent().torrents else { return false }
-        let ids = torrents.compactMap { $0["hash"] as? String }.filter { [40, 64].contains($0.count) && $0.allSatisfy(\.isHexDigit) }
-        guard !ids.isEmpty else { return true }     // nothing unfinished, so nothing to do
-        // qBittorrent 5 calls them stop and start, 4 only pause and resume: the first that is taken counts.
-        guard qbittorrentPost(pause ? ["torrents/stop", "torrents/pause"] : ["torrents/start", "torrents/resume"],
-                              "hashes=" + ids.joined(separator: "|")) else { return false }
-        // qBittorrent lists a stop or a start only at its next refresh, about a second later (1.25 s on m1-server,
-        // 2026-12-10), and the apps ask for the status as soon as this answers: answered at once, that status still
-        // said running after Pause All, and the 5-second snapshot kept saying it, so the button turned back. So the
-        // answer waits until qBittorrent lists the change, for up to 4 seconds; one that never shows (an error that a
-        // stop does not clear) only makes it slower.
-        let sent = Set(ids)
-        for _ in 0..<16 {
-            usleep(250_000)
-            guard let now = try? askQBittorrent().torrents else { break }
-            let ours = now.filter { sent.contains($0["hash"] as? String ?? "") }
-            if ours.allSatisfy({ (downloadState($0["state"] as? String) == "paused") == pause }) { break }
-        }
-        return true
-    }
-}
-
 // MARK: Syncthing, asked through its own interface on this Mac
 
 /// Trusts one certificate only: the one Syncthing made for itself and keeps beside its settings.
@@ -1703,16 +1509,9 @@ func status() -> [String: Any] {
         group.enter()
         DispatchQueue.global(qos: .utility).async { read(); group.leave() }
     }
-    // The downloads are read once the containers say whether qBittorrent runs.
-    takeAside(["containers", "downloads"]) {
-        let began = Date(), list = containers()
-        taken.put("containers", list, since: began)
-        let next = Date()
-        taken.put("downloads", downloads(list), since: next)
-    }
     let started = tailscaleStarted
     let readings: [(String, () -> [String: Any])] = [
-        ("power", power), ("disks", disks), ("jobs", jobs), ("busiest", busiest), ("thermal", thermal),
+        ("containers", containers), ("power", power), ("disks", disks), ("jobs", jobs), ("busiest", busiest), ("thermal", thermal),
         ("cooling", cooling), ("time_machine", timeMachine), ("schedules", schedules),
         ("tailnet", { tailnet(started: started) }), ("syncthing", syncthing),
     ]
@@ -2291,8 +2090,7 @@ func respond(_ connection: NWConnection, _ lines: [String], lan: Bool) {
     } else if let command, letIn, awakeCommand(command) {
         answer("200 OK")
     } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
-                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? downloadCommand(command)
-                ?? allowCommand(command, lines) ?? forgetCommand(command, lines) {
+                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? allowCommand(command, lines) ?? forgetCommand(command, lines) {
         // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
         DispatchQueue.global(qos: .utility).async {
             let did = job()

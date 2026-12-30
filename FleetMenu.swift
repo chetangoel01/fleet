@@ -394,6 +394,8 @@ extension Action {
         case .helperSettings: "gearshape"
         case .restartFromPhones(let on): on ? "restart" : "nosign"
         case .pairing(let open): open ? "iphone.radiowaves.left.and.right" : "xmark.circle"
+        case .hide: "eye.slash"
+        case .unhide: "eye"
         case .window: "macwindow"
         case .login: SMAppService.mainApp.status == .enabled ? "checkmark.circle" : "circle"
         case .quit: "power"
@@ -439,6 +441,12 @@ func place(_ machine: Machine) -> String {
 
 /// Where a Mac keeps the key its helper's commands need (see the README's *fleetd*).
 let keyFile = "Library/Application Support/Fleet/key"
+
+/// The key this Mac made for the helpers (Copy iPhone Key), which every helper that takes commands holds. Nil until made.
+func helperKey() -> String? {
+    let key = (try? String(contentsOfFile: NSHomeDirectory() + "/" + keyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return key.utf8.count >= 32 ? key : nil
+}
 
 /// Makes this Mac's key if it has none, then saves it on each other Mac, so all hold the one the
 /// iPhone is given. The key goes over ssh on standard input and is on no command line.
@@ -504,20 +512,24 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
                 Row(title: "Keep Awake", action: .awake(machine, minutes: 0)),
                 Row(title: "Keep Awake for 2 Hours", action: .awake(machine, minutes: 120))]))
     }
+    // The rest is upkeep, in the window's Maintenance menu and the menu's Maintenance submenu (2026-12-30: nine buttons of
+    // one weight, Back Up Now beside Share Screen, ran to three ragged rows on m1-server's page).
     if backup.automatic == true {
-        groups.quick.append(Row(title: "Back Up Now", symbol: "clock.arrow.circlepath", action: .run("Back Up Now", command: quietly(machine, "tmutil startbackup"))))
+        groups.actions.append(Row(title: "Back Up Now", symbol: "clock.arrow.circlepath", action: .run("Back Up Now", command: quietly(machine, "tmutil startbackup"))))
     }
     if let cooling = status.cooling, cooling.state == "ok", cooling.switchable == true {
         let current = fanProfile(cooling)
         groups.fan = Row(title: "Fan Profile", value: current, note: cooling.reason, symbol: "fan", children: fanChoices(cooling, current: current, on: machine))
     }
     if let installer = status.cooling?.install {
-        // In a Terminal window: the installer runs as root, and sudo asks for the password there.
+        // In a Terminal window: the installer runs as root, and sudo asks for the password there. An update goes in the fan
+        // menu, under the profiles it serves, where there is one; else, as the first install, with the upkeep.
         let command = "sudo \(quoted(installer))"
-        groups.actions.append(Row(title: status.cooling?.state == "none" ? "Install Fan Control…" : "Update Fan Control…", symbol: "fan",
-                                  action: .terminal(command: machine.ssh.map { "print 'On \(machine.name), over ssh from this Mac'\nssh -t \($0) \(quoted(command))" } ?? command)))
+        let row = Row(title: status.cooling?.state == "none" ? "Install Fan Control…" : "Update Fan Control…", symbol: "fan",
+                      action: .terminal(command: machine.ssh.map { "print 'On \(machine.name), over ssh from this Mac'\nssh -t \($0) \(quoted(command))" } ?? command))
+        if groups.fan != nil { groups.fan?.children.append(row) } else { groups.actions.append(row) }
     }
-    for stopped in status.containers.items ?? [] where stopped.state != "running" {
+    for stopped in status.containers.items ?? [] where !stopped.running {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))
     }
     groups.actions.append(Row(title: "Clean Up Disk…", action: .claude(prompt: cleanUpPrompt(place(machine), system: machine.system))))
@@ -612,6 +624,52 @@ func links() -> [String: [String: String]] {
     do { try process.run() } catch { learning.remove(machine.name) }
 }
 
+/// Where each other machine's helper answers on its home network, and the fingerprint of the certificate it shows there,
+/// by the machine's name: `["host": "192.168.1.20", "port": "4792", "cert": …]`, from its answers over Tailscale (helpers
+/// 0.4.10 on). It is asked there too, so a machine at home answers while Tailscale is off on either side.
+func homeWays() -> [String: [String: String]] {
+    UserDefaults.standard.dictionary(forKey: "homeWays") as? [String: [String: String]] ?? [:]
+}
+
+/// Another machine as asked on its home network's port (https), which checks the certificate kept for it before the key
+/// goes, while one is known.
+func homeWay(of machine: Machine) -> Machine? {
+    guard machine.ssh != nil, let way = homeWays()[machine.name], let host = way["host"], let port = way["port"], way["cert"] != nil,
+          let url = URL(string: "https://\(host.contains(":") ? "[\(host)]" : host):\(port)/status") else { return nil }
+    var home = machine
+    home.url = url
+    return home
+}
+
+/// Takes the home network's address and certificate an answer over Tailscale gives. One that came over the home network
+/// changes nothing: the address that answered stays, though the helper names another (a Mac on Wi‑Fi and Ethernet both).
+/// A machine whose address is on no home network (a server's, on the open internet) has no home way.
+@MainActor func learnHomeWay(of machine: Machine, from status: Status, overHome: Bool) {
+    guard machine.ssh != nil, !overHome, let lan = status.lan, let host = status.network?.address, isHomeAddress(host) else { return }
+    let way = ["host": host, "port": String(lan.port), "cert": lan.fingerprint]
+    var all = homeWays()
+    guard all[machine.name] != way else { return }
+    all[machine.name] = way
+    UserDefaults.standard.set(all, forKey: "homeWays")
+    pinHomeWays()
+}
+
+/// Asks a machine for its status, with the key: another one whose home network is known, there and by Tailscale at once,
+/// its answer there taken first (`fetchFirst`). Says whether the answer came over the home network. `wasHome`: its last did.
+func askWays(_ machine: Machine, wasHome: Bool = false) async -> (Fetched, home: Bool) {
+    let key = helperKey()
+    guard let way = homeWay(of: machine) else { return (await fetch(machine, key: key), false) }
+    let (answer, which) = await fetchFirst([(way, true), (machine, false)], key: key, last: wasHome ? 0 : 1)
+    return (answer, which == 0)
+}
+
+/// Tells the helpers' sessions which certificate each home way must show (`Pins`).
+func pinHomeWays() {
+    Pins.shared.set(Dictionary(homeWays().values.compactMap { way in
+        way["host"].flatMap { host in way["port"].flatMap { port in way["cert"].map { ("\(host):\(port)", $0) } } }
+    }) { first, _ in first })
+}
+
 /// Offered for a Mac that is not answering when its hardware address is remembered and a Mac that
 /// does answer is on the network it was last on: only from there can the wake packet reach it.
 func wakeRow(_ machine: Machine, among fetched: [(Machine, Fetched)], why: Silence) -> Row? {
@@ -674,12 +732,13 @@ struct Contents {
     var rows: [Row]
     var alerts: [Row]           // what needs attention; how many is shown beside the icon
     var here: Row?              // among them, first, while this Mac is off the tailnet: the window shows it as a banner
+    var hidden: [Row] = []      // the warnings hidden until they are fixed (`Notices`), for the window to list on request
 }
 
 /// One Mac's containers. A running one with a port opens in the browser.
 func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
     items.map { item in
-        let up = item.state == "running"
+        let up = item.running
         // Only for another Mac: here it would be a raw localhost address. 6881 is the torrent
         // port, which no browser can open.
         let port = up ? machine.address.flatMap { _ in item.ports?.first { $0 != 6881 } } : nil
@@ -687,7 +746,9 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
         // The port alone, which is what tells one service from another: the Mac's address is the same on every row
         // (and is a long tailnet address), so it goes in the tooltip, and the row opens it.
         let note = [address, item.status].compactMap { $0 }.joined(separator: " · ")
-        return Row(title: item.name, value: port.map { ":\($0)" } ?? (up ? "" : item.state), level: up ? nil : .bad, dot: up ? .ok : .bad,
+        // One that finished its work, or was stopped by hand and shut down cleanly, is grey and says so, not red.
+        return Row(title: item.name, value: port.map { ":\($0)" } ?? (up ? "" : item.finished ? "finished" : item.state),
+                   level: item.down ? .bad : nil, dot: up ? .ok : item.finished ? .off : .bad,
                    note: note.isEmpty ? nil : note,
                    extras: [Row(title: up ? "Restart" : "Start", action: .run("\(up ? "Restart" : "Start") \(item.name)", command: quietly(machine, "docker \(up ? "restart" : "start") \(item.name)"))),
                             Row(title: "Show Logs", action: .terminal(command: onMac(machine, "docker logs --tail 200 -f \(item.name)")))],
@@ -700,12 +761,11 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
 func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach, pending: Set<String> = [], now: Date) -> Contents {
     var pi = pi
     pi?.why = reach.silence(of: piName)
-    var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], downloads: [Row] = [], scheduled: [Row] = []
+    var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], scheduled: [Row] = []
     var afterPi: [Row] = []     // a late backup the Pi's silence explains, under the Pi's own warning
     var fan: [Row] = []         // this Mac's fan profile, on the first screen since there is no other Mac it could mean
-    var containers = 0, running = 0, active = 0, speed = 0.0, jobs = 0, failures = 0
+    var containers = 0, running = 0, jobs = 0, failures = 0
     var stopped: [Row] = []
-    var qbittorrent: URL?
     let dockerHosts = fetched.filter { if case .status(let status) = $0.1 { status.containers.items?.isEmpty == false } else { false } }.count
 
     for (machine, result) in fetched {
@@ -718,10 +778,13 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
                 let what = why.shortWord("helper", now: now)
                 let expected = why.expected(sleeps: machine.sleeps)
                 let note = why.sentence(machine.name, "helper") + "\n" + reason
+                let key = noticeKey(machine.name, "silent")
                 if !expected {
-                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: note, action: .page(machine.name))])
+                    alerts += mine([Row(title: machine.name, value: what, level: .bad, dot: .bad, note: note, action: .page(machine.name), notice: key)])
                 }
-                macs += mine([Row(title: machine.name, value: what, dot: expected ? .off : .bad, note: note,
+                // Grey once its warning is hidden, as for a Mac that often sleeps.
+                let quiet = expected || notices.isHidden(key, level: .bad, now: now)
+                macs += mine([Row(title: machine.name, value: what, dot: quiet ? .off : .bad, note: note,
                                   children: [wakeRow(machine, among: fetched, why: why)].compactMap { $0 } + reachRows(machine, why: why))])
             } else {
                 macs.append(Row(title: machine.name, dot: .off))
@@ -730,11 +793,13 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
         }
 
         let found = blamingPi(problems(status, on: machine, now: now), on: machine, pi: pi)
+        let groups = details(status, on: machine, now: now)
         // Each warning opens its Mac's page, where the reading or the container it is about is. One the Pi's silence explains
-        // goes under the Pi's.
+        // goes under the Pi's. In the window, what puts it right is a button at its end.
         for problem in found {
             let row = mine([Row(title: problem.subject, value: problem.detail, level: problem.level, dot: problem.level, note: problem.note,
-                                action: .page(machine.name), more: problem.more)])
+                                action: .page(machine.name), more: problem.more, notice: noticeKey(machine.name, problem.id),
+                                fixes: fixes(for: problem, in: groups))])
             if problem.kind == .backup, problem.more != nil { afterPi += row } else { alerts += row }
         }
         // From this Mac's own helper, where this Mac's Tailscale was not asked (a saved status); else `reach` says.
@@ -742,7 +807,6 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
             alerts += mine([Row(title: "Connect Tailscale", value: "off on this Mac", level: .bad, dot: .bad,
                                 action: .terminal(command: onMac(machine, tailscaleUp)))])
         }
-        let groups = details(status, on: machine, now: now)
         // This Mac's fan profile goes on the first screen, where there is no other Mac it could mean; another Mac's in its flyout.
         let ownFan = machine.ssh == nil ? [] : [groups.fan].compactMap { $0 }
         // What keeps it awake as the first and how many more: the menu is 236 points wide. The whole list is the tooltip.
@@ -752,28 +816,21 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
             short.value = holdersShort(holders(status))
             return short
         }
-        macs += mine([Row(title: machine.name, value: summary(status), dot: ownLevel(found, on: machine), children: flyout + ownFan)])
+        // Its dot by the warnings it shows: one hidden until it is fixed no longer colours it.
+        macs += mine([Row(title: machine.name, value: summary(status), dot: ownLevel(unhidden(found, on: machine.name, now: now), on: machine),
+                          children: flyout + ownFan)])
         if machine.ssh == nil, var row = groups.fan { row.symbol = nil; fan += mine([row]) }    // no icon, to line up with the rows above it
 
         if let items = status.containers.items, !items.isEmpty {
             let rows = (dockerHosts > 1 ? [.header(machine.name)] : []) + containerRows(items, on: machine)
-            stopped += mine(items.filter { $0.state != "running" }.map {
+            stopped += mine(items.filter(\.down).map {
                 Row(title: "Find Out Why \($0.name) Stopped…", action: .claude(prompt: stoppedPrompt($0.name, place(machine))))
             })
             services += mine(rows)
-            containers += items.count
-            running += items.filter { $0.state == "running" }.count
+            containers += items.filter { !$0.finished }.count     // a finished one is not counted as down
+            running += items.filter(\.running).count
         } else if status.containers.state == "unknown" {
             services += mine([unread("Containers on \(machine.name)", status.containers.error)])
-        }
-
-        if let items = status.downloads?.items, !items.isEmpty {
-            downloads += mine(items.map { Row(title: $0.name, value: progress($0)) })
-            active += items.count
-            speed += items.reduce(0) { $0 + $1.bytesPerS }
-            qbittorrent = machine.address.flatMap { URL(string: "http://\($0):8080") }
-        } else if status.downloads?.state == "unknown" {
-            downloads += mine([unread("Downloads", status.downloads?.error)])
         }
 
         let ofThisMac = jobRows(status, on: machine, now: now)
@@ -789,6 +846,9 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
         macs.append(shown.row)
     }
     alerts += afterPi
+    // Those hidden until they are fixed are out of the menu and the count beside the icon; the window lists them on request.
+    let hidden = alerts.filter { notices.isHidden($0.notice, level: $0.level, now: now) }
+    alerts.removeAll { notices.isHidden($0.notice, level: $0.level, now: now) }
 
     // The helper Fleet started for itself, turned off in Login Items: this Mac then answers nothing, and only the person
     // can turn it on again, there.
@@ -802,7 +862,13 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
     if let here { alerts.insert(here, at: 0) }
 
-    var rows = alerts
+    // With Option held, each warning that can be hidden says Hide Until Fixed in place of what is wrong, as the Wi-Fi menu shows
+    // more with Option. "Hide m1-server" before the warning was cut to "backup 14 days…" (2026-12-30).
+    var rows = alerts.flatMap { alert -> [Row] in
+        guard let key = alert.notice else { return [alert] }
+        return [alert, Row(title: alert.title, value: "Hide Until Fixed", dot: alert.dot, action: .hide(key, level: alert.level ?? .warn, until: nil),
+                           alternate: true)]
+    }
     if !alerts.isEmpty { rows.append(.separator) }
     rows.append(.header("Machines"))
     rows += macs
@@ -811,11 +877,6 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
         let all = running == containers
         rows.append(Row(title: "Services", value: all ? "\(running) up" : "\(running) of \(containers) up", level: all ? nil : .bad,
                         children: services + (stopped.isEmpty ? [] : [.separator] + stopped), dim: services.contains { $0.dim }))
-    }
-    if !downloads.isEmpty {
-        let value = active == 0 ? "not read" : "\(active) active" + (speed > 0 ? String(format: " · %.1f MB/s", speed / 1_000_000) : "")
-        let open = qbittorrent.map { [Row.separator, Row(title: "Open qBittorrent", action: .open($0))] } ?? []
-        rows.append(Row(title: "Downloads", value: value, children: downloads + open, dim: downloads.contains { $0.dim }))
     }
     if !scheduled.isEmpty {
         rows.append(Row(title: "Scheduled jobs", value: jobCount(jobs: jobs, failures: failures), level: failures > 0 ? .warn : nil,
@@ -827,7 +888,7 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     rows += [Row(title: "Copy iPhone Key", action: .key),
              Row(title: "Open Fleet Window", action: .window), Row(title: "Open at Login", action: .login),
              Row(title: "Quit Fleet", action: .quit)]
-    return Contents(rows: rows, alerts: alerts, here: here)
+    return Contents(rows: rows, alerts: alerts, here: here, hidden: hidden)
 }
 
 // MARK: - The Raspberry Pi
@@ -853,11 +914,12 @@ struct PiState {
     /// answer: its page dropped them, and the readings it kept looked current (2026-12-23).
     var heard: [Problem] { pi.map { piProblems($0, drive, power: true, push: answer?.push, now: answeredAt ?? Date()) } ?? [] }
     /// Its dot: red while it does not answer, since it is always on, unless this Mac is off the tailnet; grey until it
-    /// first answers; else its warnings'.
+    /// first answers; else its warnings'. A warning hidden until it is fixed (`Notices`) colours nothing, its silence included.
     var level: Level {
-        if failure != nil { return why.isCutOff ? .off : .bad }
+        if failure != nil { return why.isCutOff || notices.isHidden(noticeKey(piName, "silent"), level: .bad) ? .off : .bad }
         if answer == nil { return .off }
-        return problems.contains { $0.level == .bad } ? .bad : problems.isEmpty ? .ok : .warn
+        let shown = unhidden(problems, on: piName)
+        return shown.contains { $0.level == .bad } ? .bad : shown.isEmpty ? .ok : .warn
     }
 
     mutating func take(_ answer: WatcherAnswer, at time: Date = Date()) {
@@ -904,11 +966,13 @@ func piRow(_ state: PiState, now: Date = Date()) -> (row: Row, alerts: [Row]) {
         let what = state.why.shortWord("watcher", now: now)
         let note = state.why.sentence("the Raspberry Pi", "watcher") + "\n" + failure
         let row = Row(title: title, value: what, dot: state.level, note: note, children: piReach(state.why))
-        return (mine([row])[0], state.why.isCutOff ? [] : mine([Row(title: title, value: what, level: .bad, dot: .bad, note: note, action: .page(piName))]))
+        return (mine([row])[0], state.why.isCutOff ? [] : mine([Row(title: title, value: what, level: .bad, dot: .bad, note: note, action: .page(piName),
+                                                                       notice: noticeKey(piName, "silent"))]))
     }
     guard let pi = state.pi else { return (Row(title: title, dot: .off), []) }
     let value = [state.drive?.writing == nil ? nil : "backing up", pi.tempC.map { "\(Int($0.rounded())) °C" }].compactMap { $0 }.joined(separator: " · ")
-    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.note, action: .page(piName), more: $0.more) }
+    let alerts = state.problems.map { Row(title: $0.subject, value: $0.detail, level: $0.level, dot: $0.level, note: $0.note, action: .page(piName), more: $0.more,
+                                          notice: noticeKey(piName, $0.id)) }
     return (mine([Row(title: title, value: value, dot: state.level, children: piFlyout(state))])[0], mine(alerts))
 }
 
@@ -1022,6 +1086,8 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         case .helperSettings: "  →  opens Login Items in System Settings"
         case .restartFromPhones(let on): on ? "  →  lets the iPhones restart this Mac" : "  →  stops the iPhones restarting this Mac"
         case .pairing(let open): open ? "  →  takes pairing for 10 minutes" : "  →  stops taking pairing"
+        case .hide(let key, _, let until): "  →  hides \(key) " + (until.map { "until \($0.formatted())" } ?? "until it is fixed")
+        case .unhide(let key): "  →  shows \(key) again"
         case .quit: "  →  quits"
         case nil: ""
         }
@@ -1031,7 +1097,7 @@ func dump(_ rows: [Row], indent: String = "") -> String {
         // What the menu cuts, as it draws it, so a check can catch a value cut to "helper not answeri…" (2026-12-23).
         let shown = shownText(row)
         let cut = shown.title == row.title && shown.value == row.value ? "" : "  [cut: \(shown.title)\(shown.value.isEmpty ? "" : "  —  " + shown.value)]"
-        let line = "\(indent)\(mark)\(row.title)\(value)\(does)\(cut)"
+        let line = "\(indent)\(row.alternate ? "⌥ " : "")\(mark)\(row.title)\(value)\(does)\(cut)"
         return row.children.isEmpty ? line : line + "\n" + dump(row.children, indent: indent + "    ")
     }.joined(separator: "\n")
 }
@@ -1148,6 +1214,8 @@ func sync(_ menu: NSMenu, with rows: [Row], target: AnyObject?, action: Selector
         item.attributedTitle = text
         let whole = [title == row.title ? nil : row.title, value == row.value ? nil : row.value, row.more, row.note].compactMap { $0 }
         item.toolTip = whole.isEmpty ? nil : whole.joined(separator: "\n")
+        item.isAlternate = row.alternate
+        item.keyEquivalentModifierMask = row.alternate ? .option : .command
         item.representedObject = row.action
         item.target = row.action == nil ? nil : target
         item.action = row.action == nil ? nil : action
@@ -1183,6 +1251,7 @@ final class Fleet {
     private(set) var answers = [Fetched](repeating: .waiting, count: machines.count)
     private(set) var seen = [Seen?](repeating: nil, count: machines.count)    // each Mac's last answer with readings
     private(set) var pending: Set<Int> = []              // asked and not yet heard from
+    private(set) var atHome: Set<String> = []            // the machines that last answered on their home network (`homeWay`)
     private(set) var answeredAt: Date?                   // when the latest answer landed
     private(set) var watcher: PiState? = watcherURL == nil ? nil : PiState()      // the Raspberry Pi, where there is one
     private(set) var tailnet: Tailnet? = readsTailnet ? launchTailnet : nil      // what this Mac's Tailscale last said
@@ -1195,6 +1264,10 @@ final class Fleet {
 
     /// What this Mac's Tailscale says of the machines that do not answer, and whether this Mac is off the tailnet.
     var reach: Reach { Reach(tailnet: tailnet, fetched: Array(zip(machines, answers)), pi: watcher) }
+
+    /// Each machine as it last answered: on its home network, where it did, else by Tailscale. Keep Awake and its picture
+    /// go that way.
+    var reached: [Machine] { machines.map { machine in atHome.contains(machine.name) ? homeWay(of: machine) ?? machine : machine } }
 
     /// Puts a machine on the list, after the others, with the answer that found it, and keeps the other systems' names
     /// for the next start. Every list that follows `machines` grows with it, in the same turn.
@@ -1217,7 +1290,7 @@ final class Fleet {
     }
 
     var contents: Contents {
-        menuRows(Array(zip(machines, answers)), pi: watcher, reach: reach, pending: Set(pending.map { machines[$0].name }), now: Date())
+        menuRows(Array(zip(reached, answers)), pi: watcher, reach: reach, pending: Set(pending.map { machines[$0].name }), now: Date())
     }
 
     /// Asks every Mac at once. Until a Mac answers, its last readings stay, dimmed. Each answer
@@ -1241,17 +1314,22 @@ final class Fleet {
                 changed()
             }
         }
+        pinHomeWays()
         for index in machines.indices {
             asked[index] += 1
             let ask = asked[index]
             pending.insert(index)
             Task {
-                let answer = await fetch(machines[index], key: helperKey())
+                let machine = machines[index]
+                let (answer, home) = await askWays(machine, wasHome: atHome.contains(machine.name))
                 guard asked[index] == ask else { return }      // asked again since: that answer is the one to show
                 answers[index] = answer
                 if case .status(let status) = answer {
+                    if home { atHome.insert(machine.name) } else { atHome.remove(machine.name) }
+                    learnHomeWay(of: machine, from: status, overHome: home)
                     learnLink(of: machines[index], from: status)
                     seen[index] = Seen(status: status, at: Date())
+                    notices.heard(from: machines[index].name, found: byKey(problems(status, on: machines[index], now: Date())))
                 }
                 pending.remove(index)
                 answeredAt = Date()
@@ -1268,6 +1346,7 @@ final class Fleet {
                 guard piAsked == ask else { return }
                 watcher?.take(answer)
                 watcher?.pending = false
+                if let watcher, watcher.answering { notices.heard(from: piName, found: byKey(watcher.problems)) }
                 answeredAt = Date()
                 changed()
             }
@@ -1381,7 +1460,7 @@ func carryOut(_ action: Action) {
     switch action {
     case .awake(let machine, let minutes):
         Task {
-            if await keepAwake(machine, minutes: minutes) { fleet.refresh() } else { NSSound.beep() }
+            if await keepAwake(machine, minutes: minutes, key: helperKey()) { fleet.refresh() } else { NSSound.beep() }
         }
     case .quit:
         NSApp.terminate(nil)
@@ -1408,6 +1487,12 @@ func carryOut(_ action: Action) {
         restartFromPhones(on)
     case .pairing(let open):
         takePairing(open)
+    case .hide(let key, let level, let until):
+        notices.hide(key, level: level, until: until)
+        fleet.changed()
+    case .unhide(let key):
+        notices.show(key)
+        fleet.changed()
     case .key:
         runQuietly("Copy iPhone Key", keyCommand) { _ in
             // Copied even when a Mac that is off was not given it: the alert names that Mac.
@@ -1491,8 +1576,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sync(menu, with: contents.rows, target: nil, action: nil)       // also proves every icon exists
                 let drawn = Int(Date().timeIntervalSince(began) * 1000)
                 let beside = contents.alerts.isEmpty ? "nothing" : "\(contents.alerts.count), needs attention"
+                let home = fetched.filter { $0.0.url.scheme == "https" }.map(\.0.name)
                 let here = reach.tailnet.map { "\($0.here)" + (reach.cutOff == nil ? "" : ", cut off") } ?? "not asked"
-                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nthis Mac's Tailscale: \(here)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms")
+                print(dump(contents.rows) + "\n\nbeside the icon: \(beside)\nthis Mac's Tailscale: \(here)\nwidest menu: \(Int(widest(menu))) pt\nmenus drawn in \(drawn) ms"
+                      + (home.isEmpty ? "" : "\nanswered on the home network: \(home.joined(separator: ", "))"))
                 exit(0)
             }
             dispatchMain()
@@ -1504,15 +1591,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.run()
     }
 
-    /// Every Mac's answer, asked at once. For `--dump`; the menu and the window use `fleet`.
+    /// Every Mac's answer, asked at once, each as it answered: on its home network, where it did (`askWays`). For `--dump`;
+    /// the menu and the window use `fleet`.
     static func fetchAll() async -> [(Machine, Fetched)] {
-        await withTaskGroup(of: (Int, Fetched).self) { group in
+        pinHomeWays()
+        return await withTaskGroup(of: (Int, Fetched, Bool).self) { group in
             for (index, machine) in machines.enumerated() {
-                group.addTask { (index, await fetch(machine, key: helperKey())) }
+                group.addTask { let (answer, home) = await askWays(machine); return (index, answer, home) }
             }
-            var results = [Fetched?](repeating: nil, count: machines.count)
-            for await (index, fetched) in group { results[index] = fetched }
-            return zip(machines, results).map { ($0, $1 ?? .failed("no answer")) }
+            var results = [(Fetched, Bool)?](repeating: nil, count: machines.count)
+            for await (index, fetched, home) in group { results[index] = (fetched, home) }
+            return zip(machines, results).map { machine, result in
+                (result?.1 == true ? homeWay(of: machine) ?? machine : machine, result?.0 ?? .failed("no answer"))
+            }
         }
     }
 

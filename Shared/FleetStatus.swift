@@ -26,8 +26,7 @@ struct Status: Decodable {
     var thermal: Thermal
     var timeMachine: TimeMachine
     var brew: Brew
-    var downloads: Downloads?       // these three are newer than the rest; a helper without them still decodes
-    var schedules: Schedules?
+    var schedules: Schedules?       // these are newer than the rest; a helper without them still decodes
     var hardware: Hardware?
     var cpu: CPU?
     var network: Network?
@@ -61,8 +60,9 @@ struct Status: Decodable {
         var path: String? = nil     // where it is mounted: "/" for the startup disk
         /// Worth a warning: under a tenth free, or under 25 GB on a drive where that is also under a fifth. A drive of 125 GB
         /// or more, every Mac's, is low under 25 GB as before; a small one (a VPS's 40 GB, a Pi's SD card) only under its
-        /// tenth, since under 25 GB is where it always is (2026-12-29).
-        var low: Bool { freeGb < totalGb * 0.1 || (freeGb < 25 && freeGb < totalGb * 0.2) }
+        /// tenth, since under 25 GB is where it always is (2026-12-29). The tenth stops at 50 GB: m5-macbook's 87 GB free
+        /// of 926 GB warned as low, with room for years of updates (2026-12-29).
+        var low: Bool { freeGb < min(totalGb * 0.1, 50) || (freeGb < 25 && freeGb < totalGb * 0.2) }
         /// The share of it free, rounded down as the warning's figure is: "3%". Beside a low drive's free space, it says why
         /// one drive is orange and another with as much free is not: 34 GB of m5-macbook's 994 GB is 3%, while 33 GB of
         /// mini's 245 GB is 13% (2026-12-23).
@@ -79,7 +79,16 @@ struct Status: Decodable {
         var batteryPct: Double?; var charging: Bool?; var onAdapter: Bool?; var wattsIn: Double?; var wattsLoad: Double?
     }
     struct Containers: Decodable { var state: String; var error: String?; var engine: String?; var items: [Container]? }
-    struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]? }
+    struct Container: Decodable { var name: String; var state: String; var status: String; var ports: [Int]?
+        var running: Bool { state == "running" }
+        /// Done rather than down: it ended with exit code 0, as a setup job does once its work is done (a deploy's database
+        /// migration, a bucket made at first start), or as a service does when it is stopped by hand and shuts down cleanly.
+        /// Neither is a warning: the VPS's two finished setup jobs and one service stopped by hand were 3 of the 12 warnings
+        /// beside the icon (2026-12-29). Grey, with Start still there. A crash ends with another code and still warns.
+        var finished: Bool { state == "exited" && status.hasPrefix("Exited (0)") }
+        /// Stopped, and not finished: worth a warning.
+        var down: Bool { !running && !finished }
+    }
     struct Jobs: Decodable { var state: String; var error: String?; var failed: [Job]? }
     /// A background job that last exited badly. `app` is the app it is part of, where its program is inside one (AltTab's
     /// own agent, inside AltTab.app), from a helper of 0.4.8 on.
@@ -108,21 +117,6 @@ struct Status: Decodable {
         var running: Bool?          // backing up now, from 0.3.7
     }
     struct Brew: Decodable { var state: String; var error: String?; var outdated: Int?; var names: [String]? }
-    /// qBittorrent's unfinished downloads. A helper newer than 0.4.1 also sends the speed of all of them, the download limit in force
-    /// (`capBytesPerS`, 0 for none; a helper that reports it takes the downloads commands), whether all are paused,
-    /// and what Radarr and Sonarr have yet to import.
-    struct Downloads: Decodable {
-        var state: String; var error: String?; var items: [Download]?
-        var paused: Bool?; var bytesPerS: Double?; var capBytesPerS: Double?; var imports: Imports?
-    }
-    /// `state` is downloading, stalled, paused, queued, checking or error; `category` is qBittorrent's; both are newer than 0.4.1.
-    struct Download: Decodable {
-        var name: String; var pct: Int; var bytesPerS: Double; var etaS: Double?
-        var state: String?; var category: String?; var sizeBytes: Double?
-    }
-    struct Imports: Decodable { var state: String; var error: String?; var items: [Import]? }
-    /// One finished download an app has not imported: `state` is waiting, importing, blocked or failed.
-    struct Import: Decodable { var app: String; var title: String; var state: String; var reason: String? }
     struct Schedules: Decodable { var state: String; var error: String?; var items: [Schedule]? }
     struct Schedule: Decodable { var app: String; var name: String; var schedule: String?; var lastRun: Date?; var nextRun: Date? }
     /// A Mac's model code and case colour; a Linux machine's model in words ("Virtual machine", "Raspberry Pi 4 Model B
@@ -253,6 +247,8 @@ enum Action {
     case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
     case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
     case pairing(Bool)                      // opens pairing on this Mac for 10 minutes (true), or closes it
+    case hide(String, level: Level, until: Date?)   // hides a warning, by its `Row.notice`, until it is fixed (nil) or until then
+    case unhide(String)                     // shows a hidden warning again
     case window
     case login
     case quit
@@ -338,9 +334,15 @@ nonisolated(unsafe) var routedSession: (@Sendable (URL) async -> URLSession?)?
 
 func helperSession(for url: URL?) async -> URLSession {
     guard let url else { return directSession }
-    if let pinned = Pins.shared.session(for: url) { return pinned }   // a helper paired over the home network
+    // A helper on its home network's port, which must show the certificate kept for it: across Fleet's own Tailscale for
+    // a Tailscale address while that carries the app's connections (iOS/Tailnet sets `pinnedRoute`), else straight there.
+    if let pin = Pins.shared.pin(for: url) { return await pinnedRoute?(url, pin) ?? Pins.shared.session(pin: pin) }
     return await routedSession?(url) ?? directSession
 }
+
+/// The session for a helper on its home network's port at a Tailscale address, checked against `pin`, across Fleet's own
+/// Tailscale connection; nil to go straight there. Set by the iPhone app; the Mac app sets none.
+nonisolated(unsafe) var pinnedRoute: (@Sendable (URL, String) async -> URLSession?)?
 
 /// Why a helper paired over the home network answers nothing: it has taken this iPhone off, as from Fleet on that Mac.
 let notPaired = "no longer lets this iPhone in"
@@ -356,10 +358,12 @@ enum Fetched {
 
 /// Asks a machine for its status. A helper paired over the home network is asked with the key this iPhone made for it;
 /// a Linux machine's or Windows PC's helper, which from 0.4.12 answers over Tailscale only with a key, with `key`, the one
-/// its commands take. A Mac's helper is asked with none: Fleet's key goes nowhere it is not needed.
+/// its commands take. A Mac's helper is asked with none over Tailscale: Fleet's key goes nowhere it is not needed. On its
+/// home network's port (https), where a helper answers nothing without a key and the connection checks its certificate
+/// first, every helper is asked with it.
 func fetch(_ machine: Machine, key: String? = nil) async -> Fetched {
     if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
-    let sent = machine.key ?? (machine.isMac ? nil : key)
+    let sent = machine.key ?? (machine.isMac && machine.url.scheme != "https" ? nil : key)
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     if let sent { request.setValue(sent, forHTTPHeaderField: "X-Fleet-Key") }
@@ -389,10 +393,80 @@ func fetch(_ machine: Machine, key: String? = nil) async -> Fetched {
     }
 }
 
+/// Asks a machine every way there is to it at once (`ways`: as asked that way, and whether that is over its home network),
+/// and says what came back and which way, by its place in `ways`. The first answer with readings is taken, but one over
+/// Tailscale waits a moment for the home network's, which is quicker for what follows and up while Tailscale is not: a
+/// home way still asking gets `homeGrace` more. With no answer anywhere, the failure is the `last` way's, the one that
+/// answered before, which says the most; a helper's own refusal (`notPaired`, `keyNeeded`) says more than either.
+func fetchFirst(_ ways: [(machine: Machine, home: Bool)], key: String?, last: Int = 0) async -> (Fetched, Int?) {
+    guard ways.count > 1 else {
+        guard let way = ways.first else { return (.failed("no address"), nil) }
+        let answer = await fetch(way.machine, key: key)
+        if case .failed = answer { return (answer, nil) }
+        return (answer, 0)
+    }
+    return await withTaskGroup(of: (Int, Fetched).self) { group in
+        for (index, way) in ways.enumerated() {
+            let machine = way.machine
+            group.addTask { (index, await fetch(machine, key: key)) }
+        }
+        var failures: [Int: Fetched] = [:]
+        var taken: (Int, Fetched)?
+        var waiting = false
+        let homeAsking = { (but: Int) in ways.indices.contains { ways[$0].home && failures[$0] == nil && $0 != but } }
+        asking: while let (index, answer) = await group.next() {
+            if index < 0 {                              // the home way's moment is up
+                if taken != nil { break asking }
+                continue
+            }
+            switch answer {
+            case .status, .watcher:
+                if ways[index].home || !homeAsking(index) { group.cancelAll(); return (answer, index) }
+                if taken == nil { taken = (index, answer) }
+                if !waiting {
+                    waiting = true
+                    group.addTask { try? await Task.sleep(for: homeGrace); return (-1, .waiting) }
+                }
+            default:
+                failures[index] = answer
+                if taken != nil, !homeAsking(-1) { break asking }
+            }
+        }
+        group.cancelAll()
+        if let (index, answer) = taken { return (answer, index) }
+        let said = failures.values.first { if case .failed(let why) = $0 { why == notPaired || why == keyNeeded } else { false } }
+        return (said ?? failures[last] ?? failures.values.first ?? .failed("no answer"), nil)
+    }
+}
+
+/// How long an answer over Tailscale waits for the home network's (`fetchFirst`).
+let homeGrace = Duration.milliseconds(400)
+
+/// Whether an address is a home network's: private IPv4 (10/8, 172.16/12, 192.168/16) or link-local, or IPv6's unique
+/// local or link-local, never a tailnet's.
+func isHomeAddress(_ host: String) -> Bool {
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    if parts.count == 4 {
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 192 && parts[1] == 168)
+            || (parts[0] == 169 && parts[1] == 254)
+    }
+    let lower = host.lowercased()
+    guard lower.contains(":") else { return false }
+    return lower.hasPrefix("fe80:") || lower.hasPrefix("fc") || lower.hasPrefix("fd") && !lower.hasPrefix("fd7a:115c:a1e0:")
+}
+
+/// Whether an address is a tailnet's: 100.64.0.0/10.
+func isTailscaleAddress(_ host: String) -> Bool {
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    return parts.count == 4 && parts[0] == 100 && (64...127).contains(parts[1])
+}
+
 /// Keeps a Mac awake (`minutes` 0 is until told otherwise) or, with nil, lets it sleep again. Says whether
-/// the helper took it; the next status shows the hold.
-func keepAwake(_ machine: Machine, minutes: Int?) async -> Bool {
-    await command(machine, minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off")
+/// the helper took it; the next status shows the hold. Over Tailscale no key goes with it; on a helper's home network
+/// port (https), which takes nothing without one, `key` does.
+func keepAwake(_ machine: Machine, minutes: Int?, key: String? = nil) async -> Bool {
+    await command(machine, minutes.map { $0 == 0 ? "awake/on" : "awake/on?minutes=\($0)" } ?? "awake/off",
+                  key: machine.url.scheme == "https" ? key : nil)
 }
 
 /// Sends a helper a command, with the header a web page cannot add, and says whether the helper did it.
@@ -452,6 +526,9 @@ struct Row {
     var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
     var warm: String?            // the part of the value in the level's colour, where only it is the warning (a hot CPU's temperature)
     var more: String?            // what the value counts (Syncthing's failing folders): beside it in the window, in the menu's tooltip
+    var notice: String?          // a warning's own name ("m1-server|backup"), by which the Mac app hides it until it is fixed
+    var fixes: [Row] = []        // what puts a warning right (Back Up Now on a late backup): a button at its end in the window
+    var alternate = false        // in the menu, shown in place of the row before it while Option is held
 
     static let separator = Row(title: "", isSeparator: true)
     static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }
@@ -471,20 +548,6 @@ func freeSpace(_ gb: Double) -> String {
 
 func rate(_ bytesPerSecond: Double) -> String {
     bytesPerSecond >= 1_000_000 ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000) : String(format: "%.0f KB/s", bytesPerSecond / 1000)
-}
-
-/// A cap as the menu names it: whole MB a second where it is one. qBittorrent keeps limits in KiB, so 5 MB/s comes back
-/// as 4,999,168 bytes; a cap set elsewhere reads as its own speed, "1.4 MB/s" or "300 KB/s" (a cap under 1.5 MB/s read
-/// as 1 MB/s until 2026-12-23).
-func capWords(_ bytesPerSecond: Double) -> String {
-    if let whole = wholeMegabytes(bytesPerSecond) { return "\(whole) MB/s" }
-    return bytesPerSecond < 950_000 ? rate(bytesPerSecond) : String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
-}
-
-/// A limit in whole MB a second, where it is one within qBittorrent's rounding to KiB; else nil.
-func wholeMegabytes(_ bytesPerSecond: Double) -> Int? {
-    let megabytes = bytesPerSecond / 1_000_000
-    return megabytes >= 0.95 && abs(megabytes - megabytes.rounded()) < 0.01 ? Int(megabytes.rounded()) : nil
 }
 
 extension Status {
@@ -572,37 +635,6 @@ func readable(_ schedule: String) -> String {
     return "daily " + each.compactMap { $0.map { String(format: "%02d:%02d", $0, minute) } }.joined(separator: ", ")
 }
 
-/// One download: "43% · 12 min", or "43% · paused" for one that is not fetching. The speed of all downloads
-/// together is on the Downloads row.
-func progress(_ download: Status.Download) -> String {
-    if let state = download.state, state != "downloading" { return "\(download.pct)% · \(state)" }
-    guard let seconds = download.etaS, download.bytesPerS > 0 else { return "\(download.pct)%" }
-    return "\(download.pct)% · \(span(seconds))"
-}
-
-/// The shelf a download is on, by the category qBittorrent holds it under, with its SF Symbol and its place in the
-/// list. The categories are m1-server's (2026-12-03): Radarr's, Sonarr's, and Shelfmark's two for books, whose
-/// icons are the SwiftBar menu's.
-func shelf(_ download: Status.Download) -> (title: String, symbol: String, order: Int) {
-    switch download.category ?? "" {
-    case "radarr": ("Movies", "film", 0)
-    case "tv-sonarr": ("TV", "tv", 1)
-    case "books": ("Books", "book", 2)
-    case "audiobooks": ("Audiobooks", "headphones", 3)
-    default: ("Other", "arrow.down.circle", 4)
-    }
-}
-
-/// What an app's queue says of a download it has not imported, as a few words.
-func importState(_ item: Status.Import) -> (words: String, level: Level?) {
-    switch item.state {
-    case "blocked": ("Import blocked", .warn)
-    case "failed": ("Import failed", .bad)
-    case "importing": ("Importing", nil)
-    default: ("Waiting to import", nil)
-    }
-}
-
 func unread(_ title: String, _ error: String?) -> Row {
     Row(title: title, value: "not read", note: error)
 }
@@ -613,7 +645,11 @@ func unread(_ title: String, _ error: String?) -> Row {
 struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
     var note: String? = nil     // why, where it is known (the Pi's notifications failing): the tooltip
     var kind = Kind.other       // what it is about, where a reading or another warning says the same
+    /// What it is, in words that stay the same while its figures change ("backup" for "backup 14 days old", then 15): the
+    /// Mac app hides a warning by it until it is fixed. One without falls back to its detail without the figures.
+    var key = ""
     var whole: String { detail + (more.map { " · \($0)" } ?? "") }
+    var id: String { key.isEmpty ? detail.filter { !$0.isNumber } : key }
 
     /// A drive short of space, by name, which a card's free space already shows in orange; Time Machine late, which the
     /// Mac app ties to the Raspberry Pi when the Mac backs up to it and the Pi does not answer.
@@ -622,52 +658,52 @@ struct Problem { var subject: String; var detail: String; var level: Level; var 
 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     var found: [Problem] = []
-    for container in status.containers.items ?? [] where container.state != "running" {
-        found.append(Problem(subject: container.name, detail: container.state, level: .bad))
+    for container in status.containers.items ?? [] where container.down {
+        found.append(Problem(subject: container.name, detail: container.state, level: .bad, key: "container:\(container.name)"))
     }
     if status.containers.state == "unknown" {
         // "down", short enough for the menu: "OrbStack not answering" was cut there (2026-12-23).
-        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") down", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") down", level: .bad, key: "containers"))
     }
     // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
     let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
     // "Syncthing: 3 failing" fits the menu's width, with the names in its tooltip ("Syncthing errors in 3…" and
     // "Syncthing: 1 failin…" with the names after it were cut).
     if !failing.isEmpty {
-        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", ")))
+        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", "), key: "syncthing"))
     }
     // Each figure rounded away from its threshold, so a warning never shows the threshold itself: 14.6% of vnodes free
     // read "15% of vnodes free" against a limit of 15% (2026-12-23).
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
-        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded(.down)))% of vnodes free", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded(.down)))% of vnodes free", level: .bad, key: "vnodes"))
     }
     if let open = status.files.open, let limit = status.files.limit, open > limit * 0.8 {
-        found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn, key: "files"))
     }
     // The share free beside the space, which says why one drive is orange and another with as much free is not; the drive's
     // name only where it is not the startup disk, which "14 GB free" alone means. "Macintosh HD 34 GB free" was cut in the
     // menu (2026-12-23), and so was "Macintosh HD 14 GB free (6%)" on mini, which has a second drive (2026-12-24).
     for disk in status.lowDisks {
         found.append(Problem(subject: machine.name, detail: (disk.path == "/" ? "" : "\(disk.name) ") + "\(freeSpace(disk.freeGb)) free (\(disk.freeShare))",
-                             level: .warn, kind: .disk(disk.name)))
+                             level: .warn, kind: .disk(disk.name), key: "disk:\(disk.name)"))
     }
     if machine.server, status.power.onAdapter == false {
-        found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
+        found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn, key: "battery"))
     }
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
     // A Linux machine's updates: security fixes waiting, and an update installed that waits for a restart.
     if let updates = status.updates, updates.state == "ok" {
         if let security = updates.security, security > 0 {
             found.append(Problem(subject: machine.name, detail: security == 1 ? "1 security update" : "\(security) security updates", level: .warn,
-                                 note: updates.names?.joined(separator: ", ")))
+                                 note: updates.names?.joined(separator: ", "), key: "security"))
         }
         if updates.rebootRequired == true {
-            found.append(Problem(subject: machine.name, detail: "restart to finish updates", level: .warn))
+            found.append(Problem(subject: machine.name, detail: "restart to finish updates", level: .warn, key: "restart"))
         }
     }
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
         // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
-        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup))
+        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup, key: "backup"))
     }
     return found
 }
@@ -740,11 +776,20 @@ struct Details {
     var now: [Row] = []         // what to look at first: battery, power, CPU, memory
     var more: [Row] = []        // background: swap, the busiest process, what keeps it awake, uptime
     var storage: [Row] = []     // drives and the last backup
-    var quick: [Row] = []       // what is done to a Mac most, drawn as icons in the window: share its screen, open a terminal, keep it awake, back it up
-    var actions: [Row] = []     // the rest of what can be done to this Mac
+    var quick: [Row] = []       // what is done to a Mac most, as buttons in the window: share its screen, open a terminal, keep it awake
+    var actions: [Row] = []     // the upkeep: back it up, start a stopped container, upgrade, and Claude's clean-ups
     var fan: Row?               // the Mac's fan profile and the choices: beside the buttons in the window; in the menu, on the first screen for this Mac and in the flyout for another
-    /// In the menu a choice is spread out, each option a row of its own.
-    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + actions }
+    /// The upkeep as one menu, what Fleet does first and what it asks Claude to do under its own heading: its job is done in
+    /// a Claude session, which only a speech bubble said (2026-12-23).
+    var maintenance: Row? {
+        guard !actions.isEmpty else { return nil }
+        let claude = actions.filter { if case .claude? = $0.action { true } else { false } }
+        let own = actions.filter { if case .claude? = $0.action { false } else { true } }
+        let asked = claude.isEmpty ? [] : (own.isEmpty ? [] : [Row.separator]) + [Row.header("Ask Claude")] + claude
+        return Row(title: "Maintenance", symbol: "wrench.and.screwdriver", children: own + asked)
+    }
+    /// In the menu a choice is spread out, each option a row of its own; the upkeep is a submenu.
+    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + [maintenance].compactMap { $0 } }
 }
 
 /// One Mac's readings, in the groups the window lays out: everything in `Details` but what can be done to it.

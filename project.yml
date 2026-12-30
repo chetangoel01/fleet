@@ -10,7 +10,7 @@ options:
 settings:
   base:
     # The release's version. release.sh tags it, the cask installs it and fleetd reports it as "build".
-    MARKETING_VERSION: 0.4.11
+    MARKETING_VERSION: 0.4.12
     CURRENT_PROJECT_VERSION: 1
     ARCHS: arm64
     DEVELOPMENT_TEAM: P48VDW72LU
@@ -46,8 +46,8 @@ targets:
       - path: FleetWindow.swift
       - path: FleetCurves.swift
       - path: FleetPi.swift
-      - path: FleetDownloads.swift
       - path: FleetSetup.swift
+      - path: FleetNotices.swift
       - path: Shared
       # The helper's launchd job, which the app registers on a Mac where Homebrew did not write one (FleetSetup.swift).
       - path: LaunchAgents/com.chetangoel.fleetd.plist

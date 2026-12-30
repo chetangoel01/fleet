@@ -26,7 +26,11 @@ import UIKit
 
 @MainActor @Observable
 final class Tailnet {
-    static let shared = Tailnet()
+    /// The account Fleet signs in to first, and a second one (Add Another Account…): each a device of its own on its
+    /// tailnet, both on at once while Fleet is open.
+    static let shared = Tailnet(slot: 0)
+    static let second = Tailnet(slot: 1)
+    static var accounts: [Tailnet] { [shared, second] }
 
     enum State: Equatable {
         case off                                    // not signed in
@@ -40,7 +44,7 @@ final class Tailnet {
     private(set) var state: State = .off
     var isRunning: Bool { if case .running = state { true } else { false } }
     /// Whether Fleet means to use its own connection: from the first tap on Sign In until Sign Out.
-    var isOn: Bool { state != .off && Self.marked("on") }
+    var isOn: Bool { state != .off && marked("on") }
     /// While a sign-in's sheet is out, or just closed and Fleet is asking Tailscale whether it went through.
     private(set) var signing = false
     /// When the last sign-in went through, for the overview's green line; cleared once that has gone.
@@ -50,22 +54,28 @@ final class Tailnet {
     /// The overview's card stays away until then after Not Now, or after a Sign Out: the start of the next day.
     private(set) var askAfter: Date
 
-    nonisolated static let link = TailnetLink()
+    /// Which account this is: 0 for the first, 1 for the second.
+    nonisolated let slot: Int
+    /// Each account's handle, proxy and route, read from any thread (`TailnetLink`).
+    nonisolated static let links = [TailnetLink(), TailnetLink()]
+    nonisolated var link: TailnetLink { Self.links[slot] }
     private static let log = Logger(subsystem: "com.chetangoel.fleet.ios", category: "tailnet")
     private var watching: Task<Void, Never>?
     private var page: SignInPage?
     /// When the wait for a sign-in was last renewed (see renewSignInWait).
     private var renewed = Date.distantPast
 
-    private init() {
+    private init(slot: Int) {
+        self.slot = slot
         askAfter = Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "tailnetAskAfter"))
+        guard slot == 0 else { return }
         // UI tests: the green line as after a sign-in (-tailnetJustJoined YES), and a device Tailscale signed out, in
         // a folder of its own (-tailnetPretendSignedOut YES with -tailnetFolder).
         if UserDefaults.standard.bool(forKey: "tailnetJustJoined") { joinedAt = Date() }
         if UserDefaults.standard.bool(forKey: "tailnetPretendSignedOut"), UserDefaults.standard.string(forKey: "tailnetFolder") != nil {
-            Self.prepareFolder()
-            Self.mark("on")
-            Self.mark("joined")
+            prepareFolder()
+            mark("on")
+            mark("joined")
         }
     }
 
@@ -73,25 +83,25 @@ final class Tailnet {
 
     /// Where the kit keeps this device's keys and its state between launches, with Fleet's two marks: "on" from the first
     /// tap on Sign In, "joined" once it has been on the tailnet. Kept out of backups, so a restored phone does not come up
-    /// as this one. A UI test passes `-tailnetFolder` to keep its own.
-    nonisolated static var folder: URL {
-        URL.applicationSupportDirectory.appending(path: UserDefaults.standard.string(forKey: "tailnetFolder") ?? "tailnet",
-                                                  directoryHint: .isDirectory)
+    /// as this one. A UI test passes `-tailnetFolder` to keep its own. The second account's is beside it, "tailnet-2".
+    nonisolated var folder: URL {
+        let base = UserDefaults.standard.string(forKey: "tailnetFolder") ?? "tailnet"
+        return URL.applicationSupportDirectory.appending(path: slot == 0 ? base : "\(base)-2", directoryHint: .isDirectory)
     }
 
     /// The device name on the tailnet. A UI test passes `-tailnetHost` so a simulator is not taken for the phone.
     private var hostName: String { UserDefaults.standard.string(forKey: "tailnetHost") ?? "fleet-iphone" }
 
-    nonisolated private static func marked(_ name: String) -> Bool {
+    nonisolated private func marked(_ name: String) -> Bool {
         FileManager.default.fileExists(atPath: folder.appending(path: name).path)
     }
 
-    nonisolated private static func mark(_ name: String) {
+    nonisolated private func mark(_ name: String) {
         try? Data().write(to: folder.appending(path: name))
     }
 
-    nonisolated private static func prepareFolder() {
-        var url = Self.folder
+    nonisolated private func prepareFolder() {
+        var url = folder
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -102,17 +112,17 @@ final class Tailnet {
 
     /// Starts the connection if it is on and not running: at launch, and on coming back to the front.
     func start(_ why: String) {
-        guard watching == nil, Self.marked("on") else { return }
-        let joined = Self.marked("joined")
+        guard watching == nil, marked("on") else { return }
+        let joined = marked("joined")
         // A first sign-in that the app was closed in the middle of: nothing of it is kept, and the card asks again.
         if !joined && !signing {
             Self.log.notice("dropping an unfinished sign-in (\(why, privacy: .public))")
-            try? FileManager.default.removeItem(at: Self.folder)
+            try? FileManager.default.removeItem(at: folder)
             return
         }
         Self.log.notice("start (\(why, privacy: .public))")
         set(joined ? .starting : .signingIn(nil))
-        let folder = Self.folder, host = hostName, started = Date()
+        let folder = self.folder, host = hostName, link = self.link, started = Date()
         watching = Task {
             let opened = await Task.detached { () -> Result<Int32, TailnetError> in
                 let sd = tailscale_new()
@@ -131,7 +141,7 @@ final class Tailnet {
                 watching = nil
                 return
             case .success(let sd):
-                Self.link.set(handle: sd)
+                link.set(handle: sd)
                 Self.log.notice("kit started in \(Date().timeIntervalSince(started), format: .fixed(precision: 2)) s")
             }
             await watch(since: started)
@@ -145,9 +155,9 @@ final class Tailnet {
         guard !signing else { return }
         signing = true
         defer { signing = false }
-        if !Self.marked("on") {
-            Self.prepareFolder()
-            Self.mark("on")
+        if !marked("on") {
+            prepareFolder()
+            mark("on")
         }
         start("sign in")
         // The page, once Tailscale gives it: a second or two.
@@ -166,13 +176,14 @@ final class Tailnet {
             var reason = "Tailscale did not answer. Is this iPhone online?"
             if case .failed(let said) = state { reason = said }
             // A first sign-in leaves nothing behind; a device Tailscale signed out keeps trying in the background.
-            if !Self.marked("joined") {
+            if !marked("joined") {
                 await close(keeping: false)
                 set(.failed(reason))
             }
             return
         }
         let page = SignInPage()
+        page.fresh = slot > 0
         self.page = page
         await page.show(url)
         self.page = nil
@@ -181,7 +192,7 @@ final class Tailnet {
         await renewSignInWait("the sign-in page closed")
         let given = Date().addingTimeInterval(8)
         while !isRunning, Date() < given { try? await Task.sleep(for: .milliseconds(250)) }
-        if !isRunning, !Self.marked("joined") { await close(keeping: false) }
+        if !isRunning, !marked("joined") { await close(keeping: false) }
     }
 
     /// The overview's card: away until tomorrow.
@@ -203,7 +214,7 @@ final class Tailnet {
     /// away for the day, as after Not Now.
     func signOut() async {
         await close(keeping: false, logOut: true)
-        notNow()
+        if slot == 0 { notNow() }
     }
 
     /// Stops the kit; unless `keeping`, also forgets everything it kept, the marks included.
@@ -211,16 +222,17 @@ final class Tailnet {
         page?.close()
         watching?.cancel()
         watching = nil
-        let link = Self.link
+        let link = self.link, folder = self.folder
         await Task.detached {
             if let sd = link.handle {
                 if logOut, let proxy = link.proxy ?? Tailnet.loopback(sd) { _ = await Tailnet.localAPI(proxy, "POST", "logout") }
                 tailscale_close(sd)
             }
             link.clear()
-            if !keeping { try? FileManager.default.removeItem(at: Tailnet.folder) }
+            if !keeping { try? FileManager.default.removeItem(at: folder) }
         }.value
         paths = [:]
+        peers = []
         if !keeping { set(.off) }
         Self.log.notice("closed\(keeping ? "" : ", forgetting its keys", privacy: .public)")
     }
@@ -229,12 +241,12 @@ final class Tailnet {
     /// a suspended app's listening sockets), which leaves every request failing. Then it starts afresh, in about two
     /// seconds. With the sign-in page out, the wait for it is renewed instead.
     func resume() async {
-        guard Self.marked("on") else { return }
+        guard marked("on") else { return }
         switch state {
         case .signingIn(.some), .signedOut(.some): return await renewSignInWait("came to the front")
         default: break
         }
-        guard let proxy = Self.link.proxy else { return start("came to the front") }
+        guard let proxy = link.proxy else { return start("came to the front") }
         let answers = await Task.detached { Self.answers(port: proxy.port) }.value
         Self.log.notice("came to the front: proxy \(answers ? "answers" : "gone", privacy: .public)")
         if !answers {
@@ -250,7 +262,7 @@ final class Tailnet {
     /// request and makes a fresh one with the same keys, so the same page still works. Done every minute while the page
     /// is out, on coming back to the front, and when the sheet closes.
     private func renewSignInWait(_ why: String) async {
-        guard let sd = Self.link.handle else { return }
+        guard let sd = link.handle else { return }
         renewed = Date()
         let done = await Self.pauseAndResume(sd)
         Self.log.notice("renewed the wait for the sign-in (\(why, privacy: .public))\(done ? "" : ": the kit did not take it", privacy: .public)")
@@ -260,16 +272,16 @@ final class Tailnet {
         guard new != state else { return }
         state = new
         switch new {
-        case .running: Self.link.route = .tailnet
-        case .starting: Self.link.route = .wait
-        case .off, .signingIn, .signedOut, .failed: Self.link.route = .direct
+        case .running: link.route = .tailnet
+        case .starting: link.route = .wait
+        case .off, .signingIn, .signedOut, .failed: link.route = .direct
         }
     }
 
     /// Reads the kit's status until it is on the tailnet, then every few seconds while the app is open.
     private func watch(since started: Date) async {
         var last = ""
-        while !Task.isCancelled, let sd = Self.link.handle {
+        while !Task.isCancelled, let sd = link.handle {
             if let status = await Task.detached(operation: { Self.status(sd) }).value {
                 if status.backendState != last {
                     Self.log.notice("state \(status.backendState, privacy: .public) at \(Date().timeIntervalSince(started), format: .fixed(precision: 2)) s")
@@ -278,7 +290,7 @@ final class Tailnet {
                 switch status.backendState {
                 case "NeedsLogin", "NeedsMachineAuth":
                     let url = status.authURL.flatMap(URL.init(string:))
-                    let next: State = Self.marked("joined") ? .signedOut(url) : .signingIn(url)
+                    let next: State = marked("joined") ? .signedOut(url) : .signingIn(url)
                     if state != next {
                         set(next)
                         renewed = Date()
@@ -286,25 +298,26 @@ final class Tailnet {
                         await renewSignInWait("a minute without the sign-in")
                     }
                 case "Running":
-                    if Self.link.proxy == nil {
+                    if link.proxy == nil {
                         guard let proxy = await Task.detached(operation: { Self.loopback(sd) }).value else {
                             set(.failed("Tailscale's connection did not open."))
                             break
                         }
-                        Self.link.set(proxy: proxy)
+                        link.set(proxy: proxy)
                         Self.log.notice("on the tailnet in \(Date().timeIntervalSince(started), format: .fixed(precision: 2)) s")
                     }
                     let signedIn: Bool
                     switch state { case .signingIn, .signedOut: signedIn = true; default: signedIn = false }
-                    if !Self.marked("joined") { Self.mark("joined") }
+                    if !marked("joined") { mark("joined") }
                     set(.running(name: status.name, tailnet: status.tailnet))
-                    peers = status.peers
+                    if peers != status.peers { peers = status.peers }
+                    link.set(peers: status.peers, account: Self.shortName(status.tailnet))
                     if signedIn {
                         joinedAt = Date()
                         page?.close()
                     }
                 default:
-                    if case .failed = state { set(Self.marked("joined") ? .starting : .signingIn(nil)) }
+                    if case .failed = state { set(marked("joined") ? .starting : .signingIn(nil)) }
                 }
             }
             try? await Task.sleep(for: .seconds(isRunning ? 5 : 0.25))
@@ -314,13 +327,22 @@ final class Tailnet {
     // MARK: How each Mac is reached
 
     /// The tailnet's other devices, as of the last status.
-    private var peers: [TailnetPeer] = []
+    private(set) var peers: [TailnetPeer] = []
+
+    /// "Work" for a tailnet named so, "chetan" for chetan@example.com's: what the app calls an account beside another.
+    nonisolated static func shortName(_ tailnet: String) -> String? {
+        let name = tailnet.split(separator: "@").first.map(String.init) ?? tailnet
+        return name.isEmpty ? nil : name
+    }
+
+    /// This account's name for the app, once it is on its tailnet.
+    var account: String? { if case .running(_, let tailnet) = state { Self.shortName(tailnet) } else { nil } }
 
     /// Finds each address (a Tailscale address or a name) among the tailnet's devices and pings it across, for the Macs
     /// sheet: direct or through a relay, and how long a ping took.
     func reach(_ addresses: [String]) async {
-        guard isRunning, let sd = Self.link.handle, let proxy = Self.link.proxy else { return }
-        if let status = await Task.detached(operation: { Self.status(sd) }).value { peers = status.peers }
+        guard isRunning, let sd = link.handle, let proxy = link.proxy else { return }
+        if let status = await Task.detached(operation: { Self.status(sd) }).value, status.peers != peers { peers = status.peers }
         let peers = self.peers
         await withTaskGroup(of: (String, TailnetPath).self) { group in
             for address in addresses {
@@ -367,13 +389,15 @@ nonisolated enum TailnetPath: Equatable, Sendable {
 @MainActor
 private final class SignInPage: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
+    /// Without Safari's sign-ins: for a second account, which would otherwise go straight to the one already signed in.
+    var fresh = false
 
     func show(_ url: URL) async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let once = Once(done)
             let session = ASWebAuthenticationSession(url: url, callback: .customScheme("fleet-tailscale")) { _, _ in once.resume() }
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = false
+            session.prefersEphemeralWebBrowserSession = fresh
             self.session = session
             if !session.start() { once.resume() }
         }
@@ -423,11 +447,12 @@ nonisolated struct TailnetStatus {
 }
 
 /// Another device on the tailnet, as the kit's status gives it.
-nonisolated struct TailnetPeer: Sendable {
+nonisolated struct TailnetPeer: Sendable, Equatable {
     var address: String                 // its Tailscale IPv4 address
     var addresses: [String]
     var host: String
     var dnsName: String                 // "mini.tail1234.ts.net"
+    var os: String = ""                 // "macOS", "linux", "windows", "iOS"…, as Tailscale says
     var online: Bool
     var direct: Bool
     var relay: Bool
@@ -459,7 +484,11 @@ nonisolated final class TailnetLink: @unchecked Sendable {
     private var _handle: Int32?
     private var _proxy: TailnetProxy?
     private var _session: URLSession?
+    private var _socks: ProxyConfiguration?
+    private var _pinned: [String: URLSession] = [:]     // by fingerprint, through the proxy (pinnedSession)
     private var _route = TailnetRoute.direct
+    private var _peers: [TailnetPeer] = []
+    private var _account: String?
 
     var handle: Int32? { lock.withLock { _handle } }
     var proxy: TailnetProxy? { lock.withLock { _proxy } }
@@ -470,6 +499,13 @@ nonisolated final class TailnetLink: @unchecked Sendable {
     }
 
     func set(handle: Int32) { lock.withLock { _handle = handle } }
+
+    /// The tailnet's other devices, as of its last status, and its short name (`Tailnet.account(of:)`).
+    func set(peers: [TailnetPeer], account: String?) { lock.withLock { _peers = peers; _account = account } }
+    var account: String? { lock.withLock { _account } }
+
+    /// Whether this account's tailnet lists the device at `host`, an address or a name.
+    func knows(_ host: String) -> Bool { lock.withLock { _peers.contains { $0.matches(host) } } }
 
     func set(proxy: TailnetProxy) {
         let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: proxy.port)!)
@@ -483,15 +519,38 @@ nonisolated final class TailnetLink: @unchecked Sendable {
         lock.withLock {
             _proxy = proxy
             _session = session
+            _socks = socks
+            _pinned.values.forEach { $0.invalidateAndCancel() }
+            _pinned = [:]
+        }
+    }
+
+    /// A session through the proxy that talks only to the helper whose certificate has `pin`, one for each, kept until the
+    /// proxy changes; nil while there is no proxy.
+    func pinnedSession(_ pin: String) -> URLSession? {
+        lock.withLock {
+            if let session = _pinned[pin] { return session }
+            guard let socks = _socks else { return nil }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.proxyConfigurations = [socks]
+            let session = URLSession(configuration: configuration, delegate: PinCheck(pin: pin), delegateQueue: nil)
+            _pinned[pin] = session
+            return session
         }
     }
 
     func clear() {
         lock.withLock {
             _session?.invalidateAndCancel()
+            _pinned.values.forEach { $0.invalidateAndCancel() }
             _handle = nil
             _proxy = nil
             _session = nil
+            _socks = nil
+            _pinned = [:]
+            _peers = []
+            _account = nil
         }
     }
 }
@@ -517,7 +576,7 @@ extension Tailnet {
             let nonEmpty = { (key: String) in ((peer[key] as? String) ?? "").isEmpty == false }
             peers.append(TailnetPeer(address: address, addresses: addresses, host: peer["HostName"] as? String ?? "",
                                      dnsName: ((peer["DNSName"] as? String) ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
-                                     online: peer["Online"] as? Bool ?? false, direct: nonEmpty("CurAddr"), relay: nonEmpty("Relay")))
+                                     os: peer["OS"] as? String ?? "", online: peer["Online"] as? Bool ?? false, direct: nonEmpty("CurAddr"), relay: nonEmpty("Relay")))
         }
         return TailnetStatus(backendState: json["BackendState"] as? String ?? "?",
                              authURL: (json["AuthURL"] as? String).flatMap { $0.isEmpty ? nil : $0 },
@@ -600,12 +659,12 @@ extension Tailnet {
 // MARK: - What goes through it
 
 extension Tailnet {
-    /// Whether the app's connections go across Fleet's own Tailscale: once it is on the tailnet, or while it is coming
-    /// back to it. Not before the first sign-in, nor while Tailscale has signed it out.
-    nonisolated static var carries: Bool { link.route != .direct }
+    /// Whether the app's connections go across Fleet's own Tailscale, in either account: once it is on the tailnet, or
+    /// while it is coming back to it. Not before the first sign-in, nor while Tailscale has signed it out.
+    nonisolated static var carries: Bool { links.contains { $0.route != .direct } }
 
-    /// Waits up to `seconds` for the kit to be on the tailnet, and gives its handle; nil at once if it will not be.
-    nonisolated static func ready(within seconds: Double) async -> Int32? {
+    /// Waits up to `seconds` for `link`'s account to be on the tailnet, and gives its handle; nil at once if it will not be.
+    nonisolated static func ready(_ link: TailnetLink = links[0], within seconds: Double) async -> Int32? {
         let until = Date().addingTimeInterval(seconds)
         while true {
             if let sd = link.handle, link.proxy != nil, link.route == .tailnet { return sd }
@@ -614,30 +673,51 @@ extension Tailnet {
         }
     }
 
-    /// Whether a connection to `host` goes across Fleet's own Tailscale: a Tailscale address (100.64.0.0/10,
-    /// fd7a:115c:a1e0::/48) or a name, which the tailnet looks up, while it carries the app's connections. Never this
-    /// phone's loopback, a home network's address or a .local name, which only the phone's own network reaches.
-    nonisolated static func carries(_ host: String) -> Bool {
-        guard carries else { return false }
+    /// The account a connection to `host` goes across: a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48) or a
+    /// name, which the tailnet looks up, while an account carries the app's connections. With two, the one whose tailnet
+    /// lists that device (the same 100.x can be another device in the other), else the first. Nil for this phone's
+    /// loopback, a home network's address or a .local name, which only the phone's own network reaches.
+    nonisolated static func link(for host: String) -> TailnetLink? {
         let host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
         if let v4 = IPv4Address(host) {
             let bytes = [UInt8](v4.rawValue)
-            return bytes[0] == 100 && bytes[1] & 0xC0 == 64
+            guard bytes[0] == 100 && bytes[1] & 0xC0 == 64 else { return nil }
+        } else if let v6 = IPv6Address(host) {
+            guard [UInt8](v6.rawValue).prefix(6) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0] else { return nil }
+        } else if host == "localhost" || host.hasSuffix(".local") {
+            return nil
         }
-        if let v6 = IPv6Address(host) { return [UInt8](v6.rawValue).prefix(6) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0] }
-        return host != "localhost" && !host.hasSuffix(".local")
+        let carrying = links.filter { $0.route != .direct }
+        return carrying.first { $0.knows(host) } ?? carrying.first
+    }
+
+    /// Whether a connection to `host` goes across Fleet's own Tailscale (`link(for:)`).
+    nonisolated static func carries(_ host: String) -> Bool { link(for: host) != nil }
+
+    /// The short name of the account `host` is reached across, while Fleet is in two: "Work" for a tailnet named so, the
+    /// part before the @ of a personal one's. Nil with one account, or for a host neither lists.
+    nonisolated static func account(of host: String) -> String? {
+        guard links.allSatisfy({ $0.route == .tailnet }) else { return nil }
+        return links.first { $0.knows(host.lowercased()) }?.account
     }
 
     /// The session for `url` across Fleet's own Tailscale, once it is on the tailnet; nil to go the phone's own way.
     nonisolated static func session(for url: URL) async -> URLSession? {
-        guard let host = url.host(), carries(host), await ready(within: 15) != nil else { return nil }
+        guard let host = url.host(), let link = link(for: host), await ready(link, within: 15) != nil else { return nil }
         return link.session
+    }
+
+    /// The session for a helper's home network port at a Tailscale address (`pinnedRoute`), across Fleet's own Tailscale,
+    /// checking the helper's certificate against `pin`; nil to go the phone's own way.
+    nonisolated static func pinnedSession(for url: URL, pin: String) async -> URLSession? {
+        guard let host = url.host(), let link = link(for: host), await ready(link, within: 15) != nil else { return nil }
+        return link.pinnedSession(pin)
     }
 
     /// A TCP connection to `host`'s `port` across the tailnet, as a socket the caller owns. Throws RemoteError's
     /// refused when nothing listens there and unreachable when nothing answers in `seconds`.
     nonisolated static func dial(_ host: String, _ port: Int, within seconds: Double = 10) async throws -> Int32 {
-        guard let sd = await ready(within: 15) else { throw RemoteError.other("Fleet's Tailscale connection is not up.") }
+        guard let sd = await ready(link(for: host) ?? links[0], within: 15) else { throw RemoteError.other("Fleet's Tailscale connection is not up.") }
         let address = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
         let answer = DialAnswer()
         return try await withCheckedThrowingContinuation { waiting in

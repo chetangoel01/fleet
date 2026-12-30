@@ -117,12 +117,6 @@
     "status": "Up 17 minutes"
    },
    {
-    "name": "qbittorrent",
-    "ports": [],
-    "state": "running",
-    "status": "Up 17 minutes (healthy)"
-   },
-   {
     "name": "radarr",
     "ports": [
      7878
@@ -179,28 +173,6 @@
     "name": "Time Machine Backup",
     "path": "/Volumes/Time Machine Backup",
     "total_gb": 511.9
-   }
-  ],
-  "state": "ok"
- },
- "downloads": {
-  "items": [
-   {
-    "bytes_per_s": 2100000,
-    "eta_s": 742,
-    "name": "Some.Long.Release.Name.2026.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-GROUP",
-    "pct": 43
-   },
-   {
-    "bytes_per_s": 0,
-    "name": "Short name",
-    "pct": 7
-   },
-   {
-    "bytes_per_s": 18500000,
-    "eta_s": 9,
-    "name": "Nearly there",
-    "pct": 99
    }
   ],
   "state": "ok"
