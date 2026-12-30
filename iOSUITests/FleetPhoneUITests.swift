@@ -205,7 +205,7 @@ final class FleetPhoneUITests: XCTestCase {
             openAccount()
             XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 20),
                           "the simulator's Fleet must be signed in to its own Tailscale")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.navigationBars.buttons["BackButton"].tap()
             app.navigationBars["Settings"].buttons["Done"].tap()
         }
 
