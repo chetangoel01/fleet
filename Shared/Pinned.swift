@@ -44,8 +44,10 @@ nonisolated func pinnedSession(_ check: PinCheck) -> URLSession {
     return URLSession(configuration: configuration, delegate: check, delegateQueue: nil)
 }
 
-/// The helpers this iPhone paired with, by the address and port they answer at, each with its fingerprint: a request to
-/// one of them goes through a session that checks it (`helperSession`). Kept up to date by the app as its list changes.
+/// The helpers this iPhone talks to on their home network's port, by each address and port they answer at there, with
+/// the fingerprint each must show: those it paired with, and those added by Tailscale whose answers gave their home
+/// address and certificate. A request to one goes through a session that checks it (`helperSession`). Kept up to date by
+/// the app as its list changes.
 nonisolated final class Pins: @unchecked Sendable {
     static let shared = Pins()
     private let lock = NSLock()
@@ -56,11 +58,15 @@ nonisolated final class Pins: @unchecked Sendable {
         lock.withLock { self.pins = pins }
     }
 
-    /// The session for `url` when it is a paired helper's, else nil.
-    func session(for url: URL) -> URLSession? {
+    /// The fingerprint `url`'s helper must show, when it is one of them, else nil.
+    func pin(for url: URL) -> String? {
         guard url.scheme == "https", let host = url.host(), let port = url.port else { return nil }
-        return lock.withLock {
-            guard let pin = pins["\(host):\(port)"] else { return nil }
+        return lock.withLock { pins["\(host):\(port)"] }
+    }
+
+    /// A session straight to the helper that shows `pin`, one for each.
+    func session(pin: String) -> URLSession {
+        lock.withLock {
             if let session = sessions[pin] { return session }
             let session = pinnedSession(PinCheck(pin: pin))
             sessions[pin] = session

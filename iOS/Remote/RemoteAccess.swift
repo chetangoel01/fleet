@@ -62,8 +62,26 @@ extension Mac {
         let door = status.flatMap { status in
             status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true) }
         }
-        // One paired over the home network is reached there, at its helper's address.
-        return RemoteHost(address: saved.lanHost ?? id, name: machine.name, isMac: isMac, door: door, called: isMac ? nil : machine.name)
+        // Kept by the address it was added by, or its helper's home address for one paired over the home network; reached
+        // wherever it last answered (`Dial`).
+        return RemoteHost(address: saved.remoteAddress, name: machine.name, isMac: isMac, door: door, called: isMac ? nil : machine.name)
+    }
+}
+
+/// Where each computer is reached now, by the address its login and SSH identity are kept by (`Saved.remoteAddress`): the
+/// address it last answered Fleet at, which may be its home network's while it was added by its Tailscale address.
+/// Terminal, Files, Screen and the knock under their buttons connect there; logins and host keys stay where they are.
+/// Kept up to date by the app's list (`Store`).
+nonisolated enum Dial {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var hosts: [String: String] = [:]
+
+    static func set(_ all: [String: String]) {
+        lock.withLock { hosts = Dictionary(all.map { ($0.key.lowercased(), $0.value) }) { first, _ in first } }
+    }
+
+    static func host(_ address: String) -> String {
+        lock.withLock { hosts[address.lowercased()] } ?? address
     }
 }
 
@@ -223,7 +241,7 @@ final class RemoteRoute {
     /// Knocks on the host's SSH port, and on a Mac its Screen Sharing port too, at the ports its login names.
     func check(_ host: RemoteHost) async {
         let login = Logins.load(host.address)
-        let address = host.address, sshPort = login?.sshPort ?? 22, screenPort = login?.screenPort ?? 5900
+        let address = Dial.host(host.address), sshPort = login?.sshPort ?? 22, screenPort = login?.screenPort ?? 5900
         async let ssh = knock(address, port: sshPort)
         async let screen = knock(address, port: screenPort)
         let door = await ssh
@@ -755,7 +773,8 @@ func openSSH(to address: String, name: String, ask: @escaping @MainActor @Sendab
         KnownHosts.trust(shown, for: address, port: port)
         return nil
     }
-    return try await SSHConnection.open(host: address, port: port, user: login.user, password: login.password, key: PhoneKey.key(), check: check)
+    return try await SSHConnection.open(host: Dial.host(address), port: port, user: login.user, password: login.password,
+                                        key: PhoneKey.key(), check: check)
 }
 
 /// Lets the screen turn while a terminal or a Mac's screen is showing, which want the width; the rest of the app stays

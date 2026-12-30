@@ -459,6 +459,8 @@ nonisolated final class TailnetLink: @unchecked Sendable {
     private var _handle: Int32?
     private var _proxy: TailnetProxy?
     private var _session: URLSession?
+    private var _socks: ProxyConfiguration?
+    private var _pinned: [String: URLSession] = [:]     // by fingerprint, through the proxy (pinnedSession)
     private var _route = TailnetRoute.direct
 
     var handle: Int32? { lock.withLock { _handle } }
@@ -483,15 +485,36 @@ nonisolated final class TailnetLink: @unchecked Sendable {
         lock.withLock {
             _proxy = proxy
             _session = session
+            _socks = socks
+            _pinned.values.forEach { $0.invalidateAndCancel() }
+            _pinned = [:]
+        }
+    }
+
+    /// A session through the proxy that talks only to the helper whose certificate has `pin`, one for each, kept until the
+    /// proxy changes; nil while there is no proxy.
+    func pinnedSession(_ pin: String) -> URLSession? {
+        lock.withLock {
+            if let session = _pinned[pin] { return session }
+            guard let socks = _socks else { return nil }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.proxyConfigurations = [socks]
+            let session = URLSession(configuration: configuration, delegate: PinCheck(pin: pin), delegateQueue: nil)
+            _pinned[pin] = session
+            return session
         }
     }
 
     func clear() {
         lock.withLock {
             _session?.invalidateAndCancel()
+            _pinned.values.forEach { $0.invalidateAndCancel() }
             _handle = nil
             _proxy = nil
             _session = nil
+            _socks = nil
+            _pinned = [:]
         }
     }
 }
@@ -632,6 +655,13 @@ extension Tailnet {
     nonisolated static func session(for url: URL) async -> URLSession? {
         guard let host = url.host(), carries(host), await ready(within: 15) != nil else { return nil }
         return link.session
+    }
+
+    /// The session for a helper's home network port at a Tailscale address (`pinnedRoute`), across Fleet's own Tailscale,
+    /// checking the helper's certificate against `pin`; nil to go the phone's own way.
+    nonisolated static func pinnedSession(for url: URL, pin: String) async -> URLSession? {
+        guard let host = url.host(), carries(host), await ready(within: 15) != nil else { return nil }
+        return link.pinnedSession(pin)
     }
 
     /// A TCP connection to `host`'s `port` across the tailnet, as a socket the caller owns. Throws RemoteError's

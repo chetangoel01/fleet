@@ -334,9 +334,15 @@ nonisolated(unsafe) var routedSession: (@Sendable (URL) async -> URLSession?)?
 
 func helperSession(for url: URL?) async -> URLSession {
     guard let url else { return directSession }
-    if let pinned = Pins.shared.session(for: url) { return pinned }   // a helper paired over the home network
+    // A helper on its home network's port, which must show the certificate kept for it: across Fleet's own Tailscale for
+    // a Tailscale address while that carries the app's connections (iOS/Tailnet sets `pinnedRoute`), else straight there.
+    if let pin = Pins.shared.pin(for: url) { return await pinnedRoute?(url, pin) ?? Pins.shared.session(pin: pin) }
     return await routedSession?(url) ?? directSession
 }
+
+/// The session for a helper on its home network's port at a Tailscale address, checked against `pin`, across Fleet's own
+/// Tailscale connection; nil to go straight there. Set by the iPhone app; the Mac app sets none.
+nonisolated(unsafe) var pinnedRoute: (@Sendable (URL, String) async -> URLSession?)?
 
 /// Why a helper paired over the home network answers nothing: it has taken this iPhone off, as from Fleet on that Mac.
 let notPaired = "no longer lets this iPhone in"
@@ -352,10 +358,12 @@ enum Fetched {
 
 /// Asks a machine for its status. A helper paired over the home network is asked with the key this iPhone made for it;
 /// a Linux machine's or Windows PC's helper, which from 0.4.12 answers over Tailscale only with a key, with `key`, the one
-/// its commands take. A Mac's helper is asked with none: Fleet's key goes nowhere it is not needed.
+/// its commands take. A Mac's helper is asked with none over Tailscale: Fleet's key goes nowhere it is not needed. On its
+/// home network's port (https), where a helper answers nothing without a key and the connection checks its certificate
+/// first, every helper is asked with it.
 func fetch(_ machine: Machine, key: String? = nil) async -> Fetched {
     if Samples.isSample(machine.url) { return await Samples.shared.answer(machine.url) }
-    let sent = machine.key ?? (machine.isMac ? nil : key)
+    let sent = machine.key ?? (machine.isMac && machine.url.scheme != "https" ? nil : key)
     var request = URLRequest(url: machine.url)
     request.timeoutInterval = 6
     if let sent { request.setValue(sent, forHTTPHeaderField: "X-Fleet-Key") }
