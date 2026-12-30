@@ -104,6 +104,9 @@ struct Saved: Codable, Hashable, Identifiable {
     var typed: [String]?
     /// The way it last answered (its `Way.url`), which its commands, pictures, Terminal, Files and Screen then go.
     var via: String?
+    /// Set when it is added: its first answer then sets `alwaysOn` (on, unless it runs on a battery), unless a tap on its
+    /// bell in Settings decided first.
+    var guessing: Bool?
     var id: String { name }
     /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
     var lanHost: String? { lan.map(Self.host) }
@@ -360,7 +363,8 @@ final class Store {
         // Another computer on the list that calls itself the same gets this one's address after its name.
         var name = shown
         if saved.contains(where: { $0.name.lowercased() == name.lowercased() }) { name += " (\(address.prefix { $0 != ":" }))" }
-        saved.append(Saved(name: name, title: shown, model: nearby.model, system: nearby.kind == "mac" ? nil : nearby.kind, pin: pin, lan: address))
+        saved.append(Saved(name: name, title: shown, model: nearby.model, system: nearby.kind == "mac" ? nil : nearby.kind, pin: pin, lan: address,
+                           guessing: true))
         Task { await refresh(named: name) }
     }
 
@@ -410,7 +414,7 @@ final class Store {
     @ObservationIgnored private var askedToNotify = false
 
     /// The always-on machine that watches the Macs and sends this iPhone notifications: the Raspberry Pi. Its
-    /// fleet-watch answers on the same port as the helpers. It is the one added in the Macs sheet, by its address on a
+    /// fleet-watch answers on the same port as the helpers. It is the one added in Settings, by its address on a
     /// phone that cannot look up Tailscale names, else the name FleetWatcher gives in Info.plist.
     private var watcher: URL? {
         (Self.watcherName(saved) ?? Bundle.main.object(forInfoDictionaryKey: "FleetWatcher") as? String)
@@ -582,6 +586,10 @@ final class Store {
                         updated.title = status.host
                         updated.seen = status.time ?? Date()
                         updated.model = status.hardware?.model
+                        if updated.guessing == true {
+                            updated.alwaysOn = status.power.batteryPct == nil
+                            updated.guessing = nil
+                        }
                         updated.system = status.system
                         if let subnet = status.network?.subnet { updated.subnet = subnet }
                         _ = updated.learn(status, over: way)

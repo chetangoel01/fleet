@@ -30,10 +30,10 @@ final class FleetPhoneUITests: XCTestCase {
         let server = ProcessInfo.processInfo.environment["FLEET_TAILNET"].map { "m1-server.\($0)" } ?? "m1-server"
         for name in [server, "m5-macbook", "mini", "fleet-test-nowhere"] { add(name) }
         for name in [server, "fleet-test-nowhere"] {
-            // A tap on the row's name does nothing; the switch is at its right end.
+            // The bell at the row's end. Fleet may have turned it on already, from the computer's first answer.
             let always = app.switches[name]
             for _ in 0..<4 where !always.isHittable { app.swipeDown() }
-            always.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            if always.value as? String != "1" { always.tap() }
             XCTAssertEqual(always.value as? String, "1")
         }
         keep("editor")
@@ -201,10 +201,12 @@ final class FleetPhoneUITests: XCTestCase {
         app.launch()
         if viaTailnet {
             // Signed in, or the connections would go this Mac's way and the test would prove nothing.
-            app.buttons["Macs"].tap()
+            app.buttons["Settings"].tap()
+            openAccount()
             XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 20),
                           "the simulator's Fleet must be signed in to its own Tailscale")
-            app.navigationBars["Macs"].buttons["Done"].tap()
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.navigationBars["Settings"].buttons["Done"].tap()
         }
 
         // The page of a Mac whose helper does not answer still has Terminal, Files and Screen.
@@ -352,15 +354,15 @@ final class FleetPhoneUITests: XCTestCase {
         app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-lockGrace", "3"]
         app.launch()
 
-        // On from the update, in the Macs sheet.
-        app.buttons["Macs"].tap()
+        // On from the update, in Settings.
+        app.buttons["Settings"].tap()
         let toggle = app.switches["face-id-lock"]
         for _ in 0..<4 where !toggle.exists { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         if toggle.value as? String != "1" { toggle.switches.firstMatch.tap() }
         XCTAssertEqual(toggle.value as? String, "1", "Face ID must be on")
         keep("switch")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
 
         // Files asks first; once unlocked, it opens without asking again.
         app.buttons["127.0.0.1"].tap()
@@ -466,8 +468,8 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertEqual(phones(), 1)
 
         // Deleted in the sheet, it is told to forget this iPhone.
-        app.buttons["Macs"].tap()
-        let entry = app.switches[name]
+        app.buttons["Settings"].tap()
+        let entry = app.descendants(matching: .any)["computer \(name)"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.swipeLeft()
         app.buttons["Delete"].tap()
@@ -514,16 +516,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.launch()
 
         // The scratch helper's key, in place of any kept from an earlier run.
-        app.buttons["Macs"].tap()
-        let remove = app.buttons["Remove Key"]
-        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
-        if remove.exists { remove.tap() }
-        let field = app.textFields["key"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(helperKey)
-        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        putKey(helperKey)
         // The card takes the name the helper gives, this Mac's.
         let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '")).firstMatch
         XCTAssertTrue(power.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796 and take the key")
@@ -630,16 +623,7 @@ final class FleetPhoneUITests: XCTestCase {
         try launch([home, ["name": "127.0.0.1", "alwaysOn": false, "home": "localhost:\(lanPort)", "cert": String(repeating: "0", count: fingerprint.count)]],
                    helperPort: "4797")
 
-        app.buttons["Macs"].tap()
-        let remove = app.buttons["Remove Key"]
-        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
-        if remove.exists { remove.tap() }
-        let field = app.textFields["key"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(helperKey)
-        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        putKey(helperKey)
 
         let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '"))
         XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20), "the first must answer on its home network's port")
@@ -722,7 +706,8 @@ final class FleetPhoneUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'awake '")).firstMatch.waitForExistence(timeout: 20),
                       "the scratch helper must answer on 127.0.0.1:4796")
-        app.buttons["Macs"].tap()
+        app.buttons["Settings"].tap()
+        app.buttons["add-computer"].tap()
         let studio = app.buttons["tailnet studio"]
         XCTAssertTrue(studio.waitForExistence(timeout: 5), "the tailnet's Macs not added yet are offered")
         XCTAssertTrue(app.buttons["tailnet Air"].exists, "an offline Mac too")
@@ -732,7 +717,9 @@ final class FleetPhoneUITests: XCTestCase {
         sleep(1)
         keep("tailnet list")
         studio.tap()
-        XCTAssertTrue(app.switches["100.64.0.11"].waitForExistence(timeout: 5), "added by its Tailscale address")
+        XCTAssertTrue(app.switches["100.64.0.11"].waitForExistence(timeout: 5), "added by its Tailscale address, back in Settings")
+        app.buttons["add-computer"].tap()
+        XCTAssertTrue(app.buttons["tailnet Air"].waitForExistence(timeout: 5))
         XCTAssertFalse(studio.exists, "and no longer offered")
         sleep(1)
         keep("tailnet added")
@@ -827,7 +814,7 @@ final class FleetPhoneUITests: XCTestCase {
                                "-tailnetFolder", "tailnet-ui-second", "-tailnetHost", "fleet-ui-test", "-tailnetPretendSignedOut", "YES",
                                "-tailnetAskAfter", "0"]
         app.launch()
-        app.buttons["Macs"].tap()
+        app.buttons["Settings"].tap()
         let add = app.buttons["tailnet-add-account"]
         XCTAssertTrue(scrolledTo(add, within: 15), "with Fleet in one account, the sheet offers another")
         keep("second account offered")
@@ -877,21 +864,23 @@ final class FleetPhoneUITests: XCTestCase {
         sleep(1)
         XCTAssertEqual(app.buttons["tailnet-sign-in"].label, "Sign In Again")
         keep("tailnet signed out")
-        app.buttons["Macs"].tap()
+        app.buttons["Settings"].tap()
         let state = app.descendants(matching: .any)["tailnet-state"]
         XCTAssertTrue(scrolledTo(state, within: 10))
         XCTAssertTrue(state.label.contains("Signed out by Tailscale") || (state.value as? String)?.contains("Signed out by Tailscale") == true
                       || app.staticTexts["Signed out by Tailscale"].exists, "the sheet says so: \(state.label)")
+        keep("tailnet signed out sheet")
+        state.tap()
         let signOut = app.buttons["tailnet-sign-out"]
         XCTAssertTrue(scrolledTo(signOut, within: 5))
-        keep("tailnet signed out sheet")
+        keep("tailnet signed out page")
         signOut.tap()
         let sure = app.buttons.matching(NSPredicate(format: "label == 'Sign Out'")).firstMatch
         XCTAssertTrue(sure.waitForExistence(timeout: 5), "Sign Out asks first")
         sure.tap()
         XCTAssertTrue(app.buttons["tailnet-sheet-sign-in"].waitForExistence(timeout: 15), "signed out: the sheet offers to sign in")
         XCTAssertFalse(signOut.exists)
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue(app.staticTexts["Can’t reach your Macs"].waitForExistence(timeout: 10), "and the card stays away today")
         XCTAssertFalse(app.descendants(matching: .any)["tailnet-ask"].exists)
     }
@@ -917,7 +906,9 @@ final class FleetPhoneUITests: XCTestCase {
         expectation(for: gone, evaluatedWith: joined)
         waitForExpectations(timeout: 20)
 
-        app.buttons["Macs"].tap()
+        app.buttons["Settings"].tap()
+        keep("tailnet settings")
+        openAccount()
         XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-name"], within: 10))
         XCTAssertTrue(scrolledTo(app.descendants(matching: .any)["tailnet-path \(names[names.count - 1])"], within: 10))
         let reached = NSPredicate(format: "label CONTAINS 'direct' OR label CONTAINS 'relay'")
@@ -1016,16 +1007,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.launch()
 
         // The scratch helper's key, in place of any kept from an earlier run.
-        app.buttons["Macs"].tap()
-        let remove = app.buttons["Remove Key"]
-        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
-        if remove.exists { remove.tap() }
-        let field = app.textFields["key"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(key)
-        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        putKey(key)
 
         // Its card: the distribution where a Mac has its battery, and what it does for the tailnet.
         let card = app.buttons["vps"]
@@ -1106,16 +1088,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.launch()
 
         // The scratch helper's key, in place of any kept from an earlier run.
-        app.buttons["Macs"].tap()
-        let remove = app.buttons["Remove Key"]
-        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
-        if remove.exists { remove.tap() }
-        let field = app.textFields["key"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(key)
-        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        putKey(key)
 
         let card = app.buttons["vps"]
         XCTAssertTrue(card.waitForExistence(timeout: 20), "the scratch helper must answer on 127.0.0.1:4796")
@@ -1175,16 +1148,7 @@ final class FleetPhoneUITests: XCTestCase {
         app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4796", "-faceIDLock", "NO"]
         app.launch()
 
-        app.buttons["Macs"].tap()
-        let remove = app.buttons["Remove Key"]
-        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
-        if remove.exists { remove.tap() }
-        let field = app.textFields["key"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(key)
-        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
-        app.navigationBars["Macs"].buttons["Done"].tap()
+        putKey(key)
 
         // Its card: Windows where a Mac has its battery, and its updates.
         let card = app.buttons["studio-pc"]
@@ -1302,20 +1266,51 @@ final class FleetPhoneUITests: XCTestCase {
         _ = app.textFields["ssh-port"].waitForExistence(timeout: 3)
     }
 
+    /// Adds a computer by its address or name, from Settings or its Add Computer page, and is back in Settings after.
     private func add(_ name: String) {
         // By its identifier: its placeholder changes once a Mac added lists the tailnet.
-        let field = app.textFields["address"]
-        // Below the Macs added, the Wi‑Fi's list and the tailnet's: the list draws it only once scrolled to.
+        let field = app.textFields["address"], page = app.buttons["add-computer"]
+        for _ in 0..<20 where !field.exists && !page.exists { usleep(250_000) }
+        if !field.exists {
+            for _ in 0..<6 where !page.isHittable { app.swipeUp() }
+            page.tap()
+        }
+        // Below the Wi‑Fi's list and the tailnet's: the list draws it only once scrolled to.
         for _ in 0..<6 where !field.waitForExistence(timeout: 1) { app.swipeUp() }
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(name)
         app.buttons["Add"].tap()
-        // Its row is at the top, which the list draws only once scrolled back to. Until the row is drawn the list is
-        // not at its top, so a swipe down scrolls it and does not close the sheet.
+        // Back in Settings, its row at the top, which the list draws only once scrolled back to. Until the row is drawn
+        // the list is not at its top, so a swipe down scrolls it and does not close the sheet.
         let added = app.switches[name]
         for _ in 0..<6 where !added.waitForExistence(timeout: 1) { app.swipeDown() }
         XCTAssertTrue(added.exists, "\(name) must be added")
+    }
+
+    /// Puts `key` in Settings in place of any kept from an earlier run, then closes Settings.
+    private func putKey(_ key: String) {
+        app.buttons["Settings"].tap()
+        let field = app.textFields["key"], added = app.buttons["fleet-key"]
+        for _ in 0..<4 where !added.exists && !field.exists { app.swipeUp() }
+        if added.exists {
+            added.tap()
+            let remove = app.buttons["Remove Key"]
+            XCTAssertTrue(remove.waitForExistence(timeout: 5))
+            remove.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(key)
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Settings"].buttons["Done"].tap()
+    }
+
+    /// Opens the page of the account Fleet signed in to first, from Settings.
+    private func openAccount() {
+        let row = app.descendants(matching: .any)["tailnet-state"]
+        XCTAssertTrue(scrolledTo(row, within: 10), "Settings must list Fleet's Tailscale account")
+        row.tap()
     }
 
     private func keep(_ name: String, screen: Bool = false) {

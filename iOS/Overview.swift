@@ -6,6 +6,7 @@ struct Overview: View {
     @Environment(Store.self) private var store
     private var tailnet: Tailnet { .shared }
     @State private var editing = false
+    @State private var adding = false           // Settings opens at Add Computer
     @State private var picked: Nearby?          // the computer on this Wi‑Fi being paired with, from the first screen
     @State private var refreshed = 0
     @Namespace private var cards
@@ -15,7 +16,7 @@ struct Overview: View {
             Group {
                 if store.saved.isEmpty {
                     // The computers on this Wi‑Fi to pair with; one on the tailnet is added in the sheet.
-                    FirstRun(picked: $picked) { editing = true }
+                    FirstRun(picked: $picked) { adding = true; editing = true }
                 } else {
                     content
                 }
@@ -26,7 +27,7 @@ struct Overview: View {
             .toolbar {
                 if !store.saved.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Macs", systemImage: "list.bullet") { editing = true }
+                        Button("Settings", systemImage: "gearshape") { adding = false; editing = true }
                     }
                 }
             }
@@ -35,10 +36,10 @@ struct Overview: View {
                 Group { if name == PiPage.id { PiPage() } else { MacPage(name: name) } }
                     .navigationTransition(.zoom(sourceID: name, in: cards))
             }
-            .sheet(isPresented: $editing) { MacsEditor() }
+            .sheet(isPresented: $editing) { SettingsSheet(adding: adding) }
         }
         // Here, not on the first screen, so the pairing stays to say the computer is added as the cards take its place;
-        // and on the stack, apart from the Macs sheet on the view inside it.
+        // and on the stack, apart from the Settings sheet on the view inside it.
         .pairingNearby($picked, looking: false)
     }
 

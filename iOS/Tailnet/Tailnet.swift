@@ -13,8 +13,8 @@
 // Until the first sign-in, and while Tailscale has signed Fleet out, everything goes the phone's own way, as before.
 //
 // The sign-in (design A, picked 2026-12-28): a card on the overview while nothing answers and Fleet is not signed in,
-// or a row in the Macs sheet, opens Tailscale's own page in iOS's sign-in sheet, which closes by itself once Fleet is
-// on the tailnet. A green line on the overview says so for a few seconds; the Macs sheet then says how Fleet shows up
+// or a row in Settings, opens Tailscale's own page in iOS's sign-in sheet, which closes by itself once Fleet is
+// on the tailnet. A green line on the overview says so for a few seconds; Settings then says how Fleet shows up
 // in Tailscale and how each Mac is reached, and signs it out.
 
 import AuthenticationServices
@@ -148,7 +148,7 @@ final class Tailnet {
         }
     }
 
-    /// Opened from the overview's card or the Macs sheet: starts the connection if it is off, then shows Tailscale's own
+    /// Opened from the overview's card or Settings: starts the connection if it is off, then shows Tailscale's own
     /// page in iOS's sign-in sheet, which closes by itself once Fleet is on the tailnet. A first sign-in given up on
     /// leaves nothing behind.
     func signIn() async {
