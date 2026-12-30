@@ -5,6 +5,12 @@
 
 import SwiftUI
 
+/// Where Settings opens: at its top, or at Add Computer (the first screen's Add by Tailscale Address).
+enum SettingsOpen: Identifiable {
+    case top, add
+    var id: Self { self }
+}
+
 struct SettingsSheet: View {
     /// A page a level down.
     enum Page: Hashable {
