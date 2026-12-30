@@ -408,9 +408,13 @@ final class Store {
     }
 
     /// The key the helpers' commands need, copied once from Fleet on a Mac. It is kept in this iPhone's Keychain
-    /// alone: in no backup, on no other device.
+    /// alone: in no backup, on no other device. A new one asks every computer again: the home network's way to one
+    /// added by Tailscale, and a Linux or Windows helper over Tailscale, answer only with it.
     var key: String? = Store.keychain(nil) {
-        didSet { _ = Store.keychain(.some(key)) }
+        didSet {
+            _ = Store.keychain(.some(key))
+            if key != oldValue, key != nil { Task { await refresh() } }
+        }
     }
 
     /// Whether this iPhone may send a Mac the commands that need the key: its helper takes them (0.3.4 on) and
