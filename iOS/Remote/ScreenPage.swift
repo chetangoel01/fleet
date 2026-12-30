@@ -22,7 +22,7 @@ struct ScreenPage: View {
     init(mac: String, name: String) {
         self.mac = mac
         self.name = name
-        _session = State(initialValue: VNCSession(configuration: ScreenQuality.chosen(for: mac).configuration(for: mac)))
+        _session = State(initialValue: VNCSession(configuration: ScreenQuality.chosen(for: Dial.host(mac)).configuration(for: Dial.host(mac))))
     }
 
     var body: some View {
@@ -32,8 +32,8 @@ struct ScreenPage: View {
                 RemoteDesktopView(session: session, keyboardCapture: keyboard, isFullScreen: true,
                                   initialPointerMode: ScreenPointer.current,
                                   hudMenuExtras: VNCHUDMenuExtras(display: {
-                    Picker("Quality", selection: Binding(get: { ScreenQuality.chosen(for: mac) }, set: { change($0) })) {
-                        ForEach(ScreenQuality.offered(for: mac)) { Text($0.title).tag($0) }
+                    Picker("Quality", selection: Binding(get: { ScreenQuality.chosen(for: Dial.host(mac)) }, set: { change($0) })) {
+                        ForEach(ScreenQuality.offered(for: Dial.host(mac))) { Text($0.title).tag($0) }
                     }
                 }))
                 .desktopControls(controls)
@@ -91,7 +91,7 @@ struct ScreenPage: View {
         // A Mac set up with its helper has no password saved: Terminal and Files need none. Screen Sharing does.
         guard !login.password.isEmpty else { return needsPassword = true }
         do {
-            try await session.connect(credentials: VNCCredentials(host: mac, port: UInt16(clamping: login.screenPort),
+            try await session.connect(credentials: VNCCredentials(host: Dial.host(mac), port: UInt16(clamping: login.screenPort),
                                                                   password: login.password, username: login.user))
         } catch {
             failure = RemoteError.from(error, host: name, port: login.screenPort).errorDescription
@@ -101,8 +101,8 @@ struct ScreenPage: View {
     /// A new quality takes a new connection, which the session makes in place.
     private func change(_ quality: ScreenQuality) {
         ScreenQuality.current = quality
-        if !session.reconnect(with: quality.configuration(for: mac)) {
-            session = VNCSession(configuration: quality.configuration(for: mac))
+        if !session.reconnect(with: quality.configuration(for: Dial.host(mac))) {
+            session = VNCSession(configuration: quality.configuration(for: Dial.host(mac)))
             connected = false
             connect()
         }

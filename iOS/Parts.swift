@@ -67,9 +67,9 @@ struct Picture: View {
     var off = false
     @State private var loaded: UIImage?
     @State private var attempt = 0
-    /// The pictures loaded since the app opened, so a Mac that stops answering keeps its own.
-    private static var kept: [URL: UIImage] = [:]
-    private var image: UIImage? { loaded ?? mac.picture.flatMap { Self.kept[$0] } }
+    /// The pictures loaded since the app opened, by Mac, so a Mac that stops answering, or answers another way, keeps its own.
+    private static var kept: [String: UIImage] = [:]
+    private var image: UIImage? { loaded ?? Self.kept[mac.id] }
 
     var body: some View {
         // Asked through helperSession, as the Mac's status is, so it comes across Fleet's own Tailscale too. A Linux machine
@@ -83,12 +83,12 @@ struct Picture: View {
                 Image(systemName: symbol(mac.model)).font(.system(size: width * 0.44, weight: .light)).foregroundStyle(.tertiary)
             }
         }
-        .task(id: "\(mac.picture?.absoluteString ?? "")#\(attempt)") {
+        .task(id: "\(mac.id)#\(attempt)") {
             guard mac.isMac, image == nil, let url = mac.picture,
                   let (data, response) = try? await helperSession(for: url).data(for: URLRequest(url: url, timeoutInterval: 6)),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             loaded = UIImage(data: data)
-            if let loaded { Self.kept[url] = loaded }
+            if let loaded { Self.kept[mac.id] = loaded }
         }
         // A picture that did not load is asked for again when its Mac next answers.
         .onChange(of: mac.status?.time) { if image == nil { attempt += 1 } }

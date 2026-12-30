@@ -53,6 +53,12 @@ struct MacsEditor: View {
                     ForEach(tailnet.devices, id: \.address) { device in
                         TailnetRow(device: device) { add(device) }
                     }
+                    // The second account's, which no helper here lists: a computer already added by another way gets
+                    // this one too, as one card with two ways in.
+                    let elsewhere = inSecondAccount
+                    ForEach(elsewhere, id: \.address) { device in
+                        TailnetRow(device: device, account: Tailnet.second.account) { add(device, second: true) }
+                    }
                     HStack {
                         TextField(tailnet.devices.isEmpty ? "Tailscale address or name" : "Or type an address or name", text: $name)
                             .textInputAutocapitalization(.never)
@@ -75,6 +81,7 @@ struct MacsEditor: View {
                     }
                 }
                 TailnetSection()
+                SecondAccountSection()
                 RemoteLockSection()
                 Section {
                     if store.key == nil {
@@ -148,11 +155,32 @@ struct MacsEditor: View {
         return (left.sorted { order($0) < order($1) }, from)
     }
 
-    private func add(_ device: Status.TailnetDevice) {
+    private func add(_ device: Status.TailnetDevice, second: Bool = false) {
+        // In the second account, one already added by its name in the first: one more way to it.
+        if second, let index = store.saved.firstIndex(where: { saved in
+            [saved.title, saved.name].compactMap { $0?.lowercased() }.contains(device.name.lowercased())
+                || saved.title.map { device.dns?.lowercased().hasPrefix($0.lowercased() + ".") == true } == true
+        }) {
+            store.saved[index].typed = (store.saved[index].typed ?? []) + [device.address]
+            Task { await store.refresh(named: store.saved[index].name) }
+            return
+        }
         // A Linux machine or Windows PC is one from the start: its card has the right picture, and its page offers the helper.
         let system: String? = switch device.os { case "linux": "linux"; case "windows": "windows"; default: nil }
         withAnimation { store.saved.append(Saved(name: device.address, title: device.name, system: system)) }
         Task { await store.refresh() }
+    }
+
+    /// The computers in Fleet's second Tailscale account (Macs, Linux machines and Windows PCs) not reached by any way yet,
+    /// as that account's tailnet lists them. Told apart by address alone: the same name can be on both.
+    private var inSecondAccount: [Status.TailnetDevice] {
+        guard Tailnet.second.isRunning else { return [] }
+        let known = Set(store.saved.flatMap { saved in [saved.name.lowercased()] + saved.ways.map { $0.host.lowercased() } })
+        let order = { (device: Status.TailnetDevice) in (device.os == "macOS" ? 0 : 1, device.online ? 0 : 1, device.name.lowercased()) }
+        return Tailnet.second.peers
+            .filter { ["macOS", "linux", "windows"].contains($0.os) && !known.contains($0.address) }
+            .map { Status.TailnetDevice(name: $0.host.isEmpty ? $0.address : $0.host, address: $0.address, os: $0.os, online: $0.online, dns: $0.dnsName) }
+            .sorted { order($0) < order($1) }
     }
 
     private func add(_ entered: String) {
@@ -165,6 +193,7 @@ struct MacsEditor: View {
 /// A machine on the tailnet that is not added yet: what it is, its name, whether it is online, and a tap to add it.
 private struct TailnetRow: View {
     var device: Status.TailnetDevice
+    var account: String? = nil      // the second account's name, for one of its computers
     var add: () -> Void
 
     var body: some View {
@@ -176,7 +205,7 @@ private struct TailnetRow: View {
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(device.name).foregroundStyle(.primary)
-                    Text("\(device.kind) · \(device.online ? "online" : "offline")")
+                    Text(["\(device.kind) · \(device.online ? "online" : "offline")", account].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -283,6 +312,70 @@ private struct TailnetSection: View {
         case .running: "Fleet connects only while it’s open. The Tailscale app on this iPhone can stay off."
         case .signedOut: "Tailscale ends a device’s sign-in after 180 days, unless key expiry is off for it on Tailscale’s admin page. Until then Fleet goes through the Tailscale app on this iPhone."
         default: "Fleet can join your Tailscale as a device of its own, so your Macs answer even when the Tailscale app on this iPhone is off. It connects only while Fleet is open."
+        }
+    }
+}
+
+/// A second Tailscale account for Fleet, once it is signed in to a first: Add Another Account…, which signs in on Tailscale's page
+/// without the sign-in Safari keeps; then how Fleet shows up there, and Sign Out. Fleet is a device of its own in each.
+private struct SecondAccountSection: View {
+    @State private var confirming = false
+    private var tailnet: Tailnet { .second }
+
+    var body: some View {
+        if tailnet.isOn || Tailnet.shared.isOn {
+            Section {
+                switch tailnet.state {
+                case .off, .failed:
+                    Button { Task { await tailnet.signIn() } } label: {
+                        HStack {
+                            Label("Add Another Account\u{2026}", systemImage: "plus")
+                            Spacer()
+                            if tailnet.signing { ProgressView() }
+                        }
+                    }
+                    .disabled(tailnet.signing)
+                    .accessibilityIdentifier("tailnet-add-account")
+                    if case .failed(let reason) = tailnet.state {
+                        Text(reason).font(.footnote).foregroundStyle(.red)
+                    }
+                case .starting:
+                    LabeledContent("Fleet\u{2019}s connection", value: "Connecting\u{2026}").accessibilityIdentifier("tailnet-state-2")
+                case .signingIn:
+                    LabeledContent("Fleet\u{2019}s connection", value: "Signing in\u{2026}").accessibilityIdentifier("tailnet-state-2")
+                case .signedOut:
+                    LabeledContent("Fleet\u{2019}s connection") { Text("Signed out by Tailscale").foregroundStyle(.orange) }
+                        .accessibilityIdentifier("tailnet-state-2")
+                    Button { Task { await tailnet.signIn() } } label: {
+                        HStack {
+                            Text("Sign In Again")
+                            Spacer()
+                            if tailnet.signing { ProgressView() }
+                        }
+                    }
+                    .disabled(tailnet.signing)
+                case .running(let name, let net):
+                    LabeledContent("Fleet\u{2019}s connection") { Text("On").fontWeight(.semibold).foregroundStyle(.green) }
+                        .accessibilityIdentifier("tailnet-state-2")
+                    LabeledContent("Shows up in Tailscale as", value: name)
+                    if !net.isEmpty { LabeledContent("Tailnet", value: net) }
+                    let computers = tailnet.peers.filter { ["macOS", "linux", "windows"].contains($0.os) }
+                    LabeledContent("Computers", value: "\(computers.filter(\.online).count) of \(computers.count) online")
+                }
+                if tailnet.isOn {
+                    Button("Sign Out of This Account", role: .destructive) { confirming = true }
+                        .accessibilityIdentifier("tailnet-sign-out-2")
+                        .confirmationDialog("Sign Fleet out of this account?", isPresented: $confirming, titleVisibility: .visible) {
+                            Button("Sign Out", role: .destructive) { Task { await tailnet.signOut() } }
+                        } message: {
+                            Text("Fleet leaves this tailnet and forgets its keys there. Your first account stays on.")
+                        }
+                }
+            } header: {
+                Text("Second Tailscale account")
+            } footer: {
+                Text("Fleet is a device of its own in each account, both at once, while Fleet is open. The Tailscale app on this iPhone can be on either one, or off.")
+            }
         }
     }
 }

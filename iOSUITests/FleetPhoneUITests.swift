@@ -599,6 +599,111 @@ final class FleetPhoneUITests: XCTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Done must close the screen")
     }
 
+    /// A computer with a second way to it, against the same scratch helper: added by a name nothing answers at (the
+    /// helpers' port here is one nothing listens on), with the home address and certificate its answers over Tailscale
+    /// teach Fleet. It answers the home way, once the key is there, as that way takes the key and checks the certificate
+    /// first; its page says so, and the sheet behind that line lists both ways and takes one more. A second computer, whose
+    /// certificate is not the helper's, gets no answer that way. Then, with both ways answering, the home network's answer is
+    /// the one taken; and one added by Tailscale alone learns its home address from its first answer.
+    func testBackupAddress() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["FLEET_REMOTE"] != nil, let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
+        continueAfterFailure = false
+        // FLEET_HELPER_PORT and FLEET_LAN_PORT where the scratch helper is on other ports than remote-test-servers.sh's.
+        let port = environment["FLEET_HELPER_PORT"] ?? "4796", lanPort = environment["FLEET_LAN_PORT"] ?? "4798"
+        let answer = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/status")!)) as? [String: Any]
+        let fingerprint = try XCTUnwrap((answer?["lan"] as? [String: Any])?["fingerprint"] as? String, "the scratch helper must answer on the home network's port")
+        let home: [String: Any] = ["name": "localhost", "alwaysOn": false, "home": "127.0.0.1:\(lanPort)", "cert": fingerprint]
+        func launch(_ macs: [[String: Any]], helperPort: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: macs)
+            app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", helperPort, "-faceIDLock", "NO"]
+            app.launch()
+        }
+        try launch([home, ["name": "127.0.0.1", "alwaysOn": false, "home": "localhost:\(lanPort)", "cert": String(repeating: "0", count: fingerprint.count)]],
+                   helperPort: "4797")
+
+        app.buttons["Macs"].tap()
+        let remove = app.buttons["Remove Key"]
+        for _ in 0..<4 where !remove.exists && !app.textFields["key"].exists { app.swipeUp() }
+        if remove.exists { remove.tap() }
+        let field = app.textFields["key"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(helperKey)
+        XCTAssertTrue(app.buttons["Remove Key"].waitForExistence(timeout: 5), "the key must be taken")
+        app.navigationBars["Macs"].buttons["Done"].tap()
+
+        let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '"))
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20), "the first must answer on its home network's port")
+        let name = String(power.firstMatch.identifier.dropFirst("power ".count))
+        sleep(5)        // the second's ask, which must come to nothing
+        XCTAssertEqual(power.count, 1, "a certificate that is not the helper's must get no answer")
+        keep("backup address")
+
+        // Its page says how it was reached; the line opens every way to it.
+        app.buttons[name].tap()
+        let line = app.buttons["ways-in"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("At home, over Wi\u{2011}Fi"), "reached on its home network: \(line.label)")
+        keep("ways line")
+        line.tap()
+        XCTAssertTrue(app.navigationBars["Ways in to \(name)"].waitForExistence(timeout: 5))
+        let homeRow = app.descendants(matching: .any)["way 127.0.0.1"], tailnetRow = app.descendants(matching: .any)["way localhost"]
+        XCTAssertTrue(homeRow.waitForExistence(timeout: 5) && tailnetRow.exists, "both ways listed")
+        XCTAssertEqual(homeRow.value as? String, "in use")
+        XCTAssertTrue(wait { homeRow.label.contains(" ms") }, "the home way answers, with how long it took: \(homeRow.label)")
+        XCTAssertTrue(wait { tailnetRow.label.contains("no answer") }, "the other does not: \(tailnetRow.label)")
+        keep("ways in")
+
+        // One more, typed in: a home address, checked against the same certificate.
+        app.buttons["add-address"].tap()
+        let typed = app.alerts.textFields.firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5))
+        typed.typeText("10.0.0.99")
+        app.alerts.buttons["Add"].tap()
+        let added = app.descendants(matching: .any)["way 10.0.0.99"]
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "the address typed is a way")
+        sleep(1)
+        keep("ways in, added")
+        added.swipeLeft()
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(wait { !added.exists }, "a swipe takes it away")
+        app.navigationBars["Ways in to \(name)"].buttons["Done"].tap()
+
+        // Both ways answering: the home network's is the one taken.
+        app.terminate()
+        try launch([home], helperPort: port)
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20))
+        app.buttons[name].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("At home"), "the home network's answer is taken first: \(line.label)")
+        line.tap()
+        XCTAssertTrue(wait { homeRow.label.contains(" ms") && tailnetRow.label.contains(" ms") }, "both answer: \(homeRow.label) / \(tailnetRow.label)")
+        XCTAssertEqual(homeRow.value as? String, "in use")
+        keep("ways in, both answer")
+        app.navigationBars["Ways in to \(name)"].buttons["Done"].tap()
+
+        // Added by Tailscale alone: its first answer gives its home address and certificate, which are then a way.
+        app.terminate()
+        try launch([["name": "localhost", "alwaysOn": false]], helperPort: port)
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20))
+        app.buttons[name].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("Over Tailscale"), "reached by the name it was added by: \(line.label)")
+        line.tap()
+        let learned = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'way ' AND label BEGINSWITH 'Home'")).firstMatch
+        XCTAssertTrue(learned.waitForExistence(timeout: 5), "the home way, learned from its answer")
+    }
+
+    /// Waits up to 10 seconds for `test` to hold.
+    private func wait(_ test: () -> Bool) -> Bool {
+        for _ in 0..<20 {
+            if test() { return true }
+            usleep(500_000)
+        }
+        return test()
+    }
+
     /// Adding a Mac from the tailnet's list, against the same scratch helper, whose Tailscale is a stand-in listing a
     /// made-up tailnet: studio (a Mac, online), Air (a Mac, offline), raspberrypi (Linux) and an iPhone, which is left out.
     func testTailnetList() throws {
@@ -698,6 +803,58 @@ final class FleetPhoneUITests: XCTestCase {
         waitForExpectations(timeout: 30)
         XCTAssertTrue(app.staticTexts["Reach your Macs from anywhere"].exists, "the card as it was")
         keep("tailnet ask after cancel")
+    }
+
+    /// A second account, as far as Tailscale's own page: with Fleet in one (here one Tailscale has signed out, which needs
+    /// no account), the Macs sheet offers Add Another Account…, which starts a second connection beside the first and opens
+    /// Tailscale's page in iOS's sign-in sheet, without Safari's sign-in (so iOS does not ask first). Closed without signing
+    /// in, it leaves nothing behind and the first as it was. Needs the internet, so it runs with
+    /// TEST_RUNNER_FLEET_TAILNET_SIGNIN=1. Nothing answers on its helpers' port (4797), so the store's scratch helper does
+    /// not matter.
+    func testTailnetSecondAccount() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4797", "-faceIDLock", "NO",
+                               "-tailnetFolder", "tailnet-ui-second", "-tailnetHost", "fleet-ui-test", "-tailnetPretendSignedOut", "YES",
+                               "-tailnetAskAfter", "0"]
+        app.launch()
+        app.buttons["Macs"].tap()
+        let add = app.buttons["tailnet-add-account"]
+        XCTAssertTrue(scrolledTo(add, within: 15), "with Fleet in one account, the sheet offers another")
+        keep("second account offered")
+        add.tap()
+        // Tailscale's page, in iOS's sign-in sheet, with no question first: the session keeps nothing of Safari's.
+        let page = NSPredicate(format: "label CONTAINS[c] 'tailscale'")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var shown = false, asked = false
+        for _ in 0..<60 {
+            if app.webViews.descendants(matching: .any).matching(page).firstMatch.exists
+                || safari.webViews.descendants(matching: .any).matching(page).firstMatch.exists { shown = true; break }
+            let question = NSPredicate(format: "label CONTAINS 'tailscale.com'")
+            for prompt in [app.alerts.matching(question).firstMatch, springboard.alerts.matching(question).firstMatch] where prompt.exists {
+                asked = true
+                prompt.buttons["Continue"].tap()
+            }
+            usleep(500_000)
+        }
+        XCTAssertTrue(shown, "Tailscale's sign-in page opens in the sheet")
+        XCTAssertFalse(asked, "no question about Safari's sign-ins")
+        sleep(2)
+        keep("second account page", screen: true)
+        let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : safari.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        let ready = NSPredicate(format: "exists == true AND enabled == true")
+        expectation(for: ready, evaluatedWith: add)
+        waitForExpectations(timeout: 30)
+        let state = app.descendants(matching: .any)["tailnet-state"]
+        XCTAssertTrue(scrolledTo(state, within: 5))
+        XCTAssertTrue(state.label.contains("Signed out by Tailscale") || app.staticTexts["Signed out by Tailscale"].exists,
+                      "the first account as it was: \(state.label)")
+        XCTAssertFalse(app.descendants(matching: .any)["tailnet-state-2"].exists, "nothing left of the second")
+        keep("second account given up")
     }
 
     /// Once Tailscale has signed Fleet out (its key expired, or the device was removed), here a device of the test's own

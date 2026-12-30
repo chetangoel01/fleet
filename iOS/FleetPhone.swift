@@ -20,7 +20,8 @@ struct FleetPhone: App {
     init() {
         // The helpers' and the Pi's http go across Fleet's own Tailscale once it is signed in (iOS/Tailnet).
         routedSession = { @Sendable url in await Tailnet.session(for: url) }
-        Tailnet.shared.start("launch")
+        pinnedRoute = { @Sendable url, pin in await Tailnet.pinnedSession(for: url, pin: pin) }
+        for account in Tailnet.accounts { account.start("launch") }
     }
 
     var body: some Scene {
@@ -38,7 +39,7 @@ struct FleetPhone: App {
                 .task(id: phase) {
                     notifications.store = store
                     if phase == .active {
-                        await Tailnet.shared.resume()
+                        for account in Tailnet.accounts { await account.resume() }
                         await store.refresh(unlessWithin: 5)
                         await store.alerts()
                         await store.follow()
@@ -93,28 +94,124 @@ struct Saved: Codable, Hashable, Identifiable {
     var lan: String?
     /// For one of the sample computers (`Samples`): the name it answers with. Its answers come from the app itself.
     var sample: String?
+    /// The other ways to it, from its own answers (`learn`): where its helper answers on its home network, "192.168.1.20:4792",
+    /// with its certificate's fingerprint, which that way checks; and its Tailscale address. A computer paired over the home
+    /// network has its home address in `lan` and its certificate in `pin` already, so for it only `tailscale` is new.
+    var home: String?
+    var cert: String?
+    var tailscale: String?
+    /// Addresses typed in for it (Add Address…), beyond the one it was added by.
+    var typed: [String]?
+    /// The way it last answered (its `Way.url`), which its commands, pictures, Terminal, Files and Screen then go.
+    var via: String?
     var id: String { name }
     /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
-    var lanHost: String? { lan.map { String($0.prefix { $0 != ":" }) } }
+    var lanHost: String? { lan.map(Self.host) }
 
-    /// Asked where Tailscale forwards port 4791 to the helper, which answers only to its own name (bare or under
-    /// ts.net) or its Tailscale address. An iPhone whose DNS does not go through Tailscale finds no Mac by name,
-    /// so there the address (100.x, as the Tailscale app shows it) is the one that works. Shown by its name.
+    /// Asked the way it last answered (`ways`). Shown by its name.
     var machine: Machine {
-        let shown = title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." }))
         if let sample {
             return Machine(name: sample, url: URL(string: "\(Samples.scheme)://\(sample)/status")!, sleeps: !alwaysOn, server: alwaysOn,
                            key: Samples.key)
         }
-        if let pin, let lan, let url = URL(string: "https://\(lan)/status") {
-            return Machine(name: shown, url: url, sleeps: !alwaysOn, server: alwaysOn, key: PairedKeys.key(for: pin))
-        }
-        return Machine(name: shown, url: URL(string: "http://\(name):\(Self.helperPort)/status")!, sleeps: !alwaysOn, server: alwaysOn, system: system)
+        return machine(way)
     }
+
+    /// The name it is shown by: the one it gave in its last answer, else the first label of the name it was added by.
+    var shown: String { title ?? (Self.isAddress(name) ? name : String(name.prefix { $0 != "." })) }
+
+    /// Asked `way`: a computer paired over the home network with the key made for it, wherever it is asked.
+    func machine(_ way: Way) -> Machine {
+        Machine(name: shown, url: way.url, sleeps: !alwaysOn, server: alwaysOn, system: system, key: pin.flatMap(PairedKeys.key))
+    }
+
+    /// One way to a computer's helper: the address, and how the helper answers there.
+    struct Way: Hashable {
+        var host: String
+        var url: URL
+        /// Over its home network: quicker, and up while Tailscale is off on either side, so taken first when both answer.
+        var home: Bool
+        /// Its home network's port, which checks the helper's certificate and answers nothing without a key. For a computer
+        /// added by Tailscale, this iPhone's key for the helpers' commands, which is why it needs one to go this way.
+        var needsKey: Bool
+    }
+
+    /// Every way to ask it, its home network's first. A computer added by Tailscale is asked where Tailscale forwards port
+    /// 4791 to its helper, which answers only to its own name (bare or under ts.net) or its Tailscale address: an iPhone
+    /// whose DNS does not go through Tailscale finds no Mac by name, so there the address (100.x) is the one that works.
+    /// Once it has answered with its home address and certificate, it is asked there too, on the home network's port
+    /// (4792), which takes the key over a connection that checks that certificate. A computer paired over the home network
+    /// is asked on that port at every address, with the key made for it.
+    var ways: [Way] {
+        var ways: [Way] = []
+        func add(_ host: String, port: Int, secure: Bool, home: Bool) {
+            let host = Self.host(host)
+            guard !host.isEmpty, let url = URL(string: "\(secure ? "https" : "http")://\(Self.bracketed(host)):\(port)/status"),
+                  !ways.contains(where: { $0.url == url }) else { return }
+            ways.append(Way(host: host, url: url, home: home, needsKey: secure && pin == nil))
+        }
+        let homePort = (lan ?? home).flatMap(Self.port) ?? Self.lanPort
+        if pin != nil {
+            if let lan { add(lan, port: homePort, secure: true, home: true) }
+            for host in [tailscale].compactMap({ $0 }) + (typed ?? []) { add(host, port: homePort, secure: true, home: isHomeAddress(Self.host(host))) }
+        } else {
+            if cert != nil, let home { add(home, port: homePort, secure: true, home: true) }
+            add(name, port: Self.helperPort, secure: false, home: false)
+            if let tailscale { add(tailscale, port: Self.helperPort, secure: false, home: false) }
+            for host in typed ?? [] {
+                let home = isHomeAddress(Self.host(host))
+                if !home || cert != nil { add(host, port: home ? homePort : Self.helperPort, secure: home, home: home) }
+            }
+        }
+        if ways.isEmpty, let url = URL(string: "http://\(name):\(Self.helperPort)/status") {
+            ways.append(Way(host: name, url: url, home: false, needsKey: false))
+        }
+        return ways
+    }
+
+    /// The way it last answered, else its first.
+    var way: Way { ways.first { $0.url.absoluteString == via } ?? ways[0] }
+
+    /// Where Terminal, Files and Screen reach it now: the address it last answered at. Its login and SSH identity stay kept
+    /// by `remoteAddress`, so a change of way keeps both.
+    var reachedHost: String { way.host }
+    /// The address its login and SSH identity are kept by: its helper's home address for one paired over the home
+    /// network, else the address it was added by.
+    var remoteAddress: String { lanHost ?? name }
+
+    /// Takes what an answer, which came `over` that way, says of the other ways to it: its home address and certificate
+    /// where it answers on its home network, and its Tailscale address. An address on the open internet (a server's) is no
+    /// home network's, and a home address that has just answered stays, though the helper names another (a Mac on both
+    /// Wi‑Fi and Ethernet). Says whether anything changed.
+    mutating func learn(_ status: Status, over way: Way?) -> Bool {
+        let before = self
+        if let tailnet = status.network?.tailscale, isTailscaleAddress(tailnet), tailnet != name { tailscale = tailnet }
+        if pin == nil, let lan = status.lan {
+            cert = lan.fingerprint
+            if way?.home != true, let address = status.network?.address, isHomeAddress(address) { home = "\(address):\(lan.port)" }
+        }
+        return self != before
+    }
+
+    /// The port the helpers answer on over the home network, as pairing found it.
+    static let lanPort = 4792
 
     /// The port the helpers are asked on: 4791, where Tailscale forwards. A UI test with a scratch helper on the Mac's
     /// loopback passes another as `-helperPort` (see iOSUITests/remote-test-servers.sh).
     static let helperPort = UserDefaults.standard.integer(forKey: "helperPort") > 0 ? UserDefaults.standard.integer(forKey: "helperPort") : 4791
+
+    /// "192.168.1.20" from "192.168.1.20:4792", or an IPv6 address from "[fe80::1]:4792"; a bare address or name as it is.
+    static func host(_ address: String) -> String {
+        if address.hasPrefix("["), let end = address.firstIndex(of: "]") { return String(address[address.index(after: address.startIndex)..<end]) }
+        return address.filter({ $0 == ":" }).count == 1 ? String(address.prefix { $0 != ":" }) : address
+    }
+
+    static func port(_ address: String) -> Int? {
+        guard let colon = address.lastIndex(of: ":"), address.filter({ $0 == ":" }).count == 1 || address.hasPrefix("[") else { return nil }
+        return Int(address[address.index(after: colon)...])
+    }
+
+    static func bracketed(_ host: String) -> String { host.contains(":") ? "[\(host)]" : host }
 
     static func isAddress(_ name: String) -> Bool { name.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) != nil }
 
@@ -223,9 +320,19 @@ final class Store {
         Self.pinAddresses(saved)
     }
 
-    /// Tells the helpers' sessions which addresses are paired computers, and the certificate each must show.
+    /// Tells the helpers' sessions which addresses answer on a helper's home network port, and the certificate each must
+    /// show: every way to a computer paired over the home network, and the home way to one added by Tailscale. Tells
+    /// Terminal, Files and Screen where each computer is reached now (`Dial`).
     private static func pinAddresses(_ saved: [Saved]) {
-        Pins.shared.set(Dictionary(saved.compactMap { mac in mac.pin.flatMap { pin in mac.lan.map { ($0, pin) } } }) { first, _ in first })
+        var pins: [String: String] = [:]
+        for mac in saved where mac.sample == nil {
+            guard let pin = mac.pin ?? mac.cert else { continue }
+            for way in mac.ways where way.url.scheme == "https" {
+                if let port = way.url.port { pins["\(way.host):\(port)"] = pins["\(way.host):\(port)"] ?? pin }
+            }
+        }
+        Pins.shared.set(pins)
+        Dial.set(Dictionary(saved.filter { $0.sample == nil }.map { ($0.remoteAddress, $0.reachedHost) }) { first, _ in first })
     }
 
     /// Whether the list is the sample computers, to look around Fleet with.
@@ -283,9 +390,13 @@ final class Store {
     }
 
     /// The key the helpers' commands need, copied once from Fleet on a Mac. It is kept in this iPhone's Keychain
-    /// alone: in no backup, on no other device.
+    /// alone: in no backup, on no other device. A new one asks every computer again: the home network's way to one
+    /// added by Tailscale, and a Linux or Windows helper over Tailscale, answer only with it.
     var key: String? = Store.keychain(nil) {
-        didSet { _ = Store.keychain(.some(key)) }
+        didSet {
+            _ = Store.keychain(.some(key))
+            if key != oldValue, key != nil { Task { await refresh() } }
+        }
     }
 
     /// Whether this iPhone may send a Mac the commands that need the key: its helper takes them (0.3.4 on) and
@@ -452,13 +563,13 @@ final class Store {
         guard Date().timeIntervalSince(askedAt) >= seconds else { return }
         if named == nil { askedAt = Date() }
         let asks = saved.filter { named == nil || $0.name == named }.map { mac in
-            let name = mac.name, machine = mac.machine
+            let name = mac.name
             asked[name, default: 0] += 1
             let ask = asked[name]
             pending.insert(name)
             return Task {
                 let sent = Date()
-                let answer = await fetch(machine, key: key)
+                let (answer, way) = await self.ask(mac)
                 guard asked[name] == ask else { return }      // asked again since: that answer is the one to show
                 answers[name] = answer
                 pending.remove(name)
@@ -466,11 +577,16 @@ final class Store {
                     answeredAt = Date()
                     heard[name] = Heard(status: status, at: Date())
                     if let index = saved.firstIndex(where: { $0.name == name }) {
-                        saved[index].title = status.host
-                        saved[index].seen = status.time ?? Date()
-                        saved[index].model = status.hardware?.model
-                        saved[index].system = status.system
-                        if let subnet = status.network?.subnet { saved[index].subnet = subnet }
+                        // One change for all of it: each change to the list saves it and tells the Pi.
+                        var updated = saved[index]
+                        updated.title = status.host
+                        updated.seen = status.time ?? Date()
+                        updated.model = status.hardware?.model
+                        updated.system = status.system
+                        if let subnet = status.network?.subnet { updated.subnet = subnet }
+                        _ = updated.learn(status, over: way)
+                        if let way { updated.via = way.url.absoluteString }
+                        saved[index] = updated
                     }
                 } else if case .watcher = answer, let index = saved.firstIndex(where: { $0.name == name }) {
                     saved[index].watcher = true
@@ -486,10 +602,22 @@ final class Store {
         await Task { _ = await watching() }.value
     }
 
+    /// Asks a computer at every way it has at once (`Saved.ways`, `fetchFirst`), and says what came back and which way. A
+    /// home way to a computer added by Tailscale needs the key for the helpers' commands, and is left out without it.
+    func ask(_ mac: Saved) async -> (Fetched, Saved.Way?) {
+        let key = self.key
+        guard mac.sample == nil else { return (await fetch(mac.machine, key: key), nil) }
+        let ways = mac.ways.filter { !$0.needsKey || key != nil }
+        guard !ways.isEmpty else { return (.failed(keyNeeded), nil) }
+        let (answer, index) = await fetchFirst(ways.map { (mac.machine($0), $0.home) }, key: key,
+                                               last: ways.firstIndex { $0.url.absoluteString == mac.via } ?? 0)
+        return (answer, index.map { ways[$0] })
+    }
+
     /// Keeps a Mac awake or lets it sleep, then asks that Mac again so the page shows the hold.
     /// Only that one: a Mac that is off would hold the button up until it timed out.
     func hold(_ mac: Mac, minutes: Int?) async -> Bool {
-        let worked = await keepAwake(mac.machine, minutes: minutes)
+        let worked = await keepAwake(mac.machine, minutes: minutes, key: key)
         if worked { await refresh(named: mac.id) }
         return worked
     }
