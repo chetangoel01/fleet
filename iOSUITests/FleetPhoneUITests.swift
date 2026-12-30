@@ -602,7 +602,9 @@ final class FleetPhoneUITests: XCTestCase {
     /// A computer with a second way to it, against the same scratch helper: added by a name nothing answers at (the
     /// helpers' port here is one nothing listens on), with the home address and certificate its answers over Tailscale
     /// teach Fleet. It answers the home way, once the key is there, as that way takes the key and checks the certificate
-    /// first. A second, whose certificate is not the helper's, gets no answer that way.
+    /// first; its page says so, and the sheet behind that line lists both ways and takes one more. A second computer, whose
+    /// certificate is not the helper's, gets no answer that way. Then, with both ways answering, the home network's answer is
+    /// the one taken; and one added by Tailscale alone learns its home address from its first answer.
     func testBackupAddress() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["FLEET_REMOTE"] != nil, let helperKey = environment["FLEET_HELPER_KEY"] else { throw XCTSkip("FLEET_REMOTE is not set") }
@@ -611,13 +613,14 @@ final class FleetPhoneUITests: XCTestCase {
         let port = environment["FLEET_HELPER_PORT"] ?? "4796", lanPort = environment["FLEET_LAN_PORT"] ?? "4798"
         let answer = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/status")!)) as? [String: Any]
         let fingerprint = try XCTUnwrap((answer?["lan"] as? [String: Any])?["fingerprint"] as? String, "the scratch helper must answer on the home network's port")
-        let macs: [[String: Any]] = [
-            ["name": "localhost", "alwaysOn": false, "home": "127.0.0.1:\(lanPort)", "cert": fingerprint],
-            ["name": "127.0.0.1", "alwaysOn": false, "home": "localhost:\(lanPort)", "cert": String(repeating: "0", count: fingerprint.count)],
-        ]
-        let data = try JSONSerialization.data(withJSONObject: macs)
-        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4797", "-faceIDLock", "NO"]
-        app.launch()
+        let home: [String: Any] = ["name": "localhost", "alwaysOn": false, "home": "127.0.0.1:\(lanPort)", "cert": fingerprint]
+        func launch(_ macs: [[String: Any]], helperPort: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: macs)
+            app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", helperPort, "-faceIDLock", "NO"]
+            app.launch()
+        }
+        try launch([home, ["name": "127.0.0.1", "alwaysOn": false, "home": "localhost:\(lanPort)", "cert": String(repeating: "0", count: fingerprint.count)]],
+                   helperPort: "4797")
 
         app.buttons["Macs"].tap()
         let remove = app.buttons["Remove Key"]
@@ -632,9 +635,73 @@ final class FleetPhoneUITests: XCTestCase {
 
         let power = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'power '"))
         XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20), "the first must answer on its home network's port")
+        let name = String(power.firstMatch.identifier.dropFirst("power ".count))
         sleep(5)        // the second's ask, which must come to nothing
         XCTAssertEqual(power.count, 1, "a certificate that is not the helper's must get no answer")
         keep("backup address")
+
+        // Its page says how it was reached; the line opens every way to it.
+        app.buttons[name].tap()
+        let line = app.buttons["ways-in"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("At home, over Wi\u{2011}Fi"), "reached on its home network: \(line.label)")
+        keep("ways line")
+        line.tap()
+        XCTAssertTrue(app.navigationBars["Ways in to \(name)"].waitForExistence(timeout: 5))
+        let homeRow = app.descendants(matching: .any)["way 127.0.0.1"], tailnetRow = app.descendants(matching: .any)["way localhost"]
+        XCTAssertTrue(homeRow.waitForExistence(timeout: 5) && tailnetRow.exists, "both ways listed")
+        XCTAssertEqual(homeRow.value as? String, "in use")
+        XCTAssertTrue(wait { homeRow.label.contains(" ms") }, "the home way answers, with how long it took: \(homeRow.label)")
+        XCTAssertTrue(wait { tailnetRow.label.contains("no answer") }, "the other does not: \(tailnetRow.label)")
+        keep("ways in")
+
+        // One more, typed in: a home address, checked against the same certificate.
+        app.buttons["add-address"].tap()
+        let typed = app.alerts.textFields.firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5))
+        typed.typeText("10.0.0.99")
+        app.alerts.buttons["Add"].tap()
+        let added = app.descendants(matching: .any)["way 10.0.0.99"]
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "the address typed is a way")
+        sleep(1)
+        keep("ways in, added")
+        added.swipeLeft()
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(wait { !added.exists }, "a swipe takes it away")
+        app.navigationBars["Ways in to \(name)"].buttons["Done"].tap()
+
+        // Both ways answering: the home network's is the one taken.
+        app.terminate()
+        try launch([home], helperPort: port)
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20))
+        app.buttons[name].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("At home"), "the home network's answer is taken first: \(line.label)")
+        line.tap()
+        XCTAssertTrue(wait { homeRow.label.contains(" ms") && tailnetRow.label.contains(" ms") }, "both answer: \(homeRow.label) / \(tailnetRow.label)")
+        XCTAssertEqual(homeRow.value as? String, "in use")
+        keep("ways in, both answer")
+        app.navigationBars["Ways in to \(name)"].buttons["Done"].tap()
+
+        // Added by Tailscale alone: its first answer gives its home address and certificate, which are then a way.
+        app.terminate()
+        try launch([["name": "localhost", "alwaysOn": false]], helperPort: port)
+        XCTAssertTrue(power.firstMatch.waitForExistence(timeout: 20))
+        app.buttons[name].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertTrue(line.label.hasPrefix("Over Tailscale"), "reached by the name it was added by: \(line.label)")
+        line.tap()
+        let learned = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'way ' AND label BEGINSWITH 'Home'")).firstMatch
+        XCTAssertTrue(learned.waitForExistence(timeout: 5), "the home way, learned from its answer")
+    }
+
+    /// Waits up to 10 seconds for `test` to hold.
+    private func wait(_ test: () -> Bool) -> Bool {
+        for _ in 0..<20 {
+            if test() { return true }
+            usleep(500_000)
+        }
+        return test()
     }
 
     /// Adding a Mac from the tailnet's list, against the same scratch helper, whose Tailscale is a stand-in listing a
