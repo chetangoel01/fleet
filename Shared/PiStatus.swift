@@ -68,27 +68,27 @@ func piProblems(_ pi: Status.Pi, _ drive: Status.PiDrive?, power: Bool = false, 
     var found: [Problem] = []
     let subject = "Raspberry Pi"
     if power, pi.underVoltageNow == true {
-        found.append(Problem(subject: subject, detail: "power too low", level: .bad))
+        found.append(Problem(subject: subject, detail: "power too low", level: .bad, key: "power"))
     }
     for service in pi.services ?? [] where !service.active {
-        found.append(Problem(subject: subject, detail: "\(serviceName(service.unit)) stopped", level: .bad))
+        found.append(Problem(subject: subject, detail: "\(serviceName(service.unit)) stopped", level: .bad, key: "service:\(service.unit)"))
     }
     found += alertProblems(push, now: now)
     if let slowdown = pi.slowdown {
-        found.append(Problem(subject: subject, detail: slowdown, level: .warn))
+        found.append(Problem(subject: subject, detail: slowdown, level: .warn, key: "slowdown"))
     }
     if let drive, drive.fresh {
         if drive.mounted == false {
             // "drive", short enough for the menu: "backup drive not mounted" was cut there (2026-12-23).
-            found.append(Problem(subject: subject, detail: "drive not mounted", level: .bad))
+            found.append(Problem(subject: subject, detail: "drive not mounted", level: .bad, key: "drive"))
         } else if let health = drive.health, health != "PASSED" {
-            found.append(Problem(subject: subject, detail: "backup drive failing", level: .bad))
+            found.append(Problem(subject: subject, detail: "backup drive failing", level: .bad, key: "drive health"))
         }
     }
     // As a Mac's own late backup says it ("last backup 14 days ago" was cut in the menu, where m1-server's read "backup 8
     // days old", 2026-12-23), and as of `now`, which for a Pi that stopped answering is when it last did.
     if let last = drive?.backups?.last, now.timeIntervalSince(last) > 26 * 3600 {
-        found.append(Problem(subject: subject, detail: "backup \(span(now.timeIntervalSince(last))) old", level: .warn, kind: .backup))
+        found.append(Problem(subject: subject, detail: "backup \(span(now.timeIntervalSince(last))) old", level: .warn, kind: .backup, key: "backup"))
     }
     return found
 }
@@ -104,13 +104,13 @@ func alertProblems(_ push: Status.Push?, now: Date = Date()) -> [Problem] {
     let stalled = stalledSince(push, now: now)
     if let last = stalled {
         found.append(Problem(subject: subject, detail: "alerts stalled", level: .bad,
-                             note: "The watcher's last round ended \(ago(last, now: now)), and it runs one a minute: no Mac is being watched."))
+                             note: "The watcher's last round ended \(ago(last, now: now)), and it runs one a minute: no Mac is being watched.", key: "alerts stalled"))
     } else if let error = push.roundError {
-        found.append(Problem(subject: subject, detail: "alert round failed", level: .warn, note: error))
+        found.append(Problem(subject: subject, detail: "alert round failed", level: .warn, note: error, key: "alert round"))
     }
     if let since = push.failingSince {
         found.append(Problem(subject: subject, detail: "alerts failing", level: .bad,
-                             note: "No notification has gone out since \(dayOrTime(since))" + (push.failure.map { ": \($0)" } ?? ".")))
+                             note: "No notification has gone out since \(dayOrTime(since))" + (push.failure.map { ": \($0)" } ?? "."), key: "alerts failing"))
     }
     // Stalled, it watches no Mac at all, which that warning says: not these few again (2026-12-23).
     let unwatched = (push.notOnTailnet ?? []).map { entry in String(entry.prefix { $0 != "@" }) }
@@ -118,7 +118,7 @@ func alertProblems(_ push: Status.Push?, now: Date = Date()) -> [Problem] {
         // The count first, short enough for the menu: "not watching 2 Macs" was cut there (2026-12-23).
         found.append(Problem(subject: subject, detail: "\(unwatched.count) Mac\(unwatched.count == 1 ? "" : "s") not watched", level: .warn,
                              more: unwatched.joined(separator: ", "),
-                             note: "Signed up by an address that is not on the tailnet, which the Pi does not ask."))
+                             note: "Signed up by an address that is not on the tailnet, which the Pi does not ask.", key: "unwatched"))
     }
     return found
 }

@@ -247,6 +247,8 @@ enum Action {
     case helperSettings                     // System Settings' Login Items, where the helper Fleet started can be turned on again
     case restartFromPhones(Bool)            // lets the iPhones restart this Mac (true), or turns that off
     case pairing(Bool)                      // opens pairing on this Mac for 10 minutes (true), or closes it
+    case hide(String, level: Level, until: Date?)   // hides a warning, by its `Row.notice`, until it is fixed (nil) or until then
+    case unhide(String)                     // shows a hidden warning again
     case window
     case login
     case quit
@@ -446,6 +448,9 @@ struct Row {
     var dim = false              // from a Mac asked again and not yet heard from: the reading may be old
     var warm: String?            // the part of the value in the level's colour, where only it is the warning (a hot CPU's temperature)
     var more: String?            // what the value counts (Syncthing's failing folders): beside it in the window, in the menu's tooltip
+    var notice: String?          // a warning's own name ("m1-server|backup"), by which the Mac app hides it until it is fixed
+    var fixes: [Row] = []        // what puts a warning right (Back Up Now on a late backup): a button at its end in the window
+    var alternate = false        // in the menu, shown in place of the row before it while Option is held
 
     static let separator = Row(title: "", isSeparator: true)
     static func header(_ title: String) -> Row { Row(title: title, isHeader: true) }
@@ -562,7 +567,11 @@ func unread(_ title: String, _ error: String?) -> Row {
 struct Problem { var subject: String; var detail: String; var level: Level; var more: String? = nil
     var note: String? = nil     // why, where it is known (the Pi's notifications failing): the tooltip
     var kind = Kind.other       // what it is about, where a reading or another warning says the same
+    /// What it is, in words that stay the same while its figures change ("backup" for "backup 14 days old", then 15): the
+    /// Mac app hides a warning by it until it is fixed. One without falls back to its detail without the figures.
+    var key = ""
     var whole: String { detail + (more.map { " · \($0)" } ?? "") }
+    var id: String { key.isEmpty ? detail.filter { !$0.isNumber } : key }
 
     /// A drive short of space, by name, which a card's free space already shows in orange; Time Machine late, which the
     /// Mac app ties to the Raspberry Pi when the Mac backs up to it and the Pi does not answer.
@@ -572,51 +581,51 @@ struct Problem { var subject: String; var detail: String; var level: Level; var 
 func problems(_ status: Status, on machine: Machine, now: Date) -> [Problem] {
     var found: [Problem] = []
     for container in status.containers.items ?? [] where container.down {
-        found.append(Problem(subject: container.name, detail: container.state, level: .bad))
+        found.append(Problem(subject: container.name, detail: container.state, level: .bad, key: "container:\(container.name)"))
     }
     if status.containers.state == "unknown" {
         // "down", short enough for the menu: "OrbStack not answering" was cut there (2026-12-23).
-        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") down", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(status.containers.engine ?? "Docker") down", level: .bad, key: "containers"))
     }
     // One warning, the count first: three rows of "Syncthing has errors…", cut alike, could not be told apart (2026-12-09).
     let failing = (status.syncthing?.folders ?? []).filter(\.failing).map(\.name)
     // "Syncthing: 3 failing" fits the menu's width, with the names in its tooltip ("Syncthing errors in 3…" and
     // "Syncthing: 1 failin…" with the names after it were cut).
     if !failing.isEmpty {
-        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", ")))
+        found.append(Problem(subject: machine.name, detail: "Syncthing: \(failing.count) failing", level: .warn, more: failing.joined(separator: ", "), key: "syncthing"))
     }
     // Each figure rounded away from its threshold, so a warning never shows the threshold itself: 14.6% of vnodes free
     // read "15% of vnodes free" against a limit of 15% (2026-12-23).
     if let free = status.files.vnodesFree, let limit = status.files.vnodesLimit, free < limit * 0.15 {
-        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded(.down)))% of vnodes free", level: .bad))
+        found.append(Problem(subject: machine.name, detail: "\(Int((free / limit * 100).rounded(.down)))% of vnodes free", level: .bad, key: "vnodes"))
     }
     if let open = status.files.open, let limit = status.files.limit, open > limit * 0.8 {
-        found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn))
+        found.append(Problem(subject: machine.name, detail: "open files at \(Int((open / limit * 100).rounded(.up)))%", level: .warn, key: "files"))
     }
     // The share free beside the space, which says why one drive is orange and another with as much free is not; the drive's
     // name only where it is not the startup disk, which "14 GB free" alone means. "Macintosh HD 34 GB free" was cut in the
     // menu (2026-12-23), and so was "Macintosh HD 14 GB free (6%)" on mini, which has a second drive (2026-12-24).
     for disk in status.lowDisks {
         found.append(Problem(subject: machine.name, detail: (disk.path == "/" ? "" : "\(disk.name) ") + "\(freeSpace(disk.freeGb)) free (\(disk.freeShare))",
-                             level: .warn, kind: .disk(disk.name)))
+                             level: .warn, kind: .disk(disk.name), key: "disk:\(disk.name)"))
     }
     if machine.server, status.power.onAdapter == false {
-        found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn))
+        found.append(Problem(subject: machine.name, detail: "on battery" + (status.power.batteryPct.map { ", \(Int($0))%" } ?? ""), level: .warn, key: "battery"))
     }
     // Only where Time Machine runs by itself. Two days is one missed daily backup and a margin.
     // A Linux machine's updates: security fixes waiting, and an update installed that waits for a restart.
     if let updates = status.updates, updates.state == "ok" {
         if let security = updates.security, security > 0 {
             found.append(Problem(subject: machine.name, detail: security == 1 ? "1 security update" : "\(security) security updates", level: .warn,
-                                 note: updates.names?.joined(separator: ", ")))
+                                 note: updates.names?.joined(separator: ", "), key: "security"))
         }
         if updates.rebootRequired == true {
-            found.append(Problem(subject: machine.name, detail: "restart to finish updates", level: .warn))
+            found.append(Problem(subject: machine.name, detail: "restart to finish updates", level: .warn, key: "restart"))
         }
     }
     if status.timeMachine.automatic == true, let latest = status.timeMachine.latest, now.timeIntervalSince(latest) > 2 * 86400 {
         // Its age in days, short enough for the menu ("last backup 3 wee…" was cut, 2026-12-09).
-        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup))
+        found.append(Problem(subject: machine.name, detail: "backup \(span(now.timeIntervalSince(latest))) old", level: .warn, kind: .backup, key: "backup"))
     }
     return found
 }
@@ -689,11 +698,20 @@ struct Details {
     var now: [Row] = []         // what to look at first: battery, power, CPU, memory
     var more: [Row] = []        // background: swap, the busiest process, what keeps it awake, uptime
     var storage: [Row] = []     // drives and the last backup
-    var quick: [Row] = []       // what is done to a Mac most, drawn as icons in the window: share its screen, open a terminal, keep it awake, back it up
-    var actions: [Row] = []     // the rest of what can be done to this Mac
+    var quick: [Row] = []       // what is done to a Mac most, as buttons in the window: share its screen, open a terminal, keep it awake
+    var actions: [Row] = []     // the upkeep: back it up, start a stopped container, upgrade, and Claude's clean-ups
     var fan: Row?               // the Mac's fan profile and the choices: beside the buttons in the window; in the menu, on the first screen for this Mac and in the flyout for another
-    /// In the menu a choice is spread out, each option a row of its own.
-    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + actions }
+    /// The upkeep as one menu, what Fleet does first and what it asks Claude to do under its own heading: its job is done in
+    /// a Claude session, which only a speech bubble said (2026-12-23).
+    var maintenance: Row? {
+        guard !actions.isEmpty else { return nil }
+        let claude = actions.filter { if case .claude? = $0.action { true } else { false } }
+        let own = actions.filter { if case .claude? = $0.action { false } else { true } }
+        let asked = claude.isEmpty ? [] : (own.isEmpty ? [] : [Row.separator]) + [Row.header("Ask Claude")] + claude
+        return Row(title: "Maintenance", symbol: "wrench.and.screwdriver", children: own + asked)
+    }
+    /// In the menu a choice is spread out, each option a row of its own; the upkeep is a submenu.
+    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + [maintenance].compactMap { $0 } }
 }
 
 /// One Mac's readings, in the groups the window lays out: everything in `Details` but what can be done to it.

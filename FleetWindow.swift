@@ -93,9 +93,10 @@ struct Mac: Identifiable {
         return word.prefix(1).uppercased() + word.dropFirst()
     }
     /// Red while it does not answer, unless that is no warning: a Mac often asleep gone quiet, or this Mac off the tailnet.
+    /// A warning hidden until it is fixed (`Notices`) colours nothing, its silence included.
     var level: Level {
-        if let status { return ownLevel(problems(status, on: machine, now: Date()), on: machine) }
-        return failure != nil && !why.expected(sleeps: machine.sleeps) ? .bad : .off
+        if let status { return ownLevel(unhidden(problems(status, on: machine, now: Date()), on: machine.name), on: machine) }
+        return failure != nil && !why.expected(sleeps: machine.sleeps) && !notices.isHidden(noticeKey(machine.name, "silent"), level: .bad) ? .bad : .off
     }
 }
 
@@ -282,19 +283,17 @@ struct Overview: View {
     var body: some View {
         // Without this Mac off the tailnet, which the banner over every page says.
         let alerts = contents.alerts.filter { $0.title != contents.here?.title }
+        // The menu's warnings, with what a warning counts beside it (Syncthing's folders), which the menu has room for only in
+        // the tooltip.
+        let whole = { (alert: Row) -> Row in
+            guard let more = alert.more else { return alert }
+            var whole = alert
+            whole.value += " · " + more
+            return whole
+        }
         VStack(alignment: .leading, spacing: 24) {
-            if !alerts.isEmpty {
-                // The menu's warnings, with what a warning counts beside it (Syncthing's folders), which the menu has room for
-                // only in the tooltip.
-                Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                    Rows(rows: alerts.map { alert in
-                        guard let more = alert.more else { return alert }
-                        var whole = alert
-                        whole.value += " · " + more
-                        return whole
-                    })
-                    .tile()
-                }
+            if !alerts.isEmpty || !contents.hidden.isEmpty {
+                NeedsAttention(rows: alerts.map(whole), hidden: contents.hidden.map(whole))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
             VStack(spacing: 12) {
@@ -470,26 +469,31 @@ struct MacPage: View {
                             .contentTransition(.identity)
                     }
                 }
-                // What can be done to this Mac, with their names, the most used first (Share Screen, Open Terminal, Keep
-                // Awake, Back Up Now), across the page's width and wrapping as it needs: beside the picture, four names
-                // took three lines on m1-server (2026-12-09). While it does not answer, Wake and the ways still open to
-                // reach it, as the menu gives them: its helper would not hear the rest.
-                Flow(spacing: 8) {
-                    ForEach(mac.stale ? silentRows : groups.quick + groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0).transition(Self.arriving) }
+                // What can be done to this Mac, in one line under the picture: beside it, four names took three lines on
+                // m1-server (2026-12-09). While it does not answer, Wake and the ways still open to reach it, as the menu
+                // gives them: its helper would not hear the rest.
+                Group {
+                    if mac.stale {
+                        Flow(spacing: 8) { ForEach(silentRows, id: \.title) { Act(row: $0) } }
+                    } else {
+                        ActionBar(groups: groups)
+                    }
                 }
+                .transition(Self.arriving)
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
                 Group {
                     if !found.isEmpty {
-                        Box(title: "Needs attention", symbol: "exclamationmark.triangle") {
-                            Rows(rows: found.map { problem in
-                                let own = problem.subject == mac.machine.name
-                                return Row(title: own ? problem.whole.prefix(1).uppercased() + problem.whole.dropFirst() : problem.subject,
-                                           value: own ? "" : problem.whole, level: problem.level, dot: problem.level)
-                            })
-                            .tile()
+                        // Each with what puts it right while the Mac answers, and its × to hide it until it is fixed.
+                        let rows = found.map { problem in
+                            let own = problem.subject == mac.machine.name
+                            return Row(title: own ? problem.whole.prefix(1).uppercased() + problem.whole.dropFirst() : problem.subject,
+                                       value: own ? "" : problem.whole, level: problem.level, dot: problem.level,
+                                       notice: noticeKey(mac.machine.name, problem.id), fixes: mac.stale ? [] : fixes(for: problem, in: groups))
                         }
-                        .transition(Self.arriving)
+                        let hidden = rows.filter { notices.isHidden($0.notice, level: $0.level) }
+                        NeedsAttention(rows: rows.filter { !notices.isHidden($0.notice, level: $0.level) }, hidden: hidden)
+                            .transition(Self.arriving)
                     }
                     // A Mac with a battery shows its power on the battery's tile; one without has a tile for power alone.
                     let watts = groups.now.first { $0.title == "Power" }
@@ -767,6 +771,38 @@ struct Box<Content: View>: View {
     }
 }
 
+/// A page's warnings: each with what puts it right and, under the pointer, its × to hide it until it is fixed (right-click for
+/// a day or a week); under them, how many are hidden, which a click lists, each with Show Again. With every warning hidden,
+/// only that line is left.
+struct NeedsAttention: View {
+    var rows: [Row]
+    var hidden: [Row]
+    @State private var listed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !rows.isEmpty {
+                Box(title: "Needs attention", symbol: "exclamationmark.triangle") { Rows(rows: rows).tile() }
+            }
+            if !hidden.isEmpty {
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { listed.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right").imageScale(.small).rotationEffect(.degrees(listed ? 90 : 0))
+                        Text("\(hidden.count) hidden")
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help(listed ? "" : "Warnings hidden until they're fixed")
+                if listed { Rows(rows: hidden, hidden: true).tile().transition(.opacity) }
+            }
+        }
+    }
+}
+
 /// "23% · 56° · fans 2687 rpm" as the figure to draw large and the rest of it. The menu's wording
 /// stays the one wording; the window only sets its first part larger.
 /// A reading that is a word, as the Pi's power ("Good · dipped since start-up"), sets the word large; one that could
@@ -838,9 +874,11 @@ struct Act: View {
         Group {
             if !row.children.isEmpty {
                 Menu {
-                    ForEach(row.children, id: \.title) { choice in
+                    ForEach(Array(row.children.enumerated()), id: \.offset) { _, choice in
                         if choice.isSeparator {
                             Divider()
+                        } else if choice.isHeader {
+                            Text(choice.title)        // a heading over the choices under it: drawn greyed, as it does nothing
                         } else if choice.symbol == "checkmark.circle" || choice.symbol == "circle" {
                             // One of a set, the one in force checked, as in the menu bar's menu: a
                             // window menu drops the circles, and showed no profile as the current one (2026-12-09).
@@ -856,15 +894,53 @@ struct Act: View {
                 // where the others, lit, had none, 2026-12-09).
                 .menuIndicator(compact ? .hidden : .automatic)
                 .fixedSize()
-            } else if case .awake(_, nil)? = row.action {
-                // Lit while Fleet keeps the Mac awake; a click lets it sleep again.
-                Toggle(isOn: Binding(get: { true }, set: { _ in row.action.map(carryOut) })) { label }.toggleStyle(.button)
+            } else if case .awake(let machine, nil)? = row.action {
+                // Lit while Fleet keeps the Mac awake, and named for that state, as a lit button reads: "Stop Keeping Awake" was
+                // the brightest thing on the page, read as its main action (2026-12-30). A click lets it sleep again.
+                Toggle(isOn: Binding(get: { true }, set: { _ in row.action.map(carryOut) })) {
+                    let lit = Label("Kept Awake", systemImage: row.symbol ?? row.action?.symbol ?? "")
+                    if compact { lit.labelStyle(.iconOnly) } else { lit }
+                }
+                .toggleStyle(.button)
+                .help("Fleet keeps \(machine.name) awake. Click to let it sleep.")
             } else {
                 Button { row.action.map(carryOut) } label: { label }
             }
         }
         // A tooltip names what the button does not: an icon alone, or a menu showing only its choice.
         .help(row.note ?? (compact || !row.value.isEmpty ? row.title : ""))
+    }
+}
+
+/// What can be done to a Mac, in one line: what is done most as buttons (Share Screen, Open Terminal, Keep Awake) with its
+/// fan profile, and the upkeep in one Maintenance menu at the line's end. Where the window is too narrow for the names, the
+/// buttons are icons, named in their tooltips, rather than a second line. A dot on the fan profile says Fan Control has an
+/// update, which is in its menu.
+struct ActionBar: View {
+    var groups: Details
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            line(compact: false)
+            line(compact: true)
+        }
+    }
+
+    private func line(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach(groups.quick, id: \.title) { Act(row: $0, compact: compact) }
+            if let fan = groups.fan {
+                Act(row: fan).overlay(alignment: .topTrailing) {
+                    if fan.children.contains(where: { $0.title == "Update Fan Control…" }) {
+                        Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 3, y: -3)
+                            .help("Fan Control has an update, in this menu")
+                    }
+                }
+            }
+            Spacer(minLength: 16)
+            if let maintenance = groups.maintenance { Act(row: maintenance) }      // named at any width: a wrench alone says little
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1129,6 +1205,7 @@ struct Facts: View {
 struct Rows: View {
     var rows: [Row]
     var sideBySide = false
+    var hidden = false          // warnings hidden until they are fixed: each offers Show Again in place of its ×
 
     var body: some View {
         if sideBySide {
@@ -1169,7 +1246,7 @@ struct Rows: View {
             } else if row.isHeader {
                 Text(row.title).font(.subheadline).foregroundStyle(.secondary).padding(.top, 10).padding(.bottom, 2)
             } else {
-                RowLine(row: row, sideBySide: sideBySide)
+                RowLine(row: row, sideBySide: sideBySide, hidden: hidden)
             }
         }
     }
@@ -1180,13 +1257,31 @@ struct Rows: View {
 struct RowLine: View {
     var row: Row
     var sideBySide: Bool
+    var hidden = false
+    @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             if let action = row.action {
                 Button { carryOut(action) } label: { line }.buttonStyle(Pressable(outset: 6))
             } else {
                 line
+            }
+            // What puts a warning right, at its end: Back Up Now on a late backup.
+            ForEach(row.fixes, id: \.title) { Act(row: $0).controlSize(.small) }
+            if let key = row.notice {
+                if hidden {
+                    Button("Show Again") { carryOut(.unhide(key)) }.controlSize(.small)
+                } else {
+                    // On the row under the pointer only, so a list of warnings is not a column of ×s. Still there for VoiceOver.
+                    Button { carryOut(.hide(key, level: row.level ?? .warn, until: nil)) } label: {
+                        Image(systemName: "xmark.circle.fill").imageScale(.medium)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.tertiary)
+                    .opacity(hovered ? 1 : 0)
+                    .help("Hide until it's fixed")
+                    .accessibilityLabel("Hide \(row.title) until it's fixed")
+                }
             }
             if !row.extras.isEmpty {
                 Menu { extras } label: { Image(systemName: "ellipsis") }
@@ -1195,7 +1290,11 @@ struct RowLine: View {
                     .accessibilityLabel("Actions for \(row.title)")
             }
         }
-        .contextMenu { extras }
+        .onHover { hovered = $0 }
+        .contextMenu {
+            extras
+            hiding
+        }
     }
 
     @ViewBuilder private var extras: some View {
@@ -1206,6 +1305,20 @@ struct RowLine: View {
         }
         ForEach(row.extras, id: \.title) { extra in
             Button(extra.title) { extra.action.map(carryOut) }
+        }
+    }
+
+    /// A warning's ways to be hidden, or shown again: until it is fixed (the ×), or for a day or a week.
+    @ViewBuilder private var hiding: some View {
+        if let key = row.notice {
+            if hidden {
+                Button("Show Again") { carryOut(.unhide(key)) }
+            } else {
+                let level = row.level ?? .warn
+                Button("Hide Until Fixed") { carryOut(.hide(key, level: level, until: nil)) }
+                Button("Hide for a Day") { carryOut(.hide(key, level: level, until: Date().addingTimeInterval(86400))) }
+                Button("Hide for a Week") { carryOut(.hide(key, level: level, until: Date().addingTimeInterval(7 * 86400))) }
+            }
         }
     }
 
