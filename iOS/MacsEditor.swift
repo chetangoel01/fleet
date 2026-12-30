@@ -316,14 +316,14 @@ private struct TailnetSection: View {
     }
 }
 
-/// A second Tailscale account for Fleet, once the first is on: Add Another Account…, which signs in on Tailscale's page
+/// A second Tailscale account for Fleet, once it is signed in to a first: Add Another Account…, which signs in on Tailscale's page
 /// without the sign-in Safari keeps; then how Fleet shows up there, and Sign Out. Fleet is a device of its own in each.
 private struct SecondAccountSection: View {
     @State private var confirming = false
     private var tailnet: Tailnet { .second }
 
     var body: some View {
-        if tailnet.isOn || Tailnet.shared.isRunning {
+        if tailnet.isOn || Tailnet.shared.isOn {
             Section {
                 switch tailnet.state {
                 case .off, .failed:

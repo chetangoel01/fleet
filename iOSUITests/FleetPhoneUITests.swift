@@ -805,6 +805,58 @@ final class FleetPhoneUITests: XCTestCase {
         keep("tailnet ask after cancel")
     }
 
+    /// A second account, as far as Tailscale's own page: with Fleet in one (here one Tailscale has signed out, which needs
+    /// no account), the Macs sheet offers Add Another Account…, which starts a second connection beside the first and opens
+    /// Tailscale's page in iOS's sign-in sheet, without Safari's sign-in (so iOS does not ask first). Closed without signing
+    /// in, it leaves nothing behind and the first as it was. Needs the internet, so it runs with
+    /// TEST_RUNNER_FLEET_TAILNET_SIGNIN=1. Nothing answers on its helpers' port (4797), so the store's scratch helper does
+    /// not matter.
+    func testTailnetSecondAccount() throws {
+        guard ProcessInfo.processInfo.environment["FLEET_TAILNET_SIGNIN"] != nil else { throw XCTSkip("FLEET_TAILNET_SIGNIN is not set") }
+        continueAfterFailure = false
+        let data = try JSONSerialization.data(withJSONObject: [["name": "127.0.0.1", "alwaysOn": false]])
+        app.launchArguments = ["-macs", "<" + data.map { String(format: "%02x", $0) }.joined() + ">", "-helperPort", "4797", "-faceIDLock", "NO",
+                               "-tailnetFolder", "tailnet-ui-second", "-tailnetHost", "fleet-ui-test", "-tailnetPretendSignedOut", "YES",
+                               "-tailnetAskAfter", "0"]
+        app.launch()
+        app.buttons["Macs"].tap()
+        let add = app.buttons["tailnet-add-account"]
+        XCTAssertTrue(scrolledTo(add, within: 15), "with Fleet in one account, the sheet offers another")
+        keep("second account offered")
+        add.tap()
+        // Tailscale's page, in iOS's sign-in sheet, with no question first: the session keeps nothing of Safari's.
+        let page = NSPredicate(format: "label CONTAINS[c] 'tailscale'")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var shown = false, asked = false
+        for _ in 0..<60 {
+            if app.webViews.descendants(matching: .any).matching(page).firstMatch.exists
+                || safari.webViews.descendants(matching: .any).matching(page).firstMatch.exists { shown = true; break }
+            let question = NSPredicate(format: "label CONTAINS 'tailscale.com'")
+            for prompt in [app.alerts.matching(question).firstMatch, springboard.alerts.matching(question).firstMatch] where prompt.exists {
+                asked = true
+                prompt.buttons["Continue"].tap()
+            }
+            usleep(500_000)
+        }
+        XCTAssertTrue(shown, "Tailscale's sign-in page opens in the sheet")
+        XCTAssertFalse(asked, "no question about Safari's sign-ins")
+        sleep(2)
+        keep("second account page", screen: true)
+        let cancel = app.buttons["Cancel"].exists ? app.buttons["Cancel"] : safari.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        let ready = NSPredicate(format: "exists == true AND enabled == true")
+        expectation(for: ready, evaluatedWith: add)
+        waitForExpectations(timeout: 30)
+        let state = app.descendants(matching: .any)["tailnet-state"]
+        XCTAssertTrue(scrolledTo(state, within: 5))
+        XCTAssertTrue(state.label.contains("Signed out by Tailscale") || app.staticTexts["Signed out by Tailscale"].exists,
+                      "the first account as it was: \(state.label)")
+        XCTAssertFalse(app.descendants(matching: .any)["tailnet-state-2"].exists, "nothing left of the second")
+        keep("second account given up")
+    }
+
     /// Once Tailscale has signed Fleet out (its key expired, or the device was removed), here a device of the test's own
     /// that Fleet takes to have been on the tailnet (-tailnetPretendSignedOut): the card says so with Sign In Again, the
     /// Macs sheet too, and Sign Out there forgets it, with the card put off until tomorrow. Asks Tailscale's servers too
