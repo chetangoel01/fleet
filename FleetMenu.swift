@@ -820,10 +820,11 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
     let here = reach.cutOff.map { hereRow($0, health: reach.tailnet?.health ?? []) }
     if let here { alerts.insert(here, at: 0) }
 
-    // With Option held, each warning that can be hidden reads "Hide …" in its place, as the Wi-Fi menu shows more with Option.
+    // With Option held, each warning that can be hidden says Hide Until Fixed in place of what is wrong, as the Wi-Fi menu shows
+    // more with Option. "Hide m1-server" before the warning was cut to "backup 14 days…" (2026-12-30).
     var rows = alerts.flatMap { alert -> [Row] in
         guard let key = alert.notice else { return [alert] }
-        return [alert, Row(title: "Hide \(alert.title)", value: alert.value, symbol: "eye.slash", action: .hide(key, level: alert.level ?? .warn, until: nil),
+        return [alert, Row(title: alert.title, value: "Hide Until Fixed", dot: alert.dot, action: .hide(key, level: alert.level ?? .warn, until: nil),
                            alternate: true)]
     }
     if !alerts.isEmpty { rows.append(.separator) }
