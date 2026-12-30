@@ -759,11 +759,20 @@ struct Details {
     var now: [Row] = []         // what to look at first: battery, power, CPU, memory
     var more: [Row] = []        // background: swap, the busiest process, what keeps it awake, uptime
     var storage: [Row] = []     // drives and the last backup
-    var quick: [Row] = []       // what is done to a Mac most, drawn as icons in the window: share its screen, open a terminal, keep it awake, back it up
-    var actions: [Row] = []     // the rest of what can be done to this Mac
+    var quick: [Row] = []       // what is done to a Mac most, as buttons in the window: share its screen, open a terminal, keep it awake
+    var actions: [Row] = []     // the upkeep: back it up, start a stopped container, upgrade, and Claude's clean-ups
     var fan: Row?               // the Mac's fan profile and the choices: beside the buttons in the window; in the menu, on the first screen for this Mac and in the flyout for another
-    /// In the menu a choice is spread out, each option a row of its own.
-    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + actions }
+    /// The upkeep as one menu, what Fleet does first and what it asks Claude to do under its own heading: its job is done in
+    /// a Claude session, which only a speech bubble said (2026-12-23).
+    var maintenance: Row? {
+        guard !actions.isEmpty else { return nil }
+        let claude = actions.filter { if case .claude? = $0.action { true } else { false } }
+        let own = actions.filter { if case .claude? = $0.action { false } else { true } }
+        let asked = claude.isEmpty ? [] : (own.isEmpty ? [] : [Row.separator]) + [Row.header("Ask Claude")] + claude
+        return Row(title: "Maintenance", symbol: "wrench.and.screwdriver", children: own + asked)
+    }
+    /// In the menu a choice is spread out, each option a row of its own; the upkeep is a submenu.
+    var flyout: [Row] { now + more + [.separator] + storage + [.separator] + quick.flatMap { $0.children.isEmpty ? [$0] : $0.children } + [maintenance].compactMap { $0 } }
 }
 
 /// One Mac's readings, in the groups the window lays out: everything in `Details` but what can be done to it.

@@ -506,18 +506,22 @@ func details(_ status: Status, on machine: Machine, now: Date) -> Details {
                 Row(title: "Keep Awake", action: .awake(machine, minutes: 0)),
                 Row(title: "Keep Awake for 2 Hours", action: .awake(machine, minutes: 120))]))
     }
+    // The rest is upkeep, in the window's Maintenance menu and the menu's Maintenance submenu (2026-12-30: nine buttons of
+    // one weight, Back Up Now beside Share Screen, ran to three ragged rows on m1-server's page).
     if backup.automatic == true {
-        groups.quick.append(Row(title: "Back Up Now", symbol: "clock.arrow.circlepath", action: .run("Back Up Now", command: quietly(machine, "tmutil startbackup"))))
+        groups.actions.append(Row(title: "Back Up Now", symbol: "clock.arrow.circlepath", action: .run("Back Up Now", command: quietly(machine, "tmutil startbackup"))))
     }
     if let cooling = status.cooling, cooling.state == "ok", cooling.switchable == true {
         let current = fanProfile(cooling)
         groups.fan = Row(title: "Fan Profile", value: current, note: cooling.reason, symbol: "fan", children: fanChoices(cooling, current: current, on: machine))
     }
     if let installer = status.cooling?.install {
-        // In a Terminal window: the installer runs as root, and sudo asks for the password there.
+        // In a Terminal window: the installer runs as root, and sudo asks for the password there. An update goes in the fan
+        // menu, under the profiles it serves, where there is one; else, as the first install, with the upkeep.
         let command = "sudo \(quoted(installer))"
-        groups.actions.append(Row(title: status.cooling?.state == "none" ? "Install Fan Control…" : "Update Fan Control…", symbol: "fan",
-                                  action: .terminal(command: machine.ssh.map { "print 'On \(machine.name), over ssh from this Mac'\nssh -t \($0) \(quoted(command))" } ?? command)))
+        let row = Row(title: status.cooling?.state == "none" ? "Install Fan Control…" : "Update Fan Control…", symbol: "fan",
+                      action: .terminal(command: machine.ssh.map { "print 'On \(machine.name), over ssh from this Mac'\nssh -t \($0) \(quoted(command))" } ?? command))
+        if groups.fan != nil { groups.fan?.children.append(row) } else { groups.actions.append(row) }
     }
     for stopped in status.containers.items ?? [] where !stopped.running {
         groups.actions.append(Row(title: "Start \(stopped.name)", symbol: "play", action: .run("Start \(stopped.name)", command: quietly(machine, "docker start \(stopped.name)"))))

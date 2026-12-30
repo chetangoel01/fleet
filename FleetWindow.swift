@@ -480,13 +480,17 @@ struct MacPage: View {
                             .contentTransition(.identity)
                     }
                 }
-                // What can be done to this Mac, with their names, the most used first (Share Screen, Open Terminal, Keep
-                // Awake, Back Up Now), across the page's width and wrapping as it needs: beside the picture, four names
-                // took three lines on m1-server (2026-12-09). While it does not answer, Wake and the ways still open to
-                // reach it, as the menu gives them: its helper would not hear the rest.
-                Flow(spacing: 8) {
-                    ForEach(mac.stale ? silentRows : groups.quick + groups.actions + [groups.fan].compactMap { $0 }, id: \.title) { Act(row: $0).transition(Self.arriving) }
+                // What can be done to this Mac, in one line under the picture: beside it, four names took three lines on
+                // m1-server (2026-12-09). While it does not answer, Wake and the ways still open to reach it, as the menu
+                // gives them: its helper would not hear the rest.
+                Group {
+                    if mac.stale {
+                        Flow(spacing: 8) { ForEach(silentRows, id: \.title) { Act(row: $0) } }
+                    } else {
+                        ActionBar(groups: groups)
+                    }
                 }
+                .transition(Self.arriving)
                 .padding(.top, -8)
                 // Its readings, faded while they are its last answer and not now.
                 Group {
@@ -881,9 +885,11 @@ struct Act: View {
         Group {
             if !row.children.isEmpty {
                 Menu {
-                    ForEach(row.children, id: \.title) { choice in
+                    ForEach(Array(row.children.enumerated()), id: \.offset) { _, choice in
                         if choice.isSeparator {
                             Divider()
+                        } else if choice.isHeader {
+                            Text(choice.title)        // a heading over the choices under it: drawn greyed, as it does nothing
                         } else if choice.symbol == "checkmark.circle" || choice.symbol == "circle" {
                             // One of a set, the one in force checked, as in the menu bar's menu and the Speed Cap menu: a
                             // window menu drops the circles, and showed no profile as the current one (2026-12-09).
@@ -899,15 +905,53 @@ struct Act: View {
                 // where the others, lit, had none, 2026-12-09).
                 .menuIndicator(compact ? .hidden : .automatic)
                 .fixedSize()
-            } else if case .awake(_, nil)? = row.action {
-                // Lit while Fleet keeps the Mac awake; a click lets it sleep again.
-                Toggle(isOn: Binding(get: { true }, set: { _ in row.action.map(carryOut) })) { label }.toggleStyle(.button)
+            } else if case .awake(let machine, nil)? = row.action {
+                // Lit while Fleet keeps the Mac awake, and named for that state, as a lit button reads: "Stop Keeping Awake" was
+                // the brightest thing on the page, read as its main action (2026-12-30). A click lets it sleep again.
+                Toggle(isOn: Binding(get: { true }, set: { _ in row.action.map(carryOut) })) {
+                    let lit = Label("Kept Awake", systemImage: row.symbol ?? row.action?.symbol ?? "")
+                    if compact { lit.labelStyle(.iconOnly) } else { lit }
+                }
+                .toggleStyle(.button)
+                .help("Fleet keeps \(machine.name) awake. Click to let it sleep.")
             } else {
                 Button { row.action.map(carryOut) } label: { label }
             }
         }
         // A tooltip names what the button does not: an icon alone, or a menu showing only its choice.
         .help(row.note ?? (compact || !row.value.isEmpty ? row.title : ""))
+    }
+}
+
+/// What can be done to a Mac, in one line: what is done most as buttons (Share Screen, Open Terminal, Keep Awake) with its
+/// fan profile, and the upkeep in one Maintenance menu at the line's end. Where the window is too narrow for the names, the
+/// buttons are icons, named in their tooltips, rather than a second line. A dot on the fan profile says Fan Control has an
+/// update, which is in its menu.
+struct ActionBar: View {
+    var groups: Details
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            line(compact: false)
+            line(compact: true)
+        }
+    }
+
+    private func line(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach(groups.quick, id: \.title) { Act(row: $0, compact: compact) }
+            if let fan = groups.fan {
+                Act(row: fan).overlay(alignment: .topTrailing) {
+                    if fan.children.contains(where: { $0.title == "Update Fan Control…" }) {
+                        Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 3, y: -3)
+                            .help("Fan Control has an update, in this menu")
+                    }
+                }
+            }
+            Spacer(minLength: 16)
+            if let maintenance = groups.maintenance { Act(row: maintenance) }      // named at any width: a wrench alone says little
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
