@@ -6,7 +6,7 @@ Fleet lets you check on your Macs, Linux machines and Windows PCs from your iPho
 
 ## Get started
 
-1. **Get Fleet on your iPhone.** It's free on the App Store. <!-- DRAFT: the App Store link goes here once Fleet is approved. -->
+1. **Get Fleet on your iPhone.** It's free, and coming soon to the App Store. <!-- The App Store link goes here once Fleet is approved. -->
 2. **Put Fleet on each computer you want to see.**
    - **Mac** (Apple silicon, macOS 15 or later): [download Fleet](https://github.com/chetangoel01/fleet/releases/latest/download/Fleet.dmg), drag it into Applications and open it. With Homebrew: `brew install --cask chetangoel01/tap/fleet`.
    - **Linux** (64-bit, with systemd, Raspberry Pi included), in a terminal:
@@ -545,7 +545,7 @@ The edge tests (`soak/edge.sh`) are: `burst` (300 requests in a row), `flood` (2
 
 Fleet is being prepared for a public launch (planned 2026-12-29, nothing published yet). Drafts kept here so they change with the app:
 
-- `docs/`: the site, for GitHub Pages from this folder: `index.html`, `privacy.html` (the privacy policy the App Store asks for) and `support.html`, one stylesheet, and screenshots of the real apps showing the sample computers (studio, den, nas and gaming-pc). The iPhone ones come from a simulator of the site's own, in the light appearance with the status bar at 9:41 and `-hideSamplesNote YES`, and the Mac window from `Fleet --samples --light`; each is a WebP, the iPhone ones 600 px wide. The rules for the site: pictures of the real apps and no drawings, and nothing on it costs money (no domain, no paid signing: the Windows helper goes out unsigned, with one PowerShell command, and the site says plainly that it doesn't run yet on PCs with Smart App Control on, without telling anyone to turn that off). Each page carries a draft banner, and `<!-- DRAFT -->` comments mark the lines that wait on launch work (the App Store link, removal). The Mac download links point at `releases/latest/download/Fleet.dmg`, which every release carries from 0.4.12. The opening of this README is for someone new to Fleet and follows the site.
+- `docs/`: the site, for GitHub Pages from this folder: `index.html`, `privacy.html` (the privacy policy the App Store asks for) and `support.html`, one stylesheet, and screenshots of the real apps showing the sample computers (studio, den, nas and gaming-pc). The iPhone ones come from a simulator of the site's own, in the light appearance with the status bar at 9:41 and `-hideSamplesNote YES`, and the Mac window from `Fleet --samples --light`; each is a WebP, the iPhone ones 600 px wide. The rules for the site: pictures of the real apps and no drawings, and nothing on it costs money (no domain, no paid signing: the Windows helper goes out unsigned, with one PowerShell command, and the site says plainly that it doesn't run yet on PCs with Smart App Control on, without telling anyone to turn that off). Live on GitHub Pages from 2026-12-30. Until App Review approves the iPhone app, the site and this README say it's coming soon to the App Store; a comment marks where its link goes. The Mac download links point at `releases/latest/download/Fleet.dmg`, which every release carries from 0.4.12. The opening of this README is for someone new to Fleet and follows the site.
 - `appstore/listing.md`: the App Store name, subtitle, description, keywords, privacy answers and notes for App Review.
 - `SECURITY.md`: how to report a security problem privately, and what the helpers can do.
 

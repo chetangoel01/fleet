@@ -12,8 +12,6 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<!-- DRAFT: this banner comes off when the site is published. Until then the site describes Fleet as it will be at launch. -->
-<div class="draft">Draft of Fleet's site for its launch. Not published yet.</div>
 
 <header class="nav">
   <div class="wrap">
@@ -34,8 +32,8 @@
     <h1>Check on your computers<br>from your iPhone.</h1>
     <p class="lede">See how your Macs, Linux machines and Windows PCs are doing, and restart one with a tap. Fleet works on your home Wi‑Fi without an account, and from anywhere with Tailscale.</p>
     <div class="buttons">
-      <!-- DRAFT: the App Store link goes here once Fleet is approved. -->
-      <a class="btn" href="#download">Get Fleet for iPhone</a>
+      <!-- The App Store link goes here once Fleet is approved. -->
+      <span class="btn soon">Coming soon to the App Store</span>
       <a class="more" href="#download">Put it on your computers</a>
     </div>
     <p class="fine">Fleet is free and open source. It has no account and no ads, and it collects nothing.</p>
@@ -51,7 +49,7 @@
   <div class="wrap center">
     <h2>Setting up takes a minute,<br><span class="soft">and you don't need an account.</span></h2>
     <div class="steps">
-      <div><b>1</b><h3>Get Fleet on your iPhone</h3><p>It's free on the App Store.</p></div>
+      <div><b>1</b><h3>Get Fleet on your iPhone</h3><p>It's free, and coming soon to the App Store.</p></div>
       <div><b>2</b><h3>Put Fleet on each computer</h3><p>Install the Mac app, or run one command on Linux or Windows. Your iPhone finds it on your Wi‑Fi.</p></div>
       <div><b>3</b><h3>Check the digits, then allow</h3><p>Tap the computer on your iPhone. When both show the same six digits, allow it on the computer. Only your iPhone can ask it anything after that.</p></div>
     </div>
@@ -105,7 +103,7 @@
 <section class="band alt" id="download">
   <div class="wrap center">
     <h2>Download</h2>
-    <p class="lede">Start with Fleet on your iPhone, then put Fleet on each computer you want to see.</p>
+    <p class="lede">Fleet for iPhone is coming soon to the App Store. Then put Fleet on each computer you want to see.</p>
     <div class="downloads">
       <div>
         <div><h3>Mac</h3><p>The menu bar app and the helper, for Apple silicon Macs on macOS 15 or later.</p></div>
@@ -158,7 +156,6 @@ Expand-Archive $env:TEMP\fleet.zip $env:TEMP\fleet -Force
         <p>Not yet. Fleet's Windows helper isn't signed, because signing costs money, and a Windows 11 PC with Smart App Control turned on won't run unsigned programs, so the helper doesn't run there for now. Please leave Smart App Control on: it protects the whole PC. Other Windows 10 and 11 PCs run the helper from the command above.</p>
       </details>
       <details>
-        <!-- DRAFT: Windows and Mac removal as the launch versions will do it; today a Mac's is brew uninstall --cask fleet. -->
         <summary>How do I take it off a computer?</summary>
         <p>On Linux, <code>sudo sh helper/install.sh --remove</code>. On Windows, the same command with <code>install.ps1 -Remove</code> at the end. On a Mac, quit Fleet and move it to the Trash. Each takes its key with it.</p>
       </details>
