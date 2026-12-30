@@ -47,21 +47,21 @@ func helperOffer(_ mac: Mac, key: String?) -> (title: String, why: String, updat
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
         if mac.failure == keyNeeded {
-            return ("Give the Helper This iPhone's Key", "\(name)'s helper answers over Tailscale only with its key, which this iPhone doesn't have. Putting the helper on again over SSH gives it this iPhone's key.", nil)
+            return ("Give the Helper This iPhone's Key", "", nil)
         }
         return mac.saved.seen == nil
-            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on over SSH, as a service that starts with \(name).", nil)
-            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Putting it on again over SSH starts it.", nil)
+            ? ("Install Fleet's Helper", "", nil)
+            : ("Install Fleet's Helper Again", "", nil)
     }
     if !status.takes(key) {
-        return ("Update Fleet's Helper", "Restart and the containers' buttons need \(name)'s helper to have this iPhone's key. Updating it over SSH puts the key there.", nil)
+        return ("Update Fleet's Helper", "", nil)
     }
-    if let update = helperUpdate(status), let build = status.build {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(update). It fetches \(update) itself and checks Fleet's signature first.", update)
+    if let update = helperUpdate(status) {
+        return ("Update Helper to \(update)", "", update)
     }
     if let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
        build.compare(carried, options: .numeric) == .orderedAscending {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app carries \(carried).", nil)
+        return ("Update Helper to \(carried)", "", nil)
     }
     return nil
 }
@@ -72,21 +72,21 @@ private func windowsOffer(_ mac: Mac, key: String?) -> (title: String, why: Stri
     guard let status = mac.status else {
         guard mac.failure != nil else { return nil }
         if mac.failure == keyNeeded {
-            return ("Give the Helper This iPhone's Key", "\(name)'s helper answers over Tailscale only with its key, which this iPhone doesn't have. Running the installer again on \(name) gives it this iPhone's key.", nil)
+            return ("Give the Helper This iPhone's Key", "", nil)
         }
         return mac.saved.seen == nil
-            ? ("Install Fleet's Helper", "Fleet's helper tells this iPhone how \(name) is doing, and lets it restart \(name). It goes on from \(name) itself, in a minute.", nil)
-            : ("Install Fleet's Helper Again", "If \(name) is on, its helper may have stopped. Running its installer again on \(name) starts it.", nil)
+            ? ("Install Fleet's Helper", "", nil)
+            : ("Install Fleet's Helper Again", "", nil)
     }
     if !status.takes(key) {
-        return ("Give the Helper This iPhone's Key", "Restart needs \(name)'s helper to have this iPhone's key. Running the installer again on \(name) puts it there.", nil)
+        return ("Give the Helper This iPhone's Key", "", nil)
     }
-    if let update = helperUpdate(status), let build = status.build {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(update). It fetches \(update) itself and checks Fleet's signature first.", update)
+    if let update = helperUpdate(status) {
+        return ("Update Helper to \(update)", "", update)
     }
     if let carried = CarriedHelper.version, let build = status.build, status.helper(atLeast: "0"),
        build.compare(carried, options: .numeric) == .orderedAscending {
-        return ("Update Fleet's Helper", "\(name)'s helper is \(build); this app is \(carried).", nil)
+        return ("Update Helper to \(carried)", "", nil)
     }
     return nil
 }
@@ -135,8 +135,8 @@ struct HelperButton: View {
                                 isPresented: Binding { asking != nil } set: { if !$0 { asking = nil } }, titleVisibility: .visible,
                                 presenting: asking) { version in
                 Button("Update") { update(to: version) }
-            } message: { version in
-                Text("It downloads Fleet \(version) from GitHub, checks Fleet's signature, and starts again as \(version). Its readings pause for a few seconds.")
+            } message: { _ in
+                Text("Its readings pause for a few seconds.")
             }
             .alert("The helper was not updated", isPresented: Binding { refusal != nil } set: { if !$0 { refusal = nil } },
                    presenting: refusal) { _ in
@@ -189,11 +189,9 @@ struct HelperInstall: View {
                 switch step {
                 case .ready:
                     Section {
-                        Label("Puts the helper in /usr/local/lib/fleetd and starts it with systemd, as root", systemImage: "shippingbox")
-                        Label("Answers only on the tailnet, at port 4791, and only reads", systemImage: "lock.shield")
-                        Label("Takes Restart and the containers' buttons only with this iPhone's key", systemImage: "key")
-                    } footer: {
-                        Text("Over SSH, signed in as \(Logins.load(mac.id)?.user ?? "the account you give"). An account that is not root needs sudo. To take the helper off later: sudo sh install.sh --remove, from helper/ in Fleet's repository.")
+                        Label("Starts with \(name)", systemImage: "shippingbox")
+                        Label("Reads how \(name) is doing", systemImage: "gauge.with.dots.needle.33percent")
+                        Label("Restarts only when this iPhone asks", systemImage: "key")
                     }
                 case .working(let doing):
                     Section { Label { Text(doing) } icon: { ProgressView() } }
@@ -205,9 +203,9 @@ struct HelperInstall: View {
                             .onSubmit { start() }
                             .accessibilityIdentifier("sudo-password")
                     } header: {
-                        Text("sudo on \(name)")
+                        Text("Password for sudo on \(name)")
                     } footer: {
-                        Text(refused ?? "\(Logins.load(mac.id)?.user ?? "The account") is not root, and sudo asks for its password. It is sent over SSH once and not kept.")
+                        if let refused { Text(refused) }
                     }
                 case .done(let said):
                     Section { Label(said, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
@@ -404,11 +402,11 @@ struct WindowsHelperSteps: View {
                 }
                 Section {
                     Step(number: 1, title: "Download the helper for Windows",
-                         detail: "On \(name), get Fleet-helper-windows.zip from Fleet's releases on GitHub, and unzip it.") {
+                         detail: "Fleet-helper-windows.zip, from Fleet's releases. Unzip it on \(name).") {
                         ShareLink(item: Self.releases) { Label("Send the Link to \(name)", systemImage: "square.and.arrow.up") }
                     }
                     Step(number: 2, title: "Run its installer as administrator",
-                         detail: "Open PowerShell as administrator in the unzipped folder, and run this.") {
+                         detail: "In PowerShell, in the unzipped folder:") {
                         Text(Self.command).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-command")
                         HStack(spacing: 16) {
                             copyButton(Self.command, what: "command")
@@ -416,7 +414,7 @@ struct WindowsHelperSteps: View {
                         }
                     }
                     Step(number: 3, title: "Give it this iPhone\u{2019}s key",
-                         detail: "When it asks for Fleet\u{2019}s key, type or paste this; it doesn\u{2019}t show as you type. With it, \(name) takes Restart from this iPhone alone.") {
+                         detail: "Paste it when the installer asks. It doesn\u{2019}t show as you type.") {
                         let shown = Self.grouped(key)
                         Text(shown).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("windows-key")
                         HStack(spacing: 16) {
@@ -424,8 +422,6 @@ struct WindowsHelperSteps: View {
                             ShareLink(item: shown) { Label("Send", systemImage: "square.and.arrow.up") }.buttonStyle(.borderless)
                         }
                     }
-                } footer: {
-                    Text("The helper starts with Windows and answers on the tailnet at port 4791. It reads how \(name) is doing, and does something only when this iPhone asks: restart, or update itself. To take it off: install.ps1 -Remove.")
                 }
             }
             .navigationTitle(title)

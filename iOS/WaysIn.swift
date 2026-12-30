@@ -107,8 +107,6 @@ struct WaysSheet: View {
                             Label("Add Address\u{2026}", systemImage: "plus")
                         }
                         .accessibilityIdentifier("add-address")
-                    } footer: {
-                        Text("Fleet learns these from \(shown) itself and asks them all at once, the home network first. At home, \(shown) shows its own certificate before Fleet sends its key.")
                     }
                 }
             }
@@ -127,8 +125,6 @@ struct WaysSheet: View {
                     .accessibilityIdentifier("new-address")
                 Button("Add") { add() }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Another address \(shown) answers at: on your home network, or in another Tailscale account.")
             }
         }
     }

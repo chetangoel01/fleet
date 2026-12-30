@@ -3,7 +3,7 @@
 // unlock opens all three on every Mac until Fleet has been out of the front for a minute. While one of them is open and
 // Fleet leaves the front, a cover hides it (the app switcher shows the cover); back after the minute, the cover stays and
 // asks again, and the terminal, files or screen behind it go on as they were. The iPhone's passcode stands in when Face
-// ID fails, as everywhere on iOS. On by default; a switch in the Macs sheet turns it off, which itself asks first. A
+// ID fails, as everywhere on iOS. On by default; a switch in Settings turns it off, which itself asks first. A
 // phone without a passcode has nothing to ask with, so there the switch is off and says why.
 
 import LocalAuthentication
@@ -17,7 +17,7 @@ final class RemoteLock {
     /// `-lockGrace`.
     static let grace: TimeInterval = UserDefaults.standard.double(forKey: "lockGrace") > 0 ? UserDefaults.standard.double(forKey: "lockGrace") : 60
 
-    /// The switch in the Macs sheet.
+    /// The switch in Settings.
     private(set) var enabled: Bool {
         didSet { UserDefaults.standard.set(enabled, forKey: "faceIDLock") }
     }
@@ -91,7 +91,7 @@ final class RemoteLock {
         return true
     }
 
-    /// The switch in the Macs sheet. Turning it off asks first: anyone holding the phone could otherwise.
+    /// The switch in Settings. Turning it off asks first: anyone holding the phone could otherwise.
     func set(_ on: Bool) async {
         guard on != enabled else { return }
         if !on && method != nil {
@@ -255,24 +255,29 @@ private struct LockCoverView: View {
     }
 }
 
-/// The Macs sheet's switch.
-struct RemoteLockSection: View {
+/// The switch in Settings: Face ID (or the passcode) before Terminal, Files or Screen opens. Readings, alerts, Restart and
+/// Sleep never ask. With no passcode on the iPhone there is nothing to ask with, and the row says so in place of the switch.
+struct RemoteLockRow: View {
     var lock = RemoteLock.shared
 
     var body: some View {
         let method = lock.method
-        Section {
-            Toggle("Terminal, Files and Screen", isOn: Binding(get: { lock.on }, set: { on in Task { await lock.set(on) } }))
-                .disabled(method == nil || lock.asking)
-                .accessibilityIdentifier("face-id-lock")
-        } header: {
-            Text(method.map { $0 == .passcode ? "Passcode" : $0.name } ?? "Face ID")
-        } footer: {
-            if method == nil {
-                Text("Set a passcode on this iPhone to have Terminal, Files and Screen ask before they open.")
-            } else {
-                Text("\(method?.name ?? "Face ID") before Terminal, Files or Screen opens on any Mac or the Pi. Once you unlock, they stay open until you've been away from Fleet for a minute. Your Macs' readings, alerts, Restart and Sleep never ask.")
+        // "Require Face ID", as iOS says it for its own apps; the passcode alone where there is no Face ID.
+        let label = Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Require \(method?.name ?? "Face ID")")
+                Text("Terminal, Files & Screen").font(.caption).foregroundStyle(.secondary)
             }
+        } icon: {
+            Image(systemName: method?.symbol ?? "faceid")
+        }
+        if method == nil {
+            LabeledContent { Text("Needs a passcode") } label: { label }
+                .accessibilityIdentifier("face-id-lock")
+        } else {
+            Toggle(isOn: Binding(get: { lock.on }, set: { on in Task { await lock.set(on) } })) { label }
+                .disabled(lock.asking)
+                .accessibilityIdentifier("face-id-lock")
         }
     }
 }

@@ -359,6 +359,7 @@ struct SignIn: View {
     @State private var login: Login
     @State private var copied = false
     @State private var forgotten = false
+    @State private var advanced = false
     @FocusState private var focused: Field?
 
     private enum Field { case user, password }
@@ -389,39 +390,24 @@ struct SignIn: View {
                         .submitLabel(.done)
                         .onSubmit { if !user.isEmpty { save() } }
                         .accessibilityIdentifier("password")
-                } footer: {
-                    if host.isMac {
-                        Text("The account on \(host.name), by its short name, as its home folder is named. Kept in this iPhone's Keychain only. On the Mac, turn on Remote Login for Terminal and Files, and Screen Sharing for its screen, in System Settings > General > Sharing.")
-                    } else {
-                        Text("The account on \(host.name) that ssh signs in to. Kept in this iPhone's Keychain only.")
-                    }
                 }
+                // The key's text is a line of letters to paste, not to read: the button copies it, and carries it for
+                // VoiceOver and the UI tests.
                 if let line = PhoneKey.publicLine {
                     Section {
-                        Text(line).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("phone-key")
-                        Button(copied ? "Copied" : "Copy Key", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        Button(copied ? "Copied" : "Copy This iPhone\u{2019}s Key", systemImage: copied ? "checkmark" : "doc.on.doc") {
                             UIPasteboard.general.string = line
                             withAnimation(.smooth(duration: 0.2)) { copied = true }
                         }
+                        .accessibilityValue(line)
                         .accessibilityIdentifier("copy-key")
-                    } header: {
-                        Text("This iPhone's key")
-                    } footer: {
-                        Text("Add it as a line to ~/.ssh/authorized_keys on \(host.noun), and Terminal and Files sign in without the password. It never leaves this iPhone.")
                     }
                 }
+                // Ports almost never move, and the SSH identity is Fleet's to keep: both out of the way until asked for.
                 Section {
-                    PortField(title: "SSH", port: $login.sshPort, id: "ssh-port")
-                    if host.isMac { PortField(title: "Screen Sharing", port: $login.screenPort, id: "screen-port") }
-                } header: {
-                    Text(host.isMac ? "Ports" : "Port")
-                } footer: {
-                    Text(host.isMac ? "Leave them as they are unless the Mac's services were moved: 22 and 5900." : "Leave it as it is unless ssh was moved: 22.")
-                }
-                if known || KnownHosts.key(for: host.address, port: login.sshPort) != nil {
-                    Section {
+                    DisclosureGroup(isExpanded: $advanced) {
+                        PortField(title: "SSH", port: $login.sshPort, id: "ssh-port")
+                        if host.isMac { PortField(title: "Screen Sharing", port: $login.screenPort, id: "screen-port") }
                         if let key = KnownHosts.key(for: host.address, port: login.sshPort), !forgotten {
                             LabeledContent("SSH identity") { Text(fingerprint(key)).font(.caption.monospaced()).lineLimit(2) }
                             Button("Forget SSH Identity", role: .destructive) {
@@ -429,14 +415,18 @@ struct SignIn: View {
                                 forgotten = true
                             }
                         }
-                        if known {
-                            Button("Sign Out", role: .destructive) {
-                                Logins.save(nil, for: host.address)
-                                dismiss()
-                            }
+                    } label: {
+                        LabeledContent("Advanced") {
+                            if !advanced { Text(host.isMac ? "SSH \(login.sshPort) · Screen \(login.screenPort)" : "SSH \(login.sshPort)") }
                         }
-                    } footer: {
-                        Text("The identity is the one \(host.name) showed the first time. Forget it only after reinstalling or replacing \(host.noun).")
+                    }
+                }
+                if known {
+                    Section {
+                        Button("Sign Out", role: .destructive) {
+                            Logins.save(nil, for: host.address)
+                            dismiss()
+                        }
                     }
                 }
             }
@@ -474,6 +464,7 @@ struct SetUp: View {
     @State private var step = Step.ready
     @State private var ports: Login
     @State private var byPassword = false
+    @State private var advanced = false
     @State private var asking: Task<Void, Never>?
 
     enum Step: Equatable { case ready, asking, refused(String) }
@@ -501,16 +492,14 @@ struct SetUp: View {
                     Section {
                         remoteLogin
                         screenSharing
-                        SetUpRow(state: .done, title: "Account", detail: "\(login.user), named by Fleet's helper")
+                        SetUpRow(state: .done, title: "Account", detail: login.user)
                         if login.hostKeys?.isEmpty == false {
-                            SetUpRow(state: .done, title: "The Mac's identity", detail: "Vouched for by Fleet's helper")
+                            SetUpRow(state: .done, title: "The Mac's identity", detail: "Known")
                         }
                         SetUpRow(state: allowed ? .done : step == .asking ? .waiting : .missing, title: "This iPhone", detail: iPhoneDetail)
                             .accessibilityIdentifier("setup-iphone")
                     } header: {
                         Text("On \(host.name)")
-                    } footer: {
-                        Text("Checked by Fleet's helper on \(host.name) just now.")
                     }
                     Section {
                         let waiting = !allowed && (step == .asking || door.key == nil || mine == nil)
@@ -529,15 +518,16 @@ struct SetUp: View {
                         .foregroundStyle(.white)
                         .listRowBackground(Color.accentColor.opacity(waiting ? 0.45 : 1))
                     } footer: {
-                        Text(buttonNote)
+                        // Only what stands in the way: the button can't ask without Fleet's key.
+                        if door.key == nil, !allowed { Text("Needs Fleet\u{2019}s key first: on a Mac, Fleet\u{2019}s menu \u{203A} Copy iPhone Key.") }
                     }
                     Section {
-                        PortField(title: "SSH", port: $ports.sshPort, id: "ssh-port")
-                        PortField(title: "Screen Sharing", port: $ports.screenPort, id: "screen-port")
-                    } header: {
-                        Text("Ports")
-                    } footer: {
-                        Text("Leave them as they are unless the Mac's services were moved: 22 and 5900.")
+                        DisclosureGroup(isExpanded: $advanced) {
+                            PortField(title: "SSH", port: $ports.sshPort, id: "ssh-port")
+                            PortField(title: "Screen Sharing", port: $ports.screenPort, id: "screen-port")
+                        } label: {
+                            LabeledContent("Advanced") { if !advanced { Text("SSH \(ports.sshPort) · Screen \(ports.screenPort)") } }
+                        }
                     }
                     Section {
                         Button("Sign In with a Password Instead") { byPassword = true }
@@ -566,8 +556,8 @@ struct SetUp: View {
 
     @ViewBuilder private var remoteLogin: some View {
         switch reach {
-        case .answers: SetUpRow(state: .done, title: "Remote Login", detail: "On, for Terminal and Files")
-        case .off: SetUpRow(state: .missing, title: "Remote Login", detail: "Off: turn it on in System Settings > General > Sharing on the Mac")
+        case .answers: SetUpRow(state: .done, title: "Remote Login", detail: "On")
+        case .off: SetUpRow(state: .missing, title: "Remote Login", detail: "Off: turn it on in System Settings \u{203A} General \u{203A} Sharing")
         case .checking, .silent: SetUpRow(state: .waiting, title: "Remote Login", detail: "Not heard from yet")
         }
     }
@@ -575,12 +565,12 @@ struct SetUp: View {
     @ViewBuilder private var screenSharing: some View {
         if case .answers(let screen) = reach, let screen {
             SetUpRow(state: screen ? .done : .missing, title: "Screen Sharing",
-                     detail: screen ? "On, for Screen" : "Off: turn it on in the same Sharing settings, for Screen")
+                     detail: screen ? "On" : "Off: turn it on in the same Sharing settings")
         }
     }
 
     private var iPhoneDetail: String {
-        if allowed { return "Let in: Terminal and Files sign in with its key" }
+        if allowed { return "Let in" }
         switch step {
         case .ready: return "Not let in yet"
         case .asking:
@@ -588,12 +578,6 @@ struct SetUp: View {
                 : "Click Allow in \u{201C}Allow this iPhone?\u{201D} on \(host.name)"
         case .refused(let why): return why
         }
-    }
-
-    private var buttonNote: String {
-        if allowed { return "Screen asks for the Mac's password the first time it opens." }
-        if door.key == nil { return "Asking needs Fleet's key on this iPhone. Copy it on a Mac, from Fleet's menu: Copy iPhone Key, then paste it in Macs." }
-        return "\(host.name) asks \u{201C}Allow this iPhone?\u{201D} on its screen, once. Then Terminal and Files never ask for a password; Screen asks for it the first time."
     }
 
     /// Knocks on the ports as typed, so the rows say whether Remote Login and Screen Sharing answer there: once on

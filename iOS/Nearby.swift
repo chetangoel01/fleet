@@ -374,10 +374,13 @@ struct NearbySection: View {
             ForEach(list) { nearby in
                 Button { picked = nearby } label: { NearbyRow(nearby: nearby) }
             }
+            // A computer shows up here once Fleet is on it: the way to put it there.
+            Link(destination: downloadPage) {
+                Label("Get Fleet for a Mac, PC or Linux", systemImage: "arrow.up.forward.app")
+            }
+            .accessibilityIdentifier("get-fleet")
         } header: {
             Text("On this Wi‑Fi")
-        } footer: {
-            Text("A computer shows up here once Fleet is on it. [Get Fleet for a Mac, Windows PC or Linux machine](\(downloadPage.absoluteString))")
         }
     }
 }
@@ -404,8 +407,6 @@ struct FirstRun: View {
                     Image(systemName: "macbook.and.iphone").font(.system(size: 40, weight: .light)).foregroundStyle(.tint)
                     Text("Watch your computers and restart them from here.")
                         .font(.title3.weight(.semibold))
-                    Text("Pick one on this Wi‑Fi. Its screen and this one will show the same six digits, and you click Allow there.")
-                        .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 6)
                 .listRowBackground(Color.clear)
@@ -414,14 +415,10 @@ struct FirstRun: View {
             NearbySection(picked: $picked)
             Section {
                 Button("Add by Tailscale Address", action: addByAddress)
-            } footer: {
-                Text("Fleet works on this Wi‑Fi without an account. To reach a computer from away, both it and this iPhone need Tailscale.")
             }
             Section {
-                Button("Look Around with Sample Computers") { withAnimation(.smooth(duration: 0.25)) { store.showSamples(true) } }
+                Button("Try Sample Computers") { withAnimation(.smooth(duration: 0.25)) { store.showSamples(true) } }
                     .accessibilityIdentifier("samples-show")
-            } footer: {
-                Text("Four made-up computers, two Macs, a Linux server and a Windows PC, to see what Fleet shows before you set up your own.")
             }
         }
         .onAppear { NearbyBrowser.shared.start() }
@@ -468,16 +465,12 @@ struct PairSheet: View {
                     }
                     .padding(12)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 10))
-                    Text("Fleet goes on by itself once it\u{2019}s running, and \(name) asks there about the six digits this iPhone shows.")
-                        .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     ProgressView().padding(.top, 4)
                 case .opening(let item):
                     Text("Open pairing on \(name)").font(.title3.weight(.semibold))
                     Text("Click Fleet\u{2019}s icon in the menu bar there, then iPhones \u{203A} \(item)")
                         .multilineTextAlignment(.center).foregroundStyle(.secondary)
                         .accessibilityIdentifier("pair-open")
-                    Text("Fleet goes on by itself once it\u{2019}s open, and \(name) asks there about the six digits this iPhone shows.")
-                        .font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     ProgressView().padding(.top, 4)
                 case .showing(let digits):
                     Text("Check \(name)").font(.title3.weight(.semibold))
@@ -498,8 +491,6 @@ struct PairSheet: View {
                     Button("Try Again") { attempt += 1 }.buttonStyle(.bordered)
                 case .busy:
                     Text("\(name) is busy").font(.title3.weight(.semibold))
-                    Text("It\u{2019}s answering another iPhone, or just said no to one. Try again in a moment.")
-                        .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     Button("Try Again") { attempt += 1 }.buttonStyle(.bordered)
                 case .failed(let why):
                     Text(why).font(.title3.weight(.semibold)).multilineTextAlignment(.center)

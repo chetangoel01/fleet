@@ -58,7 +58,7 @@ func pairedPhones() -> [PairedPhone] {
 func forgetPhone(mark: String, name: String) {
     let alert = NSAlert()
     alert.messageText = "Forget “\(name)”?"
-    alert.informativeText = "It can no longer see this Mac or restart it, keep it awake or put it to sleep, until it pairs again on this Wi‑Fi."
+    alert.informativeText = "It can pair again on this Wi‑Fi."
     alert.addButton(withTitle: "Forget")
     alert.addButton(withTitle: "Cancel")
     NSApp.activate()

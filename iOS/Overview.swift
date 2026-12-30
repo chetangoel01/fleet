@@ -5,7 +5,8 @@ import SwiftUI
 struct Overview: View {
     @Environment(Store.self) private var store
     private var tailnet: Tailnet { .shared }
-    @State private var editing = false
+    /// Settings while open, at its top or at Add Computer: as an item, so the sheet gets which one with it.
+    @State private var settings: SettingsOpen?
     @State private var picked: Nearby?          // the computer on this Wi‑Fi being paired with, from the first screen
     @State private var refreshed = 0
     @Namespace private var cards
@@ -15,7 +16,7 @@ struct Overview: View {
             Group {
                 if store.saved.isEmpty {
                     // The computers on this Wi‑Fi to pair with; one on the tailnet is added in the sheet.
-                    FirstRun(picked: $picked) { editing = true }
+                    FirstRun(picked: $picked) { settings = .add }
                 } else {
                     content
                 }
@@ -26,7 +27,7 @@ struct Overview: View {
             .toolbar {
                 if !store.saved.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Macs", systemImage: "list.bullet") { editing = true }
+                        Button("Settings", systemImage: "gearshape") { settings = .top }
                     }
                 }
             }
@@ -35,10 +36,10 @@ struct Overview: View {
                 Group { if name == PiPage.id { PiPage() } else { MacPage(name: name) } }
                     .navigationTransition(.zoom(sourceID: name, in: cards))
             }
-            .sheet(isPresented: $editing) { MacsEditor() }
+            .sheet(item: $settings) { SettingsSheet(adding: $0 == .add) }
         }
         // Here, not on the first screen, so the pairing stays to say the computer is added as the cards take its place;
-        // and on the stack, apart from the Macs sheet on the view inside it.
+        // and on the stack, apart from the Settings sheet on the view inside it.
         .pairingNearby($picked, looking: false)
     }
 
@@ -170,7 +171,7 @@ private struct OutOfReach: View {
             Image(systemName: "network.slash").font(.title2).foregroundStyle(.red).frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(store.saved.contains { $0.watcher == true } ? "Can’t reach your Macs or the Pi" : "Can’t reach your Macs").font(.headline)
-                Text(hint + " Until something answers, they show as out of reach, not as down.")
+                Text(hint)
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { Task { await store.refresh() } } label: {
                     // The words keep the button's width while it asks, so it does not shrink to the spinner.
@@ -191,9 +192,9 @@ private struct OutOfReach: View {
     /// Where the trouble likelier is, by the way Fleet goes to the tailnet.
     private var hint: String {
         switch Tailnet.shared.state {
-        case .running: "Fleet is on your tailnet, so is this iPhone online?"
-        case .starting: "Fleet's Tailscale connection is still coming up."
-        default: "Is Tailscale on on this iPhone?"
+        case .running: "Is this iPhone online?"
+        case .starting: "Tailscale is still connecting."
+        default: "Is Tailscale on?"
         }
     }
 }
@@ -210,11 +211,11 @@ private struct SamplesNote: View {
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Sample computers").font(.headline)
-                    Text("Made up, to look around with. What you do here reaches no real computer, and they go once you add one of your own.")
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Made up").font(.subheadline).foregroundStyle(.secondary)
                 }
+                .frame(minHeight: 34)
             }
             Button { withAnimation(.smooth(duration: 0.25)) { store.showSamples(false) } } label: {
                 Text("Set Up Your Own").frame(maxWidth: .infinity)
@@ -248,9 +249,7 @@ private struct TailnetAsk: View {
                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(again ? "Tailscale signed Fleet out" : "Reach your Macs from anywhere").font(.headline)
-                    Text(again ? "Tailscale ends a device's sign-in after 180 days, unless key expiry is off for it. Until Fleet signs in again, it goes through the Tailscale app on this iPhone."
-                               : "Fleet can join your Tailscale by itself, so your Macs answer even when the Tailscale app on this iPhone is off.")
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 34, alignment: .leading)
                     if case .failed(let reason) = tailnet.state {
                         Text(reason).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("tailnet-failed")
