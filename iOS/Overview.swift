@@ -1,4 +1,4 @@
-// The first screen: what needs attention, a card per Mac with Keep Awake on it, then the downloads.
+// The first screen: what needs attention, then a card per Mac with Keep Awake on it.
 
 import SwiftUI
 
@@ -136,7 +136,6 @@ struct Overview: View {
                 }
                 .animation(.smooth(duration: 0.25), value: macs.map(\.id))
                 .animation(.smooth(duration: 0.25), value: store.pi == nil)
-                Downloads(macs: macs)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 24)
@@ -430,14 +429,13 @@ struct Reading: View {
     }
 }
 
-/// What a Mac is doing, under its readings: the network's speed and the busiest app, what keeps it awake or
-/// when it sleeps, and its downloads while there are any.
+/// What a Mac is doing, under its readings: the network's speed and the busiest app, and what keeps it awake or
+/// when it sleeps.
 private struct Doing: View {
     var status: Status
 
     var body: some View {
         let awake = holders(status)
-        let downloads = status.downloads?.items ?? []
         VStack(alignment: .leading, spacing: 6) {
             Divider().padding(.bottom, 4)
             if let network = status.network, let down = network.downBps, let up = network.upBps {
@@ -452,10 +450,6 @@ private struct Doing: View {
                 Fact(symbol: "cup.and.saucer", text: "Kept awake by \(holdersShort(awake))")
             } else if let minutes = status.awake.sleepAfterMin {
                 Fact(symbol: "moon.zzz", text: minutes == 0 ? "Never sleeps when idle" : "Sleeps after \(minutes) min idle")
-            }
-            if !downloads.isEmpty {
-                let speed = status.downloads?.paused == true ? "paused" : rate(downloads.reduce(0) { $0 + $1.bytesPerS })
-                Fact(symbol: "arrow.down.circle", text: "\(downloads.count) \(downloads.count == 1 ? "download" : "downloads") · \(speed)")
             }
             // A Linux machine's updates while any wait, and what it does for the tailnet (the VPS: exit node and relay).
             if let updates = status.updates, updates.state == "ok", let count = updates.count, count > 0 || updates.rebootRequired == true {

@@ -440,6 +440,12 @@ func place(_ machine: Machine) -> String {
 /// Where a Mac keeps the key its helper's commands need (see the README's *fleetd*).
 let keyFile = "Library/Application Support/Fleet/key"
 
+/// The key this Mac made for the helpers (Copy iPhone Key), which every helper that takes commands holds. Nil until made.
+func helperKey() -> String? {
+    let key = (try? String(contentsOfFile: NSHomeDirectory() + "/" + keyFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return key.utf8.count >= 32 ? key : nil
+}
+
 /// Makes this Mac's key if it has none, then saves it on each other Mac, so all hold the one the
 /// iPhone is given. The key goes over ssh on standard input and is on no command line.
 let keyCommand: String = {
@@ -702,12 +708,11 @@ func containerRows(_ items: [Status.Container], on machine: Machine) -> [Row] {
 func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach, pending: Set<String> = [], now: Date) -> Contents {
     var pi = pi
     pi?.why = reach.silence(of: piName)
-    var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], downloads: [Row] = [], scheduled: [Row] = []
+    var alerts: [Row] = [], macs: [Row] = [], services: [Row] = [], scheduled: [Row] = []
     var afterPi: [Row] = []     // a late backup the Pi's silence explains, under the Pi's own warning
     var fan: [Row] = []         // this Mac's fan profile, on the first screen since there is no other Mac it could mean
-    var containers = 0, running = 0, active = 0, speed = 0.0, jobs = 0, failures = 0
+    var containers = 0, running = 0, jobs = 0, failures = 0
     var stopped: [Row] = []
-    var qbittorrent: URL?
     let dockerHosts = fetched.filter { if case .status(let status) = $0.1 { status.containers.items?.isEmpty == false } else { false } }.count
 
     for (machine, result) in fetched {
@@ -769,15 +774,6 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
             services += mine([unread("Containers on \(machine.name)", status.containers.error)])
         }
 
-        if let items = status.downloads?.items, !items.isEmpty {
-            downloads += mine(items.map { Row(title: $0.name, value: progress($0)) })
-            active += items.count
-            speed += items.reduce(0) { $0 + $1.bytesPerS }
-            qbittorrent = machine.address.flatMap { URL(string: "http://\($0):8080") }
-        } else if status.downloads?.state == "unknown" {
-            downloads += mine([unread("Downloads", status.downloads?.error)])
-        }
-
         let ofThisMac = jobRows(status, on: machine, now: now)
         scheduled += mine(ofThisMac.rows)
         jobs += ofThisMac.jobs
@@ -813,11 +809,6 @@ func menuRows(_ fetched: [(Machine, Fetched)], pi: PiState? = nil, reach: Reach,
         let all = running == containers
         rows.append(Row(title: "Services", value: all ? "\(running) up" : "\(running) of \(containers) up", level: all ? nil : .bad,
                         children: services + (stopped.isEmpty ? [] : [.separator] + stopped), dim: services.contains { $0.dim }))
-    }
-    if !downloads.isEmpty {
-        let value = active == 0 ? "not read" : "\(active) active" + (speed > 0 ? String(format: " · %.1f MB/s", speed / 1_000_000) : "")
-        let open = qbittorrent.map { [Row.separator, Row(title: "Open qBittorrent", action: .open($0))] } ?? []
-        rows.append(Row(title: "Downloads", value: value, children: downloads + open, dim: downloads.contains { $0.dim }))
     }
     if !scheduled.isEmpty {
         rows.append(Row(title: "Scheduled jobs", value: jobCount(jobs: jobs, failures: failures), level: failures > 0 ? .warn : nil,

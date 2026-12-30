@@ -46,7 +46,6 @@ targets:
       - path: FleetWindow.swift
       - path: FleetCurves.swift
       - path: FleetPi.swift
-      - path: FleetDownloads.swift
       - path: FleetSetup.swift
       - path: Shared
       # The helper's launchd job, which the app registers on a Mac where Homebrew did not write one (FleetSetup.swift).

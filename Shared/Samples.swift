@@ -94,7 +94,7 @@ final class Samples {
             let minutes = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "minutes" }?.value.flatMap(Int.init)
             held[name] = .some(minutes.map { now.addingTimeInterval(Double($0) * 60) })
         case "containers" where parts.count == 3: started[name, default: [:]][parts[1]] = now
-        default: break      // fans, downloads, a wake packet: taken, and nothing on a sample shows them
+        default: break      // fans, a wake packet: taken, and nothing on a sample shows them
         }
         return true
     }

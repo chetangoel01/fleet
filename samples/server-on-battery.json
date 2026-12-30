@@ -107,12 +107,6 @@
     "status": "Up About an hour"
    },
    {
-    "name": "qbittorrent",
-    "ports": [],
-    "state": "running",
-    "status": "Up About an hour (healthy)"
-   },
-   {
     "name": "radarr",
     "ports": [
      7878
@@ -235,10 +229,6 @@
     "total_gb": 511.9
    }
   ],
-  "state": "ok"
- },
- "downloads": {
-  "items": [],
   "state": "ok"
  },
  "files": {
