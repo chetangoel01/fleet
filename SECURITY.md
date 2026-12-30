@@ -12,7 +12,7 @@ You'll get a reply as soon as possible. A fix goes out as a new release of the p
 
 Anything that lets someone other than you read a computer's status or make it do something, such as:
 
-- a command (restart, sleep, lock, keep awake, fan profiles, backups, downloads, containers, wake) that is carried out without the computer's key;
+- a command (restart, sleep, lock, keep awake, fan profiles, backups, containers, wake) that is carried out without the computer's key;
 - a helper that answers on a network it shouldn't, or that a web page can reach;
 - a way to get a key, or an iPhone's SSH access, that wasn't given, or to pair an iPhone without someone allowing it on the computer;
 - an installer that leaves files or settings others can change;
@@ -22,7 +22,7 @@ Anything that lets someone other than you read a computer's status or make it do
 
 The helpers do a fixed list of things and nothing else. None runs a command it is sent.
 
-- **On a Mac** (`fleetd`, inside `Fleet.app`, running as you): restart, sleep, lock, keep awake, Time Machine's Back Up Now, fan profiles where the separate fan controller is installed, pausing and resuming downloads, waking another Mac, starting containers, and asking you on screen whether to let an iPhone's SSH key in.
+- **On a Mac** (`fleetd`, inside `Fleet.app`, running as you): restart, sleep, lock, keep awake, Time Machine's Back Up Now, fan profiles where the separate fan controller is installed, waking another Mac, starting containers, and asking you on screen whether to let an iPhone's SSH key in.
 - **On Linux** (`helper/`, running as root under systemd): restart, and starting or restarting containers.
 - **On Windows** (`helper/`, running as the system account): restart.
 
