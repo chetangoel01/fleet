@@ -4,7 +4,7 @@ The words and answers for Fleet's App Store Connect record, kept here so they ch
 
 ## Name and subtitle
 
-- **Name** (30 characters at most): `Fleet`. App Store names are unique, and "Fleet: Mobile Fleet Management" already exists, so if `Fleet` is taken: `Fleet for Home Computers`.
+- **Name** (30 characters at most): `Homefleet: Remote Access`, chetan's pick on 2026-12-31. App Store names are unique: plain `Fleet` and plain `Homefleet` are taken. On the iPhone's home screen the app is still called Fleet (`CFBundleDisplayName`).
 - **Subtitle** (30): `See and restart your computers`
 - **Category:** Utilities. Secondary: Developer Tools.
 - **Copyright:** `2026 Chetan Goel`
