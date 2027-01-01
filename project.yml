@@ -48,6 +48,7 @@ targets:
       - path: FleetPi.swift
       - path: FleetSetup.swift
       - path: FleetNotices.swift
+      - path: FleetWelcome.swift
       - path: Shared
       # The app's icon (drawn from iOS/icon/fleet-icon-mac.svg). Xcode makes Contents/Resources/AppIcon.icns from it,
       # which Finder shows and fleetd's "Allow iPhone?" question puts in place of its warning triangle.

@@ -106,6 +106,10 @@ struct Overview: View {
                     }
                     .transition(.opacity)
                 }
+                // What is left to set up on a computer just paired, once it has answered (SetupCard.swift).
+                ForEach(macs.filter { $0.saved.setup == true && $0.status != nil }) { mac in
+                    SetupCard(mac: mac).transition(.opacity)
+                }
                 VStack(spacing: 12) {
                     ForEach(macs) { mac in
                         NavigationLink(value: mac.id) {
@@ -145,6 +149,7 @@ struct Overview: View {
             .animation(.smooth(duration: 0.25), value: store.cutOff)
             .animation(.smooth(duration: 0.25), value: ask)
             .animation(.smooth(duration: 0.25), value: tailnet.joinedAt)
+            .animation(.smooth(duration: 0.25), value: macs.filter { $0.saved.setup == true }.map(\.id))
         }
         // Just signed in: every Mac is asked again across the new connection, and the green line goes a few seconds later.
         .task(id: "\(tailnet.joinedAt?.timeIntervalSince1970 ?? 0) \(tailnet.isRunning)") {

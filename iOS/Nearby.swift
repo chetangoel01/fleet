@@ -7,8 +7,9 @@ import Network
 import SwiftUI
 import UIKit
 
-/// Where a person gets Fleet for a computer that is not on the list yet.
-let downloadPage = URL(string: "https://github.com/chetangoel01/fleet/releases/latest")!
+/// Where a person gets Fleet for a computer that is not on the list yet: the site's downloads, a Mac's, a Linux machine's
+/// and a Windows PC's side by side.
+let downloadPage = URL(string: "https://chetangoel01.github.io/fleet/#download")!
 
 /// A computer Bonjour found on this Wi‑Fi, as its helper describes itself: its name, what it is, its model, and the start
 /// of its certificate's fingerprint, which tells it apart from any other and finds it again at a new address.
@@ -42,16 +43,18 @@ final class NearbyBrowser {
     @ObservationIgnored private var users = 0
     /// A UI test's scratch helper, at an address in place of Bonjour (`-nearbyHelper 127.0.0.1:4798`), a Mac's or, with
     /// `-nearbyKind linux`, a Linux machine's.
-    @ObservationIgnored private let standIn = UserDefaults.standard.string(forKey: "nearbyHelper")
+    @ObservationIgnored private let standInAddress = UserDefaults.standard.string(forKey: "nearbyHelper")
     @ObservationIgnored private let standInKind = UserDefaults.standard.string(forKey: "nearbyKind") ?? "mac"
     /// The name it goes by, `-nearbyName studio`, for pictures; scratch-mac or scratch-linux without it.
     @ObservationIgnored private let standInName = UserDefaults.standard.string(forKey: "nearbyName")
+    /// Whether a UI test's stand-in is in Bonjour's place, which is on this Wi‑Fi whatever the simulator's network is.
+    var standIn: Bool { standInAddress != nil }
 
     func start() {
         users += 1
         guard browser == nil else { return }
         looking = true
-        if let standIn, let colon = standIn.lastIndex(of: ":"), let port = NWEndpoint.Port(String(standIn[standIn.index(after: colon)...])) {
+        if let standIn = standInAddress, let colon = standIn.lastIndex(of: ":"), let port = NWEndpoint.Port(String(standIn[standIn.index(after: colon)...])) {
             found = [Nearby(name: standInName ?? "scratch-\(standInKind)", kind: standInKind, model: standInKind == "mac" ? "Mac16,10" : "Linux computer",
                             id: "scratch", endpoint: .hostPort(host: NWEndpoint.Host(String(standIn[..<colon])), port: port))]
             return
@@ -188,7 +191,8 @@ final class Pairing {
     enum Step: Equatable {
         case connecting
         case waiting(String)        // a Linux machine or Windows PC with nobody at `fleetd --pair`: what to run there
-        case opening(String)        // a Mac not taking pairing: the item in Fleet's menu there that opens it
+        case opening(String, window: String?)   // a Mac not taking pairing: the item in Fleet's menu there that opens it, and
+                                                // from 0.4.14 the button at the top of Fleet's window there, which opening Fleet shows
         case showing(String)        // the six digits, while the computer asks
         case added
         case refused                // Don't Allow
@@ -237,7 +241,7 @@ final class Pairing {
             begun = await answer(learner, request(base, "pair/begin", ["X-Fleet-Name": phoneName, "X-Fleet-Commit": commitment]))
             guard let waiting = begun, [423, 429].contains(waiting.code), Date() < giveUp, !Task.isCancelled else { break }
             if waiting.code == 423 {
-                step = if let open = waiting.body["open"] as? String { .opening(open) }
+                step = if let open = waiting.body["open"] as? String { .opening(open, window: waiting.body["window"] as? String) }
                        else { .waiting(waiting.body["run"] as? String ?? "sudo fleetd --pair") }
             }
             try? await Task.sleep(for: .seconds(2))
@@ -319,6 +323,8 @@ final class Pairing {
 /// A found computer as a row: its picture by kind and model, its name, what it is.
 struct NearbyRow: View {
     var nearby: Nearby
+    /// A "Pair" button's look in place of the chevron, on the first screen, where pairing is the one thing to do.
+    var pair = false
     var body: some View {
         HStack(spacing: 14) {
             Group {
@@ -335,7 +341,13 @@ struct NearbyRow: View {
                 Text(modelName(nearby.model) ?? nearby.kindName).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            if pair {
+                Text("Pair").font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+            } else {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -351,6 +363,10 @@ struct NearbyRow: View {
 struct NearbySection: View {
     @Environment(Store.self) private var store
     @Binding var picked: Nearby?
+    /// The first screen's: rows with Pair, the looking line saying so once a long look found nothing, and no link to get
+    /// Fleet, which its own section offers to send.
+    var first = false
+    var quiet = false           // looked for a while and found nothing
     private var browser: NearbyBrowser { .shared }
 
     var body: some View {
@@ -366,19 +382,24 @@ struct NearbySection: View {
             } else if list.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(browser.found.isEmpty ? "Looking for computers with Fleet\u{2026}" : "Every computer here is added")
+                    Text(browser.found.isEmpty ? quiet ? "No computer with Fleet here yet" : "Looking for computers with Fleet\u{2026}"
+                         : "Every computer here is added")
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityIdentifier("nearby-looking")
             }
             ForEach(list) { nearby in
-                Button { picked = nearby } label: { NearbyRow(nearby: nearby) }
+                // Plain, so the row keeps its own colours: a list's button tints its whole label, name and model too.
+                Button { picked = nearby } label: { NearbyRow(nearby: nearby, pair: first) }
+                    .buttonStyle(.plain)
             }
-            // A computer shows up here once Fleet is on it: the way to put it there.
-            Link(destination: downloadPage) {
-                Label("Get Fleet for a Mac, PC or Linux", systemImage: "arrow.up.forward.app")
+            if !first {
+                // A computer shows up here once Fleet is on it: the way to put it there.
+                Link(destination: downloadPage) {
+                    Label("Get Fleet for a Mac, PC or Linux", systemImage: "arrow.up.forward.app")
+                }
+                .accessibilityIdentifier("get-fleet")
             }
-            .accessibilityIdentifier("get-fleet")
         } header: {
             Text("On this Wi‑Fi")
         }
@@ -394,35 +415,182 @@ extension View {
     }
 }
 
-/// The first screen until a computer is added: what Fleet is for, and the computers on this Wi‑Fi to add.
+/// The first screen until a computer is added: Fleet's stack of computers, their lights off, and one button that looks
+/// on this Wi‑Fi. The look begins at that tap, so iOS asks whether Fleet may look on the local network right after the
+/// person asked it to; from then on it begins by itself. Each computer found lights one light, and pairs in a tap. A
+/// computer without Fleet yet is a link away: sent to it by AirDrop, Messages or Mail. Off Wi‑Fi, it says so.
 struct FirstRun: View {
     @Environment(Store.self) private var store
     @Binding var picked: Nearby?
     var addByAddress: () -> Void
+    /// Whether the person has tapped Find Computers once, on this iPhone (`-nearbyAsked NO` for a UI test of the first tap).
+    @State private var asked = UserDefaults.standard.bool(forKey: "nearbyAsked")
+    @State private var looking = false
+    @State private var quiet = false
+    @State private var network = HomeNetwork()
+    private var browser: NearbyBrowser { .shared }
 
     var body: some View {
+        let added = Set(store.saved.compactMap { $0.pin.map { String($0.prefix(16)) } })
+        let found = browser.found.filter { !added.contains($0.id) }.count
+        let onWiFi = network.onWiFi || browser.standIn
         List {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Image(systemName: "macbook.and.iphone").font(.system(size: 40, weight: .light)).foregroundStyle(.tint)
-                    Text("Watch your computers and restart them from here.")
-                        .font(.title3.weight(.semibold))
+                VStack(spacing: 14) {
+                    StackMark(lit: looking && onWiFi ? found : 0, looking: looking && onWiFi && !browser.denied)
+                        .frame(width: 124)
+                        .padding(.bottom, 6)
+                    Text("Find your computers").font(.title2.weight(.bold))
+                    Text("On this Wi\u{2011}Fi. No account.").foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+                .padding(.top, 8)
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("first-run")
             }
-            NearbySection(picked: $picked)
-            Section {
-                Button("Add by Tailscale Address", action: addByAddress)
+            if !asked {
+                Section {
+                    Button {
+                        asked = true
+                        UserDefaults.standard.set(true, forKey: "nearbyAsked")
+                        begin()
+                    } label: {
+                        Text("Find Computers").font(.headline).frame(maxWidth: .infinity, minHeight: 34)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .accessibilityIdentifier("find-computers")
+                }
+            } else if !onWiFi {
+                Section {
+                    Label("Join your home Wi\u{2011}Fi to find your computers.", systemImage: "wifi.slash")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("nearby-off-wifi")
+                }
+            } else {
+                NearbySection(picked: $picked, first: true, quiet: quiet)
+            }
+            if asked {
+                // A computer shows up here once Fleet is on it: the link to put it there, sent to that computer.
+                Section {
+                    ShareLink(item: downloadPage, subject: Text("Fleet"), message: Text("Fleet for this computer")) {
+                        Label("Send Fleet to a Computer", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("send-fleet")
+                } header: {
+                    Text("Not here yet?")
+                }
             }
             Section {
                 Button("Try Sample Computers") { withAnimation(.smooth(duration: 0.25)) { store.showSamples(true) } }
                     .accessibilityIdentifier("samples-show")
+                Button("Add by Tailscale Address", action: addByAddress)
+                    .accessibilityIdentifier("add-by-address")
             }
         }
-        .onAppear { NearbyBrowser.shared.start() }
-        .onDisappear { NearbyBrowser.shared.stop() }
+        .animation(.smooth(duration: 0.25), value: asked)
+        .animation(.smooth(duration: 0.25), value: found)
+        .animation(.smooth(duration: 0.25), value: onWiFi)
+        .onAppear {
+            network.start()
+            if asked { begin() }
+        }
+        .onDisappear {
+            network.stop()
+            if looking { NearbyBrowser.shared.stop() }
+            looking = false
+        }
+        // After 15 seconds of looking with nothing found, the looking line says so.
+        .task(id: looking) {
+            quiet = false
+            guard looking, (try? await Task.sleep(for: .seconds(15))) != nil else { return }
+            quiet = true
+        }
+    }
+
+    private func begin() {
+        guard !looking else { return }
+        looking = true
+        NearbyBrowser.shared.start()
+    }
+}
+
+/// Whether this iPhone is on a Wi‑Fi (or wired) network, where Bonjour can find computers: on cellular alone it cannot.
+@MainActor @Observable
+final class HomeNetwork {
+    private(set) var onWiFi = true
+    @ObservationIgnored private var monitor: NWPathMonitor?
+
+    func start() {
+        guard monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            // No network at all, or cellular alone: off Wi‑Fi. Anything else may be a home network.
+            let local = path.availableInterfaces.contains { $0.type == .wifi || $0.type == .wiredEthernet }
+            let off = path.status != .satisfied || (!local && path.availableInterfaces.contains { $0.type == .cellular })
+            MainActor.assumeIsolated { self.onWiFi = !off }
+        }
+        monitor.start(queue: .main)
+        self.monitor = monitor
+    }
+
+    func stop() {
+        monitor?.cancel()
+        monitor = nil
+    }
+}
+
+/// Fleet's logo, three computers stacked, each with a light: off until looking, a blinking amber on the next while
+/// looking, green on one for each computer found.
+struct StackMark: View {
+    var lit: Int
+    var looking: Bool
+    @State private var blink = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // Drawn in the logo's own box, 120 by 104, and scaled to the width given.
+        GeometryReader { box in
+            let scale = box.size.width / 120
+            ZStack(alignment: .topLeading) {
+                ForEach(0..<3, id: \.self) { index in
+                    let y = (4 + Double(index) * 34) * scale
+                    RoundedRectangle(cornerRadius: 8.5 * scale, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(white: 0.3), Color(white: 0.115)], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 108 * scale, height: 27 * scale)
+                        .offset(x: 6 * scale, y: y)
+                    Capsule().fill(.black.opacity(0.45))
+                        .frame(width: 32 * scale, height: 3 * scale)
+                        .offset(x: 18 * scale, y: y + 12 * scale)
+                    light(index, scale: scale)
+                        .offset(x: (96 - 9) * scale, y: y + (13.5 - 9) * scale)
+                }
+            }
+        }
+        .aspectRatio(120 / 104, contentMode: .fit)
+        .onAppear { blink = true }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func light(_ index: Int, scale: Double) -> some View {
+        ZStack {
+            if index < lit {
+                Circle().fill(RadialGradient(colors: [Color(red: 0.73, green: 1, blue: 0.69), .green, .green.opacity(0)],
+                                             center: .center, startRadius: 0, endRadius: 9 * scale))
+                Circle().fill(Color(red: 0.43, green: 1, blue: 0.5)).frame(width: 6.8 * scale, height: 6.8 * scale)
+            } else if looking && index == lit {
+                Circle().fill(Color.yellow).frame(width: 6.8 * scale, height: 6.8 * scale)
+                    .opacity(reduceMotion ? 1 : blink ? 1 : 0.25)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.7).repeatForever(), value: blink)
+            } else {
+                Circle().fill(Color(white: 0.37)).frame(width: 6.8 * scale, height: 6.8 * scale)
+            }
+        }
+        .frame(width: 18 * scale, height: 18 * scale)
     }
 }
 
@@ -466,11 +634,19 @@ struct PairSheet: View {
                     .padding(12)
                     .background(.fill.tertiary, in: .rect(cornerRadius: 10))
                     ProgressView().padding(.top, 4)
-                case .opening(let item):
-                    Text("Open pairing on \(name)").font(.title3.weight(.semibold))
-                    Text("Click Fleet\u{2019}s icon in the menu bar there, then iPhones \u{203A} \(item)")
-                        .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("pair-open")
+                case .opening(let item, let window):
+                    if let window {
+                        // Opening Fleet there shows its window, which opens pairing by itself until a first iPhone is in.
+                        Text("Open Fleet on \(name)").font(.title3.weight(.semibold))
+                        Text("Then click \(window) at the top of its window.")
+                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("pair-open")
+                    } else {
+                        Text("Open pairing on \(name)").font(.title3.weight(.semibold))
+                        Text("Click Fleet\u{2019}s icon in the menu bar there, then iPhones \u{203A} \(item)")
+                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("pair-open")
+                    }
                     ProgressView().padding(.top, 4)
                 case .showing(let digits):
                     Text("Check \(name)").font(.title3.weight(.semibold))

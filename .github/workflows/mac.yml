@@ -75,7 +75,7 @@ jobs:
           launchctl print "gui/$(id -u)/com.chetangoel.fleetd" | grep -E "state|program|path" | head -5
           python3 -c "import json; s = json.load(open('status.json')); print({k: s.get(k) for k in ('host', 'build', 'commands', 'lan')})"
           sleep 5
-          screencapture -x first-open.png             # what someone new sees once Fleet is open: no window of its own
+          screencapture -x first-open.png             # what someone new sees once Fleet is open: its window, with Pair your iPhone
       - name: Opened again, its window
         run: |
           open /Applications/Fleet.app

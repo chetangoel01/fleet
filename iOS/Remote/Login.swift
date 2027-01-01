@@ -36,6 +36,12 @@ enum Logins {
                                       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
     }
 
+    /// Forgets every login kept, for a UI test that must start with none (`-forgetLogins YES`): the simulator's Keychain
+    /// outlives each test, and a login one test saved for 127.0.0.1 was taken by the next as its own.
+    static func forgetAll() {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+    }
+
     /// The user name last typed for any Mac, offered for the next one: the same person's Macs often share it.
     static var lastUser: String? {
         get { UserDefaults.standard.string(forKey: "lastUser") }

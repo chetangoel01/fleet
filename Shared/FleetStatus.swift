@@ -35,6 +35,8 @@ struct Status: Decodable {
     var syncthing: Syncthing?
     var history: History?
     var remoteLogin: RemoteLogin?   // for setting up Terminal and Files, from 0.4.9
+    /// What a Mac's helper brings up on its screen when asked, "sharing" and "tailscale" (`/open/<place>`), from 0.4.14.
+    var opens: [String]?
     var time: Date?                 // the helper's clock when it answered
     /// What a helper on another system says it is: "linux" or "windows" (helper/). A Mac's helper says nothing.
     var system: String?

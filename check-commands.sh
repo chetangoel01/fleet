@@ -31,6 +31,10 @@
 # could fail, each checked below: taken without the key; the lock failing and the helper saying the screen is locked.
 # That the real lock locks, and that the helper answers behind a locked screen, only a real Mac can show.
 #
+# The open command runs a stand-in for `open` that only writes down what it was given: nothing opens on this Mac. How
+# it could fail, each checked below: taken without the key; a place other than Sharing or Tailscale opened; the stand-in
+# failing and the helper saying it opened; the status not naming what it opens.
+#
 # The backup command runs a stand-in for `tmutil`: no backup is started. How it could fail, each checked below:
 # taken without the key; `tmutil` refusing and the helper saying a backup started; `tmutil` taking the request and
 # starting nothing, as it does on a Mac with no backup disk, and the helper saying one started.
@@ -87,6 +91,7 @@ other=$(head -c 32 /dev/urandom | xxd -p -c 64)
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\necho asked >> "$0.given"' > $dir/restart; chmod +x $dir/restart
 cp $dir/restart $dir/sleep
 cp $dir/restart $dir/lock
+print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\necho "$*" >> "$0.given"' > $dir/open; chmod +x $dir/open
 # `startbackup` is written down, fails while .refuses is there, and starts a backup unless .idle is; `status` says whether one runs.
 cat > $dir/tmutil <<'SH'
 #!/bin/sh
@@ -100,7 +105,7 @@ wakeport=40009
 sleeper=02:11:22:33:44:55       # locally administered: no network card is made with it
 print '#!/bin/sh\n[ -e "$0.refuses" ] && exit 1\n[ -e "$0.slow" ] && { sleep 20; echo done > "$0.finished"; exit 0; }\nprintf "%s|%s\\n" "$1" "$(cat)" >> "$0.given"' > $dir/apply; chmod +x $dir/apply
 $bin --port $port --docker-socket $sock --key-file $dir/key --apply-profile $dir/apply --sleep-tool $dir/sleep --restart-tool $dir/restart \
-    --lock-tool $dir/lock --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport --logout-notices fleet.check.$$ 2>/dev/null &
+    --lock-tool $dir/lock --open-tool $dir/open --backup-tool $dir/tmutil --links-file $dir/links.plist --wake-port $wakeport --logout-notices fleet.check.$$ 2>/dev/null &
 helper=$!
 # Every packet that reaches this Mac on the wake port, a line each, in hex.
 /usr/bin/python3 -I - $wakeport $dir/heard <<'PY' &
@@ -247,6 +252,16 @@ check "lock: without the key, with a wrong one, as a GET, with Origin: refused, 
 check "lock: with the key, asked for once" "$(send $url/power/lock) $(locks)" "200 1"
 touch $dir/lock.refuses
 check "lock: a lock that fails is not reported as locked" "$(send $url/power/lock) $(locks)" "502 1"
+
+opened() { [[ -e $dir/open.given ]] && tr '\n' '|' < $dir/open.given | sed 's/|$//' || print nothing; }
+opens() { curl -s -m 8 $url/status | /usr/bin/python3 -I -c 'import json,sys; print(",".join(json.load(sys.stdin).get("opens") or []))'; }
+check "open: without the key, with a wrong one, as a GET, with Origin, or a place it does not open: refused, and nothing opened" "$(code -X POST -H 'X-Fleet: 1' $url/open/sharing) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/open/sharing) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/open/sharing) $(send -H 'Origin: http://example.com' $url/open/sharing) $(send $url/open/terminal) $(send $url/open/) $(send $url/open/sharing/x) $(opened)" "404 404 404 404 404 404 404 nothing"
+check "open: Sharing settings, with the key" "$(send $url/open/sharing) $(opened)" "200 x-apple.systempreferences:com.apple.Sharing-Settings.extension"
+if [[ -d /Applications/Tailscale.app ]]; then there="-a /Applications/Tailscale.app"; else there="macappstore://apps.apple.com/app/id1475387142"; fi
+check "open: Tailscale, the app where it is there, else its App Store page" "$(send $url/open/tailscale) $(opened)" "200 x-apple.systempreferences:com.apple.Sharing-Settings.extension|$there"
+touch $dir/open.refuses
+check "open: \`open\` failing is not reported as opened" "$(send $url/open/sharing)" "502"
+check "open: the status names the places it opens" "$(opens)" "sharing,tailscale"
 
 backups() { [[ -e $dir/tmutil.given ]] && wc -l < $dir/tmutil.given | tr -d ' ' || print 0; }
 check "backup: without the key, with a wrong one, as a GET, with Origin: refused, and nothing asked for" "$(code -X POST -H 'X-Fleet: 1' $url/backup/start) $(code -X POST -H 'X-Fleet: 1' -H "X-Fleet-Key: $other" $url/backup/start) $(code -H 'X-Fleet: 1' -H "X-Fleet-Key: $key" $url/backup/start) $(send -H 'Origin: http://example.com' $url/backup/start) $(backups)" "404 404 404 404 0"

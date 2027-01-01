@@ -1625,7 +1625,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu?.addItem(holder)
         fleet.changed = { [weak self] in self?.show() }
         startHelper()               // on a Mac where Fleet was not put by Homebrew, the first time it opens
-        takePairingOnFirstOpen()    // so an iPhone can pair at once, the first time Fleet opens on a Mac
+        // So an iPhone can pair at once, the first time Fleet opens on a Mac: the window opens, with Pair your iPhone.
+        if takePairingOnFirstOpen() { openWindow(.overview) }
         fleet.refresh()
         takeKeyOffClipboard()       // a key left there when Fleet last stopped
         let arguments = CommandLine.arguments
@@ -1680,9 +1681,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Opening the app while it is running (from Finder, Spotlight or `open`) shows its window.
+    /// Opening the app while it is running (from Finder, Spotlight or `open`) shows its window, and until a first iPhone is
+    /// paired opens pairing too (`Welcome.reopened`).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        openWindow()
+        Welcome.reopened()
         return false
     }
 

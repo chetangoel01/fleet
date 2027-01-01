@@ -22,6 +22,7 @@ struct FleetPhone: App {
         routedSession = { @Sendable url in await Tailnet.session(for: url) }
         pinnedRoute = { @Sendable url, pin in await Tailnet.pinnedSession(for: url, pin: pin) }
         for account in Tailnet.accounts { account.start("launch") }
+        if UserDefaults.standard.bool(forKey: "forgetLogins") { Logins.forgetAll() }
     }
 
     var body: some Scene {
@@ -107,6 +108,11 @@ struct Saved: Codable, Hashable, Identifiable {
     /// Set when it is added: its first answer then sets `alwaysOn` (on, unless it runs on a battery), unless a tap on its
     /// bell in Settings decided first.
     var guessing: Bool?
+    /// Set when it is paired on this Wi‑Fi: the overview shows its "Finish setting up" card (SetupCard.swift) until what it
+    /// offers is set up or the card is hidden. `away` is set once it has answered across Tailscale, as the card's Away
+    /// from Home sheet checks.
+    var setup: Bool?
+    var away: Bool?
     var id: String { name }
     /// The address of a computer paired over the home network, for Terminal and Files: its helper's, without the port.
     var lanHost: String? { lan.map(Self.host) }
@@ -364,8 +370,14 @@ final class Store {
         var name = shown
         if saved.contains(where: { $0.name.lowercased() == name.lowercased() }) { name += " (\(address.prefix { $0 != ":" }))" }
         saved.append(Saved(name: name, title: shown, model: nearby.model, system: nearby.kind == "mac" ? nil : nearby.kind, pin: pin, lan: address,
-                           guessing: true))
+                           guessing: true, setup: true))
         Task { await refresh(named: name) }
+    }
+
+    /// Changes what is kept of one computer, by its name, if it is still on the list.
+    func change(_ name: String, _ change: (inout Saved) -> Void) {
+        guard let index = saved.firstIndex(where: { $0.name == name }) else { return }
+        change(&saved[index])
     }
 
     /// Asks a computer paired over the home network to forget this iPhone, and forgets its key here. The computer may be

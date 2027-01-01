@@ -26,6 +26,7 @@ var sleepTool = ["/usr/bin/pmset", "sleepnow"]     // --sleep-tool names a stand
 var restartTool = ["/usr/bin/osascript", "-e", "tell application \"System Events\" to restart"]   // --restart-tool names a stand-in, for the check
 var applyProfile = ["/usr/bin/sudo", "-n", "/Library/Application Support/Cooler/apply-profile"]   // --apply-profile names a stand-in, for the check
 var lockTool: [String]?                             // --lock-tool names a stand-in, for the check
+var openTool = "/usr/bin/open"                      // --open-tool names a stand-in, for the check
 var backupTool = "/usr/bin/tmutil"                  // --backup-tool names a stand-in, for the check
 /// Where Fleet on this Mac keeps what waking each other Mac takes (FleetMenu.swift's `links`). `--links-file` names another, for the check.
 var linksFile = NSHomeDirectory() + "/Library/Preferences/com.chetangoel.fleet.plist"
@@ -71,6 +72,7 @@ while let argument = arguments.next() {
     case "--sleep-tool": sleepTool = [arguments.next() ?? ""]
     case "--restart-tool": restartTool = [arguments.next() ?? ""]
     case "--lock-tool": lockTool = [arguments.next() ?? ""]
+    case "--open-tool": openTool = arguments.next() ?? openTool
     case "--backup-tool": backupTool = arguments.next() ?? backupTool
     case "--links-file": linksFile = arguments.next() ?? linksFile
     case "--wake-port": wakePort = UInt16(arguments.next() ?? "") ?? wakePort
@@ -781,6 +783,25 @@ func lockCommand(_ target: String) -> (() -> Bool)? {
         }
         return false
     }
+}
+
+/// The places an iPhone setting up this Mac may bring up on its screen, for the person there to finish what only they can:
+/// Sharing in System Settings (Remote Login, Screen Sharing), and Tailscale: the app when it is there, else its page in
+/// the Mac App Store. Nothing else can be opened this way, and nothing is switched on: the person at the Mac does that.
+let openPlaces = ["sharing", "tailscale"]
+
+/// "/open/sharing" or "/open/tailscale" as the work to do, or nil when the command is not one of those.
+func openCommand(_ target: String) -> (() -> Bool)? {
+    guard target.hasPrefix("/open/"), openPlaces.contains(String(target.dropFirst("/open/".count))) else { return nil }
+    let place: [String]
+    if target == "/open/sharing" {
+        place = ["x-apple.systempreferences:com.apple.Sharing-Settings.extension"]
+    } else if FileManager.default.fileExists(atPath: "/Applications/Tailscale.app") {
+        place = ["-a", "/Applications/Tailscale.app"]
+    } else {
+        place = ["macappstore://apps.apple.com/app/id1475387142"]
+    }
+    return { (try? run(openTool, place, mustSucceed: true, timeout: 10)) != nil }
 }
 
 /// Whether Time Machine is backing up now.
@@ -1556,6 +1577,7 @@ func status() -> [String: Any] {
     result["phones"] = phones().map(\.mark)
     if let lanFingerprint { result["lan"] = ["port": Int(lanPort), "fingerprint": lanFingerprint] }
     result["remote_login"] = remoteLogin()
+    result["opens"] = openPlaces
     if screenLocked() { result["locked"] = true }
     if restartTurnedOff() { result["restart_off"] = true }
     if let app = stoppedBy.value { result["restart_stopped_by"] = app }
@@ -1865,7 +1887,8 @@ func pairingAnswer(_ target: String, _ lines: [String]) -> (code: String, body: 
         // Pairing is closed: the iPhone says where to open it, and tries again until it is. "run" is for iPhones
         // with Fleet from before 0.4.12, which show it as what to run.
         guard pairingOpen() else {
-            return ("423 Locked", ["error": "this Mac is not taking pairing now", "open": "Pair an iPhone\u{2026}",
+            // "window" is for iPhones from 0.4.14: opening Fleet there opens its window, with Pair iPhone at its top.
+            return ("423 Locked", ["error": "this Mac is not taking pairing now", "open": "Pair an iPhone\u{2026}", "window": "Pair iPhone",
                                    "run": "Pair an iPhone\u{2026} in Fleet\u{2019}s menu", "host": hostName()])
         }
         let now = Date()
@@ -2090,7 +2113,7 @@ func respond(_ connection: NWConnection, _ lines: [String], lan: Bool) {
     } else if let command, letIn, awakeCommand(command) {
         answer("200 OK")
     } else if let command, keyed(lines), let job = containerCommand(command) ?? fanCommand(command) ?? restartCommand(command) ?? sleepCommand(command)
-                ?? lockCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? allowCommand(command, lines) ?? forgetCommand(command, lines) {
+                ?? lockCommand(command) ?? openCommand(command) ?? backupCommand(command) ?? wakeCommand(command) ?? allowCommand(command, lines) ?? forgetCommand(command, lines) {
         // Off this queue, which the status is answered on: a restart takes as long as the container takes to stop.
         DispatchQueue.global(qos: .utility).async {
             let did = job()
