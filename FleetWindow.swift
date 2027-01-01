@@ -57,6 +57,9 @@ func openWindow(_ page: Page? = nil, printNumber: Bool = false, checkHeight: CGF
     }
     NSApp.activate()
     window?.makeKeyAndOrderFront(nil)
+    // Fleet has no Dock icon, and macOS may not bring it forward when it asks, as on its first open (the window stayed
+    // behind, inactive, on the check's clean Macs, 2027-01-01): the window comes to the front all the same.
+    if !NSApp.isActive { window?.orderFrontRegardless() }
     fleet.refresh(unlessWithin: 5)
     if printNumber {
         print(window?.windowNumber ?? 0)

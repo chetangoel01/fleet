@@ -389,7 +389,9 @@ struct NearbySection: View {
                 .accessibilityIdentifier("nearby-looking")
             }
             ForEach(list) { nearby in
+                // Plain, so the row keeps its own colours: a list's button tints its whole label, name and model too.
                 Button { picked = nearby } label: { NearbyRow(nearby: nearby, pair: first) }
+                    .buttonStyle(.plain)
             }
             if !first {
                 // A computer shows up here once Fleet is on it: the way to put it there.
