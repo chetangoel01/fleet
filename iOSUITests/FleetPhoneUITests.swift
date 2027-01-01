@@ -22,7 +22,7 @@ final class FleetPhoneUITests: XCTestCase {
         // An empty list of Macs for this run only (the argument domain is never saved), so it starts on the empty screen.
         app.launchArguments = ["-macs", "<5b5d>"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["first-run"].waitForExistence(timeout: 5))
         keep("empty")
 
         app.buttons["Add by Tailscale Address"].tap()
@@ -444,7 +444,8 @@ final class FleetPhoneUITests: XCTestCase {
         let dir = URL(fileURLWithPath: stand)
         let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
         continueAfterFailure = false
-        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO", "-nearbyAsked", "NO"]
+        // No login kept from another test: testRemoteSetup saves one for 127.0.0.1, which this computer is too.
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO", "-nearbyAsked", "NO", "-forgetLogins", "YES"]
         app.launch()
 
         // The first screen looks only once asked to, so iOS's question about the local network follows the tap.
@@ -1367,7 +1368,7 @@ final class FleetPhoneUITests: XCTestCase {
         let leave = app.buttons["samples-leave"]
         for _ in 0..<3 where !leave.isHittable { app.swipeDown() }
         leave.tap()
-        XCTAssertTrue(app.staticTexts["Watch your computers and restart them from here."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["first-run"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["studio"].exists)
     }
 

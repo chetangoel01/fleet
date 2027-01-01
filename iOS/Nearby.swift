@@ -446,6 +446,7 @@ struct FirstRun: View {
                 .padding(.top, 8)
                 .listRowBackground(Color.clear)
                 .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("first-run")
             }
             if !asked {
                 Section {

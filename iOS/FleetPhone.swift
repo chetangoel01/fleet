@@ -22,6 +22,7 @@ struct FleetPhone: App {
         routedSession = { @Sendable url in await Tailnet.session(for: url) }
         pinnedRoute = { @Sendable url, pin in await Tailnet.pinnedSession(for: url, pin: pin) }
         for account in Tailnet.accounts { account.start("launch") }
+        if UserDefaults.standard.bool(forKey: "forgetLogins") { Logins.forgetAll() }
     }
 
     var body: some Scene {
