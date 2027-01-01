@@ -74,8 +74,8 @@ func forgetPhone(mark: String, name: String) {
     fleet.refresh()
 }
 
-/// Where someone new gets Fleet for their iPhone.
-let phoneAppPage = URL(string: "https://github.com/chetangoel01/fleet#iphone")!
+/// Where someone new gets Fleet for their iPhone: the site's downloads, which lead to the App Store.
+let phoneAppPage = URL(string: "https://chetangoel01.github.io/fleet/#download")!
 
 /// Where the helper looks to see whether Restart is turned off for the iPhones: a file beside its key while it is.
 let noRestartFile = NSHomeDirectory() + "/Library/Application Support/Fleet/no-restart"
@@ -124,12 +124,17 @@ func takePairing(_ open: Bool) {
 }
 
 /// The first time Fleet opens on a Mac with no iPhone paired, it takes pairing for 10 minutes, so someone new can go
-/// straight to their iPhone; after that only "Pair an iPhone…" opens it.
-func takePairingOnFirstOpen() {
+/// straight to their iPhone, and says whether it did, for the window to open with Pair your iPhone (FleetWelcome.swift);
+/// after that "Pair iPhone" at the top of the window, "Pair an iPhone…" in the menu, or opening Fleet again until a first
+/// iPhone is in, opens it.
+func takePairingOnFirstOpen() -> Bool {
     let asked = "pairingOpenedOnFirstOpen"
-    guard !showsSamples, !UserDefaults.standard.bool(forKey: asked) else { return }
+    guard !showsSamples, !UserDefaults.standard.bool(forKey: asked) else { return false }
     UserDefaults.standard.set(true, forKey: asked)
-    if pairedPhones().isEmpty { takePairing(true) }
+    guard pairedPhones().isEmpty else { return false }
+    Welcome.stage = "pair"
+    takePairing(true)
+    return true
 }
 
 /// The iPhones row: those let in, each with Forget; Pair an iPhone…, or while pairing is open how long it stays open

@@ -48,6 +48,8 @@ struct HelperDoor: Equatable {
     var login: Status.RemoteLogin
     var key: String?
     var locked: Bool
+    /// What the helper brings up on the Mac's screen when asked (0.4.14 on): "sharing" for Remote Login and Screen Sharing.
+    var opens: [String] = []
 
     static func == (a: HelperDoor, b: HelperDoor) -> Bool {
         a.machine.url == b.machine.url && a.login == b.login && a.key == b.key && a.locked == b.locked
@@ -60,7 +62,8 @@ extension Mac {
     func remote(key: String?) -> RemoteHost {
         let key = machine.key ?? key    // a computer paired over the home network takes the key made for it
         let door = status.flatMap { status in
-            status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true) }
+            status.remoteLogin.map { HelperDoor(machine: machine, login: $0, key: status.takes(key) ? key : nil, locked: status.locked == true,
+                                                opens: status.opens ?? []) }
         }
         // Kept by the address it was added by, or its helper's home address for one paired over the home network; reached
         // wherever it last answered (`Dial`).
@@ -466,8 +469,11 @@ struct SetUp: View {
     @State private var byPassword = false
     @State private var advanced = false
     @State private var asking: Task<Void, Never>?
+    @State private var sharing = Opening.ready   // Sharing settings brought up on the Mac, for Remote Login or Screen Sharing
+    @State private var watching: Task<Void, Never>?
 
     enum Step: Equatable { case ready, asking, refused(String) }
+    enum Opening: Equatable { case ready, opened, failed }
 
     init(host: RemoteHost, door: HelperDoor, reach: Reach, saved: @escaping () -> Void) {
         self.host = host
@@ -492,6 +498,10 @@ struct SetUp: View {
                     Section {
                         remoteLogin
                         screenSharing
+                        if sharingOff, door.opens.contains("sharing") {
+                            Button(sharing == .opened ? "Open Sharing Again on \(host.name)" : "Open Sharing on \(host.name)") { openSharing() }
+                                .accessibilityIdentifier("setup-open-sharing")
+                        }
                         SetUpRow(state: .done, title: "Account", detail: login.user)
                         if login.hostKeys?.isEmpty == false {
                             SetUpRow(state: .done, title: "The Mac's identity", detail: "Known")
@@ -549,7 +559,7 @@ struct SetUp: View {
                 .animation(.smooth(duration: 0.25), value: step)
                 .animation(.smooth(duration: 0.25), value: reach)
                 .task(id: "\(ports.sshPort) \(ports.screenPort)") { await look() }
-                .onDisappear { asking?.cancel() }
+                .onDisappear { asking?.cancel(); watching?.cancel() }
             }
         }
     }
@@ -557,15 +567,49 @@ struct SetUp: View {
     @ViewBuilder private var remoteLogin: some View {
         switch reach {
         case .answers: SetUpRow(state: .done, title: "Remote Login", detail: "On")
-        case .off: SetUpRow(state: .missing, title: "Remote Login", detail: "Off: turn it on in System Settings \u{203A} General \u{203A} Sharing")
+        case .off: SetUpRow(state: sharing == .opened ? .waiting : .missing, title: "Remote Login", detail: offDetail("Remote Login"))
         case .checking, .silent: SetUpRow(state: .waiting, title: "Remote Login", detail: "Not heard from yet")
         }
     }
 
     @ViewBuilder private var screenSharing: some View {
         if case .answers(let screen) = reach, let screen {
-            SetUpRow(state: screen ? .done : .missing, title: "Screen Sharing",
-                     detail: screen ? "On" : "Off: turn it on in the same Sharing settings")
+            SetUpRow(state: screen ? .done : sharing == .opened ? .waiting : .missing, title: "Screen Sharing",
+                     detail: screen ? "On" : offDetail("Screen Sharing"))
+        }
+    }
+
+    /// Remote Login off, or Screen Sharing: what Open Sharing brings up on the Mac.
+    private var sharingOff: Bool {
+        switch reach {
+        case .off: true
+        case .answers(let screen): screen == false
+        default: false
+        }
+    }
+
+    /// What to do about a switch that is off in the Mac's Sharing settings: where it is, or, once they are open on the
+    /// Mac, to turn it on there.
+    private func offDetail(_ what: String) -> String {
+        switch sharing {
+        case .opened: locked ? "\(host.name) is locked: unlock it, then turn on \(what) in Sharing" : "Turn on \(what) in Sharing, on \(host.name)"
+        case .failed: "\(host.name) didn\u{2019}t open Sharing: turn on \(what) in System Settings \u{203A} General \u{203A} Sharing"
+        case .ready: door.opens.contains("sharing") ? "Off" : "Off: turn it on in System Settings \u{203A} General \u{203A} Sharing"
+        }
+    }
+
+    /// Asks the Mac's helper to bring up Sharing in System Settings there, then knocks every 3 seconds until what was off
+    /// answers, for up to 5 minutes.
+    private func openSharing() {
+        watching?.cancel()
+        watching = Task {
+            sharing = await command(door.machine, "open/sharing", key: door.key) ? .opened : .failed
+            guard sharing == .opened else { return }
+            let until = Date().addingTimeInterval(300)
+            while sharingOff, Date() < until, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                await look()
+            }
         }
     }
 
@@ -638,7 +682,7 @@ struct SetUp: View {
 
 /// One line of the setting up: done (a green check), missing (an orange mark) or waiting (a spinner), what it is, and
 /// what it means.
-private struct SetUpRow: View {
+struct SetUpRow: View {
     enum Mark { case done, missing, waiting }
     var state: Mark
     var title: String

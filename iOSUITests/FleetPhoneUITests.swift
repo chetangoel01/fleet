@@ -444,11 +444,18 @@ final class FleetPhoneUITests: XCTestCase {
         let dir = URL(fileURLWithPath: stand)
         let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
         continueAfterFailure = false
-        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO"]
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4798", "-faceIDLock", "NO", "-nearbyAsked", "NO"]
         app.launch()
 
+        // The first screen looks only once asked to, so iOS's question about the local network follows the tap.
+        let find = app.buttons["find-computers"]
+        XCTAssertTrue(find.waitForExistence(timeout: 10), "the first screen must wait for Find Computers")
+        XCTAssertFalse(app.buttons["nearby scratch-mac"].exists, "nothing may be looked for before the tap")
+        keep("first run, before looking")
+        find.tap()
         let row = app.buttons["nearby scratch-mac"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the first screen must list the computer on this Wi‑Fi")
+        XCTAssertTrue(app.buttons["send-fleet"].exists, "the first screen must offer to send Fleet to a computer")
         keep("first run")
         row.tap()
         let digits = app.staticTexts["pair-digits"]
@@ -466,6 +473,28 @@ final class FleetPhoneUITests: XCTestCase {
         let name = String(power.identifier.dropFirst("power ".count))
         keep("card")
         XCTAssertEqual(phones(), 1)
+
+        // What is left to set up on it, above its card: Terminal & Files opens the setting up with its helper.
+        let setup = app.descendants(matching: .any)["setup-remote"]
+        XCTAssertTrue(setup.waitForExistence(timeout: 10), "a computer just paired must have its Finish setting up card")
+        XCTAssertTrue(app.descendants(matching: .any)["setup-away"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["setup-screen"].exists, "a Mac's card must offer its Screen")
+        keep("setup card")
+        app.buttons["Terminal & Files Turn On"].tap()
+        XCTAssertTrue(app.navigationBars["Set Up \(name)"].waitForExistence(timeout: 5), "Turn On must open the setting up with the helper")
+        keep("setup sheet")
+        app.navigationBars["Set Up \(name)"].buttons["Cancel"].tap()
+        // Away from Home: this iPhone's half, then the computer's.
+        app.buttons["Away from home Set Up"].tap()
+        XCTAssertTrue(app.navigationBars["Away from Home"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["away-phone"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["away-computer"].exists)
+        keep("away sheet")
+        app.buttons["away-done"].tap()
+        // Hidden from its menu, it goes.
+        app.buttons["setup-more"].tap()
+        app.buttons["Hide"].tap()
+        XCTAssertTrue(setup.waitForNonExistence(timeout: 5), "Hide must take the card away")
 
         // Deleted in the sheet, it is told to forget this iPhone.
         app.buttons["Settings"].tap()
@@ -485,7 +514,7 @@ final class FleetPhoneUITests: XCTestCase {
         guard let stand = ProcessInfo.processInfo.environment["FLEET_REMOTE"] else { throw XCTSkip("FLEET_REMOTE is not set") }
         let dir = URL(fileURLWithPath: stand).appendingPathComponent("closed")
         continueAfterFailure = false
-        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4803", "-faceIDLock", "NO"]
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4803", "-faceIDLock", "NO", "-nearbyAsked", "YES"]
         app.launch()
 
         let row = app.buttons["nearby scratch-mac"]
@@ -493,7 +522,8 @@ final class FleetPhoneUITests: XCTestCase {
         row.tap()
         let open = app.staticTexts["pair-open"]
         XCTAssertTrue(open.waitForExistence(timeout: 10), "the iPhone must say where to open pairing")
-        XCTAssertTrue(open.label.hasSuffix("iPhones \u{203A} Pair an iPhone\u{2026}"), open.label)
+        XCTAssertEqual(open.label, "Then click Pair iPhone at the top of its window.")
+        XCTAssertTrue(app.staticTexts["Open Fleet on scratch-mac"].exists)
         XCTAssertFalse(app.staticTexts["pair-digits"].exists)
         sleep(5)    // it keeps asking, every 2 seconds
         keep("pairing closed")
@@ -1051,7 +1081,7 @@ final class FleetPhoneUITests: XCTestCase {
         let dir = URL(fileURLWithPath: stand)
         let phones = { ((try? JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("phones.json")))) as? [Any])?.count ?? 0 }
         continueAfterFailure = false
-        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4799", "-nearbyKind", "linux", "-faceIDLock", "NO"]
+        app.launchArguments = ["-macs", "<5b5d>", "-nearbyHelper", "127.0.0.1:4799", "-nearbyKind", "linux", "-faceIDLock", "NO", "-nearbyAsked", "YES"]
         app.launch()
 
         let row = app.buttons["nearby scratch-linux"]

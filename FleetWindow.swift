@@ -236,6 +236,16 @@ struct FleetWindow: View {
             // A clock time, not "2 minutes ago": nothing here runs to keep a relative time true. With the day, when not today.
             .navigationSubtitle(fleet.answeredAt.map { "As of \(clockAndDay($0))" } ?? "")
             .toolbar {
+                // Opens pairing for 10 minutes, and the overview, where its panel says so. The iPhone names it when this Mac
+                // is not taking pairing ("Then click Pair iPhone at the top of its window").
+                Button {
+                    takePairing(true)
+                    shown.page = .overview
+                } label: {
+                    Label("Pair iPhone", systemImage: "iphone.radiowaves.left.and.right")
+                }
+                .labelStyle(.titleAndIcon)
+                .help("Take pairing from an iPhone on this Wi\u{2011}Fi for 10 minutes")
                 Button {
                     spins += 1
                     fleet.refresh()
@@ -296,6 +306,8 @@ struct Overview: View {
             return whole
         }
         VStack(alignment: .leading, spacing: 24) {
+            // Someone new: Pair your iPhone, then the Mac's half of setting up (FleetWelcome.swift).
+            WelcomePanels()
             if !alerts.isEmpty || !contents.hidden.isEmpty {
                 NeedsAttention(rows: alerts.map(whole), hidden: contents.hidden.map(whole))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
